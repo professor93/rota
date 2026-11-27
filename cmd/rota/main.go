@@ -2555,6 +2555,9 @@ func (c *cli) serve(args []string) (err error) {
 	for _, note := range serveNotes(&opts, listener, false) {
 		say(note)
 	}
+	for _, note := range eventNotes(cfg) {
+		say(note)
+	}
 	// The SSH server, where the file turns it on, reaches this server's own
 	// terminals, and goes before them on the way out: each attach over it
 	// is told the server is stopping, and says so.
