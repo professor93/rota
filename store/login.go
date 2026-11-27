@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/professor93/rota/internal/logins"
 	rota "github.com/professor93/rota/lib"
 )
 
@@ -17,8 +19,9 @@ import (
 // its own accounts uses those directly and never touches a Store.
 
 // pendingTTL bounds how long a half-finished login is kept; the
-// authorization code dies server-side within minutes anyway.
-const pendingTTL = 15 * time.Minute
+// authorization code dies server-side within minutes anyway. The command
+// that waits for one reads the same bound, so it lives where both can.
+const pendingTTL = logins.TTL
 
 // BeginLogin starts a login with a provider ("" for DefaultProvider) and
 // parks its state so a later FinishLogin — in another process — can pick it
@@ -35,16 +38,80 @@ func (s *Store) BeginLongLogin(ctx context.Context, provider string) (*rota.Logi
 	return s.park(rota.BeginLong(ctx, provider))
 }
 
+// BeginLoginFor starts an ordinary login for the account with this id and
+// parks it the same way, remembering the account with it. FinishLogin then
+// signs in that account or nothing: an approval by any other account, by one
+// the store does not hold or by a reply that names nobody is refused with
+// rota.ErrInvalidRequest, nothing is written, and the login stays parked, so
+// approving again as the right account finishes it.
+//
+// It is for an account whose login rota holds, a dead one above all. What has
+// no sign-in to start is refused here, before anybody is sent to a browser: an
+// API key, a provider whose credential is a pasted key, a CLI that signs itself
+// in, and an account with neither a uuid nor an e-mail, which no approval could
+// be matched to. An account with an e-mail and no uuid is held to that e-mail.
+// An account unknown here is rota.ErrNoAccount.
+func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) {
+	a := s.Find(id)
+	if a == nil {
+		return nil, rota.WrapNoAccount(id)
+	}
+	switch {
+	case a.APIKey():
+		return nil, rota.Invalid("account %d runs on an API key, so it has no sign-in to start; `rota login --key` takes a key: "+
+			"this one again is this account, and a different one makes an account of its own", a.ID)
+	case a.Delegated:
+		return nil, signsItselfIn(a)
+	case a.UUID == "" && a.Email == "":
+		return nil, rota.Invalid("rota knows account %d by no uuid or e-mail, so no approval could be matched to it; "+
+			"`rota login %s` signs in whoever approves, as an account of its own, and `rota remove %d` drops this one",
+			a.ID, a.Provider, a.ID)
+	}
+	l, err := rota.Begin(ctx, a.Provider)
+	if err != nil {
+		return nil, err
+	}
+	switch l.Kind {
+	case "apikey":
+		return nil, rota.Invalid("account %d runs on a %s key, so it has no sign-in to start; `rota login %s` takes a key: "+
+			"this one again is this account, and a different one makes an account of its own", a.ID, a.Provider, a.Provider)
+	case "delegated":
+		return nil, signsItselfIn(a)
+	}
+	return l, s.keep(l, a.ID)
+}
+
+func signsItselfIn(a *rota.Account) error {
+	return rota.Invalid("account %d signs in through its own CLI, so rota has no sign-in to start for it", a.ID)
+}
+
 func (s *Store) park(l *rota.Login, err error) (*rota.Login, error) {
 	if err != nil {
 		return nil, err
 	}
+	return l, s.keep(l, 0)
+}
+
+// keep parks l, begun for account (zero for none). The binding is written
+// before the login, so that a login is never parked unbound when it was
+// begun for an account.
+func (s *Store) keep(l *rota.Login, account int) error {
 	m, err := s.loadPendings()
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if account != 0 {
+		b, err := s.loadBound()
+		if err != nil {
+			return err
+		}
+		b[l.ID] = binding{Account: account, CreatedAt: l.CreatedAt}
+		if err := s.saveBound(b, m, l.ID); err != nil {
+			return err
+		}
 	}
 	m[l.ID] = l
-	return l, s.savePendings(m)
+	return s.savePendings(m)
 }
 
 // PendingLogin is the parked login with this id, or nil when there is none.
@@ -66,6 +133,10 @@ func (s *Store) PendingLogin(id string) (*rota.Login, error) {
 //
 // A rejected code leaves the parked login alone, so a typo costs one retry
 // rather than a whole login; ErrAuthPending is passed through unchanged.
+//
+// A login begun for one account (BeginLoginFor) updates that account or
+// nothing, however the approval went; an account with an e-mail and no uuid
+// takes the approval of that e-mail, and its uuid with it.
 func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Account, added bool, err error) {
 	m, err := s.loadPendings()
 	if err != nil {
@@ -75,6 +146,13 @@ func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Accou
 	if l == nil {
 		return nil, false, rota.WrapNoLogin(id)
 	}
+	// Which account it was begun for is read before anything is sent: a
+	// binding that cannot be read must not let the login finish unbound.
+	bound, err := s.loadBound()
+	if err != nil {
+		return nil, false, err
+	}
+	account := bound[id].Account
 	tok, err := l.Complete(ctx, code)
 	if err != nil {
 		return nil, false, err
@@ -85,9 +163,16 @@ func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Accou
 			return nil, false, err
 		}
 		delete(m, id)
-		return a, false, s.savePendings(m)
+		if err := s.savePendings(m); err != nil {
+			return a, false, err
+		}
+		s.letGo(bound, m)
+		return a, false, nil
 	}
 	a = rota.MatchIdentity(s.Accounts, l.Provider, tok.Identity)
+	if a, err = s.boundAccount(l, account, tok, a); err != nil {
+		return nil, false, err
+	}
 	if a == nil {
 		a = s.add(l.Provider)
 		added = true
@@ -106,7 +191,105 @@ func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Accou
 		return nil, false, err
 	}
 	delete(m, id)
-	return a, added, s.savePendings(m)
+	if err := s.savePendings(m); err != nil {
+		return a, added, err
+	}
+	s.letGo(bound, m)
+	return a, added, nil
+}
+
+// letGo rewrites the bindings after a finish, bound or not, without those
+// whose logins are no longer parked: the one just finished, and any an older
+// rota finished or that ran out. The finish has happened whatever this does,
+// so a failure to write is said rather than returned: a binding left behind
+// names a login that is gone, and the next finish tries again.
+func (s *Store) letGo(bound map[string]binding, pending map[string]*rota.Login) {
+	if len(bound) == 0 {
+		return
+	}
+	if err := s.saveBound(bound, pending, ""); err != nil {
+		s.say(fmt.Sprintf("the record of which logins were begun for an account could not be tidied, which is harmless: %v", err))
+	}
+}
+
+// boundAccount is the account a finished login signs in, given the account it
+// was begun for (account, zero for none) and the account its approval
+// resolved to by itself (approved, nil for none). A login that names no
+// account takes that answer as it stands. One begun for an account signs in
+// that account or is refused.
+//
+// Several accounts in one browser make approving as the wrong one the likely
+// mistake, and taking it would leave the account that was asked for dead while
+// the command looked done: the other account updated, or a new one made. So a
+// refusal writes nothing and makes nothing.
+//
+// The parked login is left alone, as attachLong leaves it and for the same
+// reason: approving again as the right account and pasting the new code
+// finishes the same login.
+//
+// An account that has an e-mail and no uuid has nothing else to be held to, so
+// its e-mail is enough here, and the approval gives it its uuid. MatchIdentity
+// does not do that, and must not for a login that names nobody: there the
+// e-mail would decide whose account a stranger's login lands on.
+func (s *Store) boundAccount(l *rota.Login, account int, tok *rota.Token, approved *rota.Account) (*rota.Account, error) {
+	if account == 0 {
+		return approved, nil
+	}
+	named := s.Find(account)
+	if named == nil {
+		return nil, logins.MarkUnfinishable(rota.Invalid("%s account %d, which this login was begun for, is no longer here; nothing was stored, and `rota login %s` starts a login of its own",
+			l.Provider, account, l.Provider))
+	}
+	if approved == named {
+		return named, nil
+	}
+	id := tok.Identity
+	sameEmail := id != nil && id.Email != "" && id.Email == named.Email
+	if sameEmail && approved == nil && named.UUID == "" {
+		return named, nil
+	}
+	name := named.Email
+	if name == "" {
+		name = named.Label()
+	}
+	if id == nil || (id.UUID == "" && id.Email == "") {
+		return nil, rota.Invalid("the %s approval named no account, so there is no telling whether it was account %d (%s); nothing was stored; %s",
+			l.Provider, named.ID, name, approveAgain(l, name))
+	}
+	if sameEmail {
+		// Approving again would only be told this again.
+		out := fmt.Sprintf("`rota login %s` makes it an account of its own", l.Provider)
+		if approved != nil {
+			out = fmt.Sprintf("that approval is account %d's", approved.ID)
+		}
+		return nil, logins.MarkUnfinishable(rota.Invalid("this login is for account %d, and the e-mail %s matches, but the provider's account id differs: %s here, %s approved; nothing was stored; %s, and `rota remove %d` drops the old one",
+			named.ID, name, idOrNone(named.UUID), idOrNone(id.UUID), out, named.ID))
+	}
+	if approved != nil {
+		return nil, rota.Invalid("this login is for account %d (%s), but it was approved as %s, which is account %d; nothing was stored; %s",
+			named.ID, name, identityName(id), approved.ID, approveAgain(l, name))
+	}
+	return nil, rota.Invalid("this login is for account %d (%s), but it was approved as %s, which is not a %s account rota holds; nothing was stored and no account was added; %s",
+		named.ID, name, identityName(id), l.Provider, approveAgain(l, name))
+}
+
+// approveAgain is the next step after a refused approval, for this kind of
+// login: the page is said again because the first time may be long scrolled
+// away, and a device login has no code to paste.
+func approveAgain(l *rota.Login, name string) string {
+	if l.Kind == "device" {
+		return fmt.Sprintf("approve again as %s at %s, then run it again: rota login %s", name, l.URL, l.ID)
+	}
+	return fmt.Sprintf("approve again as %s at %s, then finish it with the new code: rota login %s <code>", name, l.URL, l.ID)
+}
+
+// idOrNone is a provider's account id in a sentence, where nothing at all
+// would read as a mistake in the sentence.
+func idOrNone(uuid string) string {
+	if uuid == "" {
+		return "none"
+	}
+	return uuid
 }
 
 // attachLong puts a long-lived token on the account whose identity approved
@@ -239,6 +422,76 @@ func identityName(id *rota.Identity) string {
 // the backend's own blob.
 func (s *Store) pendingPath() string {
 	return filepath.Join(s.homeRoot, "pending.json")
+}
+
+// boundPath is where the store keeps which parked logins were begun for an
+// account (BeginLoginFor), as login id to account id. The binding is the
+// store's business rather than the login's, so it is not on rota.Login; and it
+// is a file of its own beside pending.json rather than a key in it, so that a
+// rota from before bound logins, which reads pending.json and writes it back,
+// cannot drop a binding it knows nothing about.
+//
+// Such a rota can still finish a bound login: it never reads this file, so it
+// finishes the login unbound, whoever approved it. That is the residual, open
+// for as long as a login stays parked (pendingTTL) across an upgrade, with an
+// older rota serving or on PATH; every rota from this one on refuses.
+func (s *Store) boundPath() string {
+	return filepath.Join(s.homeRoot, "pending-for.json")
+}
+
+// binding is one parked login's account, and when the login was begun, so
+// that a binding is never kept longer than its login could be.
+type binding struct {
+	Account   int   `json:"account"`
+	CreatedAt int64 `json:"createdAt"`
+}
+
+// loadBound reads the bindings, dropping any older than a login is kept.
+// Unlike pending.json, a file here that cannot be read is an error rather
+// than nothing: taken as empty, it would let a login begun for one account be
+// finished by any other.
+func (s *Store) loadBound() (map[string]binding, error) {
+	m := map[string]binding{}
+	raw, err := os.ReadFile(s.boundPath())
+	if os.IsNotExist(err) {
+		return m, nil
+	}
+	if err == nil {
+		err = rota.UnmarshalLenient(raw, &m)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s cannot be read, so whether a login was begun for an account cannot be told (%v); "+
+			"remove it and pending.json beside it, then begin the login again", logins.ErrDamagedBindings, s.boundPath(), err)
+	}
+	for id, b := range m {
+		if time.Since(time.UnixMilli(b.CreatedAt)) > pendingTTL {
+			delete(m, id)
+		}
+	}
+	return m, nil
+}
+
+// saveBound writes the bindings, keeping only those of logins still parked in
+// pending (and keep, which is about to be). A binding outlives its login only
+// until the next one is written.
+func (s *Store) saveBound(b map[string]binding, pending map[string]*rota.Login, keep string) error {
+	for id := range b {
+		if pending[id] == nil && id != keep {
+			delete(b, id)
+		}
+	}
+	if len(b) == 0 {
+		err := os.Remove(s.boundPath())
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	raw, err := rota.EncodeIndent(b)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(s.boundPath(), append(raw, '\n'))
 }
 
 // loadPendings reads the parked logins, dropping any past their TTL. A

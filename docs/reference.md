@@ -173,14 +173,14 @@ every JSON path here already had to ask for by hand.
 rota "summarize this repo"    # the usual thing: no verb at all
 rota 2 "summarize this repo"  # ...on account 2
 
-rota login                    # start a claude login: prints an id and a URL
+rota login                    # start a claude login: prints a URL, then waits for the code
 rota login codex              # ...for another provider
 rota login --long             # a year-long token for an account already here
 rota login --key              # an account on a Claude Console API key, pasted, not shown
 rota login 2 --token          # paste a `claude setup-token` token as account 2's long-lived one
-rota login <login-id> <code>  # finish it with the code from the page
+rota login <login-id> <code>  # finish a login later, or one begun off a terminal or with --json
 rota login <login-id>         # finish a delegated login, which takes no code (grok)
-rota login 2                  # sign account 2 in through its own CLI
+rota login 2                  # sign account 2 in again: only account 2's approval finishes it
 rota list                     # every account, in rotation order, with usage
 rota list --short             # the same, reading no usage from any provider
 rota list --sessions          # ...and what is running, and what could resume
@@ -206,7 +206,7 @@ rota set 2                    # what account 2 is set to
 rota set 2 --cwd ~/src/api --config ~/.rota/api-memory
 rota set 2 --sessions own     # its conversations are nobody else's (shared by default)
 rota set 2 --long forget      # throw away its long-lived token
-rota login 6                  # sign in an account whose CLI keeps its own credentials
+rota login 6                  # an account whose CLI keeps its own credentials, through that CLI
 rota remove 2 5               # forget accounts, and the homes rota made for them
 rota serve 8787 --token=T     # serve the HTTP API and its playground
 rota serve --config ./server.toml   # one file instead of the flags below
@@ -245,8 +245,36 @@ Neither `--key` nor `--token` takes its credential on the command line, where
 every process on the machine and the shell's history could read it: written
 there, it is refused without being repeated.
 
-Anything after an account id is passed to the vendor CLI's own login
-(`--region mainland-cn`, say).
+An account id signs that account in again, and how depends on who keeps its
+credential. For an account whose login rota holds, dead or alive, it starts an
+ordinary login on that account's provider: it prints the URL and the account to
+approve as, and is finished as any login is: on a terminal it waits for the
+code, and otherwise `rota login <login-id> <code>` finishes it (`--json` prints
+the login as `POST /v1/login` answers it, with `account` set to the id). Only
+that account's approval finishes it. Approved as another account or as one rota
+does not hold, it is refused, saying who approved and which account was named.
+A reply that names nobody is refused, naming the account, and a login whose
+account has been removed meanwhile is refused, saying so. Nothing is written, no
+account is added, and the login stays parked; a refusal that can be put right
+by approving gives the URL again, and approving as the right account and giving
+the new code finishes the same login. An account rota knows by an e-mail and no uuid takes the approval of
+that e-mail, and learns its uuid from it. The same e-mail under a different
+account id at the provider is not the account, so approving again would not
+help: the refusal shows both ids, `rota login <provider>` makes it an account of
+its own, and `rota remove <id>` drops the old one. Nothing may follow the id
+here, since there is no vendor CLI to pass it to. A claude account's running
+sessions keep their present login until they end, as after any login.
+
+Not every account has a sign-in to start, and those are refused with what to
+do instead. An account on an API key is given its key with `rota login --key`
+(a grok key, with `rota login grok`): the same key again is the same account,
+and a different one makes an account of its own. An account rota knows by no
+uuid or e-mail cannot be matched to any approval, so `rota login <provider>`
+signs in whoever approves as an account of its own, and `rota remove` drops the
+old one.
+
+For an account whose CLI keeps its own credentials, the id runs that CLI's own
+login, and anything after the id is passed to it (`--region mainland-cn`, say).
 
 **`rota list [provider]`**
 
@@ -459,18 +487,41 @@ with `-i` or `--`, stdout belongs to the CLI. Either way the CLI's exit
 status becomes rota's.
 
 Login is one command and never opens a browser. `rota login` prints a URL and
-a short id; open the URL yourself, approve, then pass the code back with that
-id.
+a short id; open the URL yourself and approve. When its input, the output the
+URL goes to and the error output its prompt goes to are all a terminal, on
+Linux and macOS, the same command then waits for the code from the page, read
+as it is typed, since it is good once and for nothing without what stays on
+this machine. (A provider whose login is a pasted key would have it read with
+the echo off, and one whose login is a device approval would be asked by
+itself until it is approved or refused; no provider rota ships logs in either
+way.) The prompt says how much of its 15 minutes the login has left. A code
+that is not accepted, and an approval by the wrong account, are said and asked
+for again on the same login; where approving again cannot help, because the
+account was removed meanwhile or its e-mail approved under another of the
+provider's ids, the wait stops with that error. An empty line asks again. `^D`
+ends the wait and not the login, exiting 1, and `^C` does the same with 130:
+the login stays open, and the line that finishes it later is printed. A login
+another rota finishes meanwhile, following that line in a second shell, ends
+the wait as a success and says so; one that is gone with no account signed in
+by it, its file damaged or the store removed, says that and exits 1; one that
+runs out says so and exits 1. A delegated login is still the vendor CLI's to
+finish, and grok's, which can also be finished without a key, is not waited
+for either. In a pipe, a script or CI, with the output in a file, and always
+with `--json`, a login is two steps: pass the code back with
+`rota login <login-id> <code>`.
 
 One command, because the difference between the two it used to be — whether
 rota holds the credential or the vendor CLI keeps its own — is rota's business
 rather than yours. rota knows which an account needs, so the argument decides:
 a provider name starts a new account, a login id finishes one, and an account
-id hands that account to its own CLI's login. Opening the URL yourself is also
+id signs that account in again, by a login only it can approve or, when its CLI
+keeps its own credentials, by that CLI's login. Opening the URL yourself is also
 what makes a *second* account possible: a
 normal browser window reuses the session already signed in, so use a private
-window for the next one. Several logins can be open at once, across providers
-as well as within one; a rejected code costs one retry, not a whole login.
+window for the next one, and for `rota login <account-id>` a window signed in as
+the account it names. Several logins can be open at once, across providers
+as well as within one; a rejected code costs one retry, not a whole login, and
+so does approving as the wrong account.
 
 ## The HTTP API
 
@@ -669,8 +720,8 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/terminals/{id}/messages` | control | `{"text":"…","force":false}` — type a message into a held session the way a person would, once it is ready for one: the text, then Enter. It is typing, so the keyboard must be free or held by the sender's own person, and until it is typed nobody else types into the session but one Esc or Ctrl-C. `200 {"ok":true}` once typed; `409` with `reason` `waiting` (the CLI waits on its person, where Enter may approve something; `"force":true` types anyway), `keyboard` (with `holder`), `ended`, or `not_held` (a terminal that is not a held session, or one the daemon is not linked to); `504` with `reason` `timeout` when it never became ready in 30 seconds |
 | `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token |
 | `DELETE` | `/v1/accounts/{id}` | control | forget it, and delete the home rota made for it, staged credentials included; a `config_dir` somebody chose holds their memory and skills and stays, but for the account's login in it. A claude account's daemon is stopped first, and its macOS keychain item removed before its home |
-| `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, url, kind}`; `"long":true` asks for a long-lived token instead. `{"key":"sk-ant-api…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere. Neither comes back or is logged |
-| `POST` | `/v1/login/{id}` | control | `{"code":"..."}` → the account, or `{"status":"pending"}`; a long login answers `{"long_until":"...","status":"long"}` |
+| `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, provider, url, kind, createdAt}`, with `long`, `delegated` and `account` when they are set, and never the login's state: the PKCE verifier stays with the parked login. `"long":true` asks for a long-lived token instead. `{"account":1}` begins a login for account 1 that only its approval finishes, as `rota login 1` does for an account whose login rota holds; it takes no `long` or `provider`, an unknown account is `404`, and an API key, or an account its own CLI signs in, is `400`, since rota has no sign-in to start for either. Check `account` in the reply: it is there only when the login is bound, and a misspelled field, or a server from before `account` was read here, begins an unbound login instead. `{"key":"sk-ant-api…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere. Neither comes back or is logged |
+| `POST` | `/v1/login/{id}` | control | `{"code":"..."}` → the account, or `{"status":"pending"}`; a long login answers `{"long_until":"...","status":"long"}`; a login begun for an account, by `{"account":1}` or `rota login <account-id>`, is refused unless that account approved it, and stays parked. If the store's record of which logins were begun for an account (`pending-for.json`, beside the parked logins) cannot be read, this and `{"account":N}` answer `409` with what to remove, and nothing is finished until it is |
 | `POST` | `/v1/auth` | control | what `POST /v1/login` was called before the API and the command agreed on one word; kept working for anything already calling it |
 | `POST` | `/v1/auth/{id}` | control | likewise for `POST /v1/login/{id}` |
 | `POST` | `/v1/invites` | control | `{"ttl":"10m"}` → `{"url","expires"}` — a single-use link that signs somebody in as a watcher |
@@ -3807,9 +3858,9 @@ every other command; and a caller's sensible answer is to name another account
 or come back, not to queue.
 
 Everything that writes into that home takes the same claim: a run, the
-interactive handover, the maintenance below, and `rota login <id>`, which hands
-the home to the vendor's own login and is the one write certain to replace the
-credential file outright. `rota remove` refuses while an account is running
+interactive handover, the maintenance below, and, for an account whose CLI keeps
+its own credentials, `rota login <id>`, which hands the home to the vendor's own
+login and is the one write certain to replace the credential file outright. `rota remove` refuses while an account is running
 rather than deleting the directory its agent is authenticating from — nothing
 there is undoable once the files are gone, and for a delegated account that
 directory *is* the credential. Removing several checks the whole set before
@@ -4082,9 +4133,9 @@ long run. For those, there is a second credential for the same account, good
 for a year:
 
 ```sh
-rota login --long             # prints a login id and a URL
-                              # approve in the browser AS THAT ACCOUNT
-rota login <login-id> <code>  # finish it
+rota login --long             # prints a URL: approve in the browser AS THAT ACCOUNT,
+                              # then paste the code it waits for
+rota login <login-id> <code>  # ...or finish it later, or off a terminal
 ```
 
 ```
@@ -4432,6 +4483,7 @@ s, _ := store.NewStore(myDatabaseBackend{})   // or your own bytes
 defer s.Close()
 
 l, _ := s.BeginLogin(ctx, "codex")            // parks the login for another process
+l, _ = s.BeginLoginFor(ctx, 2)                // ...or one only account 2's approval finishes
 a, added, _ := s.FinishLogin(ctx, l.ID, code)
 errs := s.Refresh(ctx, false)                 // quota for metered providers, cached; a provider's wait kept
 errs = s.Refresh(store.WithCaller(ctx, "mine"), false) // the same, journalled as mine.renew
