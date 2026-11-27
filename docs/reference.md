@@ -2265,10 +2265,13 @@ stays are over: from its record, for
 `[terminal] keep_stopped` after it stopped — `ended` with its exit,
 `interrupted` (exit `-1`) for a holder that went without recording one, a
 reboot or a kill, or `broken` for a record that cannot be read. Nothing
-restarts by itself. An interrupted session's age, and its `ended_at`, are
+restarts by itself. A session's `ended_at` is exact whenever its holder
+recorded the ending, which it does however its CLI ends, and that recorded
+ending always wins. An interrupted session's age, and its `ended_at`, are
 measured from the moment the daemon saw its holder go, which is written into
 its record, or with no daemon there from the last time its holder touched
-it; `ended_at` reads the same before and after the daemon stops keeping it. Once `keep_stopped` has passed, the
+it, which it does every minute: within a minute of when the holder went.
+`ended_at` reads the same before and after the daemon stops keeping it. Once `keep_stopped` has passed, the
 session's directory under `<store>/terminals/` is deleted, and nothing else:
 never a worktree, and never a directory whose lock is held. `max_sessions`
 counts every running holder on the store, these ones included.
@@ -2632,6 +2635,14 @@ argument list is `rota serve hold` and nothing more; what it is to run,
 which may hold a prompt, comes on its standard input. A person who types
 `rota serve hold` is told *rota serve hold is started by the rota daemon
 (rota serve start), never by hand*, and it exits `2`.
+
+A holder records how its CLI ended, and when, before it goes: whether the
+CLI exited, was stopped, or was hung up on a SIGTERM or SIGHUP to the
+holder. That ending is exact, and is what the session's `ended_at` says.
+A holder killed outright records nothing; while it runs it touches its
+record every minute, and never once the ending is recorded, so with no
+daemon there to see it go its `ended_at` is within a minute of when it
+went.
 
 Every terminal a daemon starts is a held session: `rota run --detach`
 starts one, and so does `POST /v1/terminals` on a daemon. `rota list

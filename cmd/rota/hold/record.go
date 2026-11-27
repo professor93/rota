@@ -26,8 +26,10 @@ var (
 	// registryEvery is how often the CLI's own registry is read.
 	registryEvery = 2 * time.Second
 	// touchEvery is how often meta.json is touched, so that a session whose
-	// holder vanished is aged from the last time it was known alive.
-	touchEvery = time.Hour
+	// holder went without recording an ending — killed outright, a reboot,
+	// the power — and with no daemon there to see it go is dated from the
+	// last time it was known alive: at most this long before it went.
+	touchEvery = time.Minute
 )
 
 // logCap is how large holder.log grows before it is moved to holder.log.1,
@@ -55,10 +57,15 @@ func (r *metaFile) update(change func(*holdwire.Meta)) error {
 	return holdwire.WriteMeta(r.dir, &r.m)
 }
 
-// touch moves meta.json's time to now without changing a byte of it.
+// touch moves meta.json's time to now without changing a byte of it, while
+// no ending is recorded: once one is, a touch never moves it, and the
+// ending is what says when the session stopped.
 func (r *metaFile) touch() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.m.Exit != nil {
+		return nil
+	}
 	now := time.Now()
 	return os.Chtimes(holdwire.MetaPath(r.dir), now, now)
 }
