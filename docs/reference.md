@@ -425,6 +425,29 @@ is treated as unspent rather than dropped — otherwise an unmetered account
 could never be picked.
 `rota list` marks the account a bare `rota run` would use.
 
+A request that names its model — `rota run --model fable "..."`, or
+`"model"` in `POST /v1/run` or in the first frame of `/v1/session` — is
+judged by that model's own window too, when the account has one: the
+per-model weekly limit that is the only weekly one a Team seat has, say, or
+any limit of one model the usage endpoint reports as a per-model row. An
+account that has used that window up to its threshold is passed by for that
+request, and for no other; the first word of the window's name, the
+provider's label for it, a leading "Claude" set aside, must be a word of the
+model asked for, in any case, so `fable` and `claude-fable-5` both count
+Fable's. A request that names no model, an interactive session and a
+terminal are chosen for as before, since nobody knows which model they will
+use, and an account with no such window is chosen for as before whatever the
+request names. When those windows leave nothing, the refusal names the
+window: `… or has used its Fable window up to its threshold; ask for another
+model, …`.
+
+Such a request also passes by an account whose own list of models — the one
+its run is checked against, for codex the plan's own — does not list it, as
+an id or an alias, while another account in the queue lists it: a codex
+account, for `--model fable`. A CLI that takes ids beyond its list, as grok
+does, lists only its list. When no account lists the model, the account is
+chosen as before, and its run says whether it takes the model.
+
 Accounts added before rotation existed are numbered by id the first time they
 are loaded, once; after that, an account left at 0 is a decision and nothing
 renumbers it.
@@ -4190,14 +4213,32 @@ characters among them, so a name in them lines up too.
 A spent unscoped window shows as `limited`; a dead credential as `re-auth
 needed`; an API key a run found out of credit as `out of credit` with how long
 the rotation still passes it by, `limited` in JSON (see *An account on an API
-key*). Model-scoped windows (a separate weekly Fable budget, say) are shown
-but never count as spent, because nobody knows which model a session will
-use.
+key*). Model-scoped windows (a separate weekly Fable budget, say) are shown,
+a line each under USAGE and `"scoped": true` in `--json`, but never make an
+account `limited` or spent, because nobody knows which model a session will
+use — except for a request that names its model, which passes by an account
+whose window for that model is spent (*The rotation*).
+
+A window is read only with its figure. One the usage endpoint leaves out,
+or sends as `null`, is a limit the account does not have: an Ultra account
+has no five-hour window, a Team seat no seven-day one. One it reports with
+no figure — `{"utilization": null}`, or a model's row with no `percent` —
+is left out too, as Claude Code leaves it out, and never read as 0%, which
+would make a spent account look unspent, and the rotation would stop on it.
+The windows that do have a figure are the reading, so a spent one still
+counts. A reply that gives none of its windows a figure, or none of the
+account's own (`five_hour`, `seven_day`) when it reports them, is no
+reading at all — a model's row alone would read the account as 0% — so
+the account keeps the reading it had, dated when that was taken (or
+none, `-` and `never`, as before), and the usage endpoint is left alone for
+the backoff below, as after a `429`, with its own reason: `the usage
+endpoint gave no figure for the account as a whole`.
 
 ### When the provider asks rota to wait
 
-A usage endpoint that turns a reading away — `429`, or a `5xx` failure of
-its own — is left alone until it may be asked again: for at least as long
+A usage endpoint that turns a reading away — `429`, a `5xx` failure of
+its own, or a reply with no figure in any window — is left alone until it
+may be asked again: for at least as long
 as its `Retry-After` says, in seconds or as a date, and for at least a
 minute, twice that for each refusal in a row, whatever it says — a shorter
 `Retry-After`, `0` or a date already past among them, gives way to that —
@@ -4341,10 +4382,13 @@ that names no account at all. So log the account in normally first.
 `rota list` says nothing about the token for eleven months, then one line
 while it is within thirty days of expiry, and one more if it lapses — after
 which those runs are back on the eight-hour token. It says the same about the
-ordinary login in its last 72 hours, when its end is known (*Token
-lifetimes*) — `login ends in 47h (2026-11-10); rota login 13 before then`, the
-date in UTC like the reason a login that has ended gives —
-and the STATUS column says so too — `ok (login ends in
+ordinary login in its last seven days, when its end is known (*Token
+lifetimes*) — `login ends in 5d 12h (2026-11-10); rota login 13 before then`,
+in hours alone in its last day, the date in UTC like the reason a login that
+has ended gives. A week, because with several accounts there is one to sign
+in again every few days, and three days' notice is too little to plan them.
+The STATUS column says so too in the last three days, when Claude Code's own
+warning starts — `ok (login ends in
 1d)`, then `ok (login ended 3h ago)` once it is over, because sessions that
 outlive a login stop making progress and cannot recover by themselves. `--json` and `GET /v1/accounts` carry `long_until` and `login_until`
 (RFC 3339); the token itself is never printed, logged or sent anywhere.
