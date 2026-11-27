@@ -107,8 +107,8 @@ func TestAModelNobodyListsIsJudgedWhereItAlwaysWas(t *testing.T) {
 		 "quota":{"windows":[{"name":"5h","percent":10,"primary":true}]}},
 		{"id":2,"provider":"grok","email":"g@x","order":2,"token":{"accessToken":"g1"}}]}`, now))
 	answering(t, "claude", "grok")
-	_, errOut, code := call(t, "run", "-v", "--model", "claude-opus-5-5", "a question")
-	if code == 0 || !strings.Contains(errOut, `claude has no model "claude-opus-5-5"`) || strings.Contains(errOut, "grok/") {
+	_, errOut, code := call(t, "run", "-v", "--model", "claude-opus-9", "a question")
+	if code == 0 || !strings.Contains(errOut, `claude has no model "claude-opus-9"`) || strings.Contains(errOut, "grok/") {
 		t.Fatalf("%d %q", code, errOut)
 	}
 }
