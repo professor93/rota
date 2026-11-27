@@ -1,15 +1,18 @@
 package holdwire
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+
+	rota "github.com/professor93/rota/lib"
 )
 
 // Resume and Move rebuild a claude session's saved arguments: the
-// conversation they land on first, then everything the person asked of the
-// CLI, less a prompt, which would run its task again, and less whatever
-// picked the old conversation or a worktree.
+// conversation they land on first, then the flags Claude Code's tables know,
+// less a prompt, which would run its task again, less whatever picked the
+// old conversation, a worktree or other work, and less what rota cannot read.
 func TestResumeArgsNeverReplayAPrompt(t *testing.T) {
 	for _, c := range []struct {
 		in, want []string
@@ -24,14 +27,16 @@ func TestResumeArgsNeverReplayAPrompt(t *testing.T) {
 		{[]string{"--add-dir", "a", "b", "--model", "m"}, []string{"--resume", "c1", "--add-dir", "a", "b", "--model", "m"}, 0},
 		{[]string{"--append-system-prompt", "-x", "--model", "m"},
 			[]string{"--resume", "c1", "--append-system-prompt", "-x", "--model", "m"}, 0},
-		{[]string{"--frobnicate", "hello"}, []string{"--resume", "c1", "--frobnicate"}, 1},
+		// An unknown flag goes with the word after it (the coordinator's
+		// allowlist ruling, over the plan's row, which kept the flag).
+		{[]string{"--frobnicate", "hello"}, []string{"--resume", "c1"}, 2},
 		{[]string{"-p", "hi"}, []string{"--resume", "c1"}, 1},
 		{[]string{"--model=opus", "prompt"}, []string{"--resume", "c1", "--model=opus"}, 1},
 		{[]string{"remote-control"}, []string{"--resume", "c1"}, 1},
 		{[]string{}, []string{"--resume", "c1"}, 0},
-		// Beyond the plan's table: the inline and bundled spellings of what
-		// is dropped, a bare --resume before a flag, and a variadic flag that
-		// ends at the next flag or in its "=" form.
+		// The inline and bundled spellings of what is dropped, a bare
+		// --resume before a flag, and a variadic flag that ends at the next
+		// flag or in its "=" form.
 		{[]string{"--resume=old", "--worktree=wt", "--print", "--continue", "--model", "m"}, []string{"--resume", "c1", "--model", "m"}, 0},
 		{[]string{"--resume", "--model", "m"}, []string{"--resume", "c1", "--model", "m"}, 0},
 		{[]string{"-cp", "-rold", "-wn", "x", "-nname"}, []string{"--resume", "c1", "-nname"}, 1},
@@ -39,6 +44,29 @@ func TestResumeArgsNeverReplayAPrompt(t *testing.T) {
 		{[]string{"--debug", "api", "--verbose"}, []string{"--resume", "c1", "--debug", "--verbose"}, 1},
 		{[]string{"--model"}, []string{"--resume", "c1", "--model"}, 0},
 		{[]string{"--model", "--", "x"}, []string{"--resume", "c1"}, 1},
+		{[]string{"-"}, []string{"--resume", "c1"}, 1},
+		// --plugin-dir and --plugin-url take one value each (I-1), and
+		// Claude Code's own variadic flags take every word up to a flag.
+		{[]string{"--plugin-dir", "./p", "review this PR"}, []string{"--resume", "c1", "--plugin-dir", "./p"}, 1},
+		{[]string{"--plugin-url", "https://x/p.zip", "fix the bug", "--model", "opus"},
+			[]string{"--resume", "c1", "--plugin-url", "https://x/p.zip", "--model", "opus"}, 1},
+		{[]string{"--file", "f1:a", "f2:b", "--channels", "s1", "s2"}, []string{"--resume", "c1", "--file", "f1:a", "f2:b", "--channels", "s1", "s2"}, 0},
+		// A value flag newer than 2.1.322 keeps its value; one rota does not
+		// know at all is dropped with the word after it, so nothing shifts
+		// (I-2).
+		{[]string{"--environment", "env_1", "--metadata", "team=a", "--append-system-prompt", "Be terse"},
+			[]string{"--resume", "c1", "--environment", "env_1", "--metadata", "team=a", "--append-system-prompt", "Be terse"}, 0},
+		{[]string{"--newflag", "v", "--append-system-prompt", "Be terse"}, []string{"--resume", "c1", "--append-system-prompt", "Be terse"}, 2},
+		{[]string{"--newflag", "--verbose", "-x", "y", "-vq"}, []string{"--resume", "c1", "--verbose"}, 4},
+		{[]string{"--verbose=yes", "--dangerously-skip-permissions", "fix it"}, []string{"--resume", "c1", "--dangerously-skip-permissions"}, 2},
+		// What starts other work, or runs or puts back what was asked (I-3, N-2).
+		{[]string{"--cloud", "migrate the schema", "--remote", "x", "--teleport", "s1", "--rewind-files", "msg_1", "--model", "m"},
+			[]string{"--resume", "c1", "--model", "m"}, 0},
+		{[]string{"--exec", "make test", "-m", "ls", "--prefill", "rm it", "--reply-on-resume", "--deep-link-repo", "o/r"},
+			[]string{"--resume", "c1"}, 0},
+		// --tmux needs the worktree, which is never carried (M-3).
+		{[]string{"--tmux", "-w", "--model", "m"}, []string{"--resume", "c1", "--model", "m"}, 0},
+		{[]string{"--tmux=classic", "--worktree", "w"}, []string{"--resume", "c1"}, 0},
 	} {
 		in := slices.Clone(c.in)
 		got, dropped := ResumeArgs(in, "c1")
@@ -67,19 +95,118 @@ func TestResumeArgsLeaveRemoteControlToTheLaunch(t *testing.T) {
 	}
 }
 
-// What a move between organizations costs is said with the models it
-// applies to, and what the person notices.
-func TestMoveThinkingNamesTheModels(t *testing.T) {
-	for _, s := range []string{"Sonnet 5.5", "Haiku 5.5", "Fable 5.2", "not with Opus 5.5", "slower and use more tokens"} {
-		if !strings.Contains(MoveThinking, s) {
-			t.Errorf("MoveThinking does not say %q: %q", s, MoveThinking)
+// The conversation lands on the command line as its own word, so only one
+// shaped like Claude Code's session ids is taken; any other makes ResumeArgs
+// answer nil, which the caller refuses (M-1).
+func TestResumeArgsRefuseAConversationThatIsNotAnID(t *testing.T) {
+	for _, c := range []string{"", "--rc", "--", "-x", "-0", "a b", "--settings={}", "conv/1", "Ünï", strings.Repeat("a", 65)} {
+		if got, dropped := ResumeArgs([]string{"--model", "m", "go"}, c); got != nil || dropped != 0 {
+			t.Errorf("ResumeArgs(…, %q) = %q, %d; want nil, 0", c, got, dropped)
+		}
+	}
+	for _, c := range []string{"c1", "0f8e4c2a-1b3d-4e5f-9a7b-6c5d4e3f2a1b", "ABCDEF-0123"} {
+		if got, _ := ResumeArgs(nil, c); !slices.Equal(got, []string{"--resume", c}) {
+			t.Errorf("ResumeArgs(nil, %q) = %q", c, got)
 		}
 	}
 }
 
-// No arguments make ResumeArgs panic, its answer always starts on the
-// conversation, carries nothing from after the first "--" and only ever
-// adds the two words that name the conversation.
+// Every flag Resume leaves out is one Claude Code's tables know, so its
+// value goes with it rather than staying behind as a prompt.
+func TestResumeDropsOnlyFlagsItCanRead(t *testing.T) {
+	for f := range resumeDrop {
+		if !resumeBoolean[f] && !resumeRequires(f) && !resumeOptional(f) {
+			t.Errorf("%s is dropped but its arity is unknown", f)
+		}
+	}
+	for f := range resumeVariadic {
+		if !resumeRequires(f) {
+			t.Errorf("%s is variadic but takes no required value", f)
+		}
+	}
+}
+
+// What a move between organizations costs is said in the plan's words.
+func TestMoveThinkingNamesTheModels(t *testing.T) {
+	const want = "Claude Code keeps Claude's earlier thinking to the organization it was written in with Sonnet 5.5, Haiku 5.5 and Fable 5.2, not with Opus 5.5, so with those models that thinking is not used there, and Claude Code says the next responses may be slower and use more tokens."
+	if MoveThinking != want {
+		t.Errorf("MoveThinking = %q\nwant %q", MoveThinking, want)
+	}
+	for _, s := range []string{"Sonnet 5.5", "Haiku 5.5", "Fable 5.2", "not with Opus 5.5", "slower and use more tokens"} {
+		if !strings.Contains(MoveThinking, s) {
+			t.Errorf("MoveThinking does not say %q", s)
+		}
+	}
+}
+
+// commanderOperands reads args as Claude Code's parser does, by the tables
+// ResumeArgs uses, and answers the operands it would see, and the first
+// flag it would not know.
+func commanderOperands(args []string) (operands []string, unknown string) {
+	maybeOption := func(s string) bool { return len(s) > 1 && s[0] == '-' }
+	variadic := false
+	take := func(i int, flag string) int {
+		variadic = false
+		switch {
+		case resumeRequires(flag):
+			if i+1 < len(args) {
+				i++
+			}
+		case optionalFlags[flag]:
+			if i+1 < len(args) && !maybeOption(args[i+1]) {
+				i++
+			}
+		default:
+			return i
+		}
+		variadic = resumeVariadic[flag]
+		return i
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(operands, args[i+1:]...), unknown
+		}
+		if variadic && !maybeOption(a) {
+			continue
+		}
+		variadic = false
+		switch {
+		case !maybeOption(a):
+			operands = append(operands, a)
+		case resumeBoolean[a]:
+		case strings.HasPrefix(a, "--"):
+			name, _, inline := strings.Cut(a, "=")
+			if !resumeRequires(name) && !optionalFlags[name] && (inline || !resumeBoolean[name]) && unknown == "" {
+				unknown = a
+			}
+			if !inline {
+				i = take(i, name)
+			}
+		default:
+			for j := 1; j < len(a); j++ {
+				f := "-" + a[j:j+1]
+				if resumeRequires(f) || optionalFlags[f] {
+					if j+1 == len(a) {
+						i = take(i, f)
+					}
+					break
+				}
+				if !resumeBoolean[f] && unknown == "" {
+					unknown = a
+				}
+			}
+		}
+	}
+	return operands, unknown
+}
+
+// No arguments make ResumeArgs panic. Its answer starts on the conversation,
+// carries nothing from after the first "--", nothing out of order and
+// nothing Resume drops, and only ever adds the two words that name the
+// conversation. Read as Claude Code reads it, it has no operand, which a
+// prompt would be, and no flag Claude Code's tables lack. Rebuilt again, it
+// is the same.
 func FuzzResumeArgs(f *testing.F) {
 	for _, s := range []string{
 		"--model\x00opus\x00fix the bug",
@@ -88,6 +215,13 @@ func FuzzResumeArgs(f *testing.F) {
 		"-cp\x00-rold\x00-wn\x00x",
 		"--model\x00--\x00--verbose",
 		"--append-system-prompt\x00-x",
+		"-nfoo\x00bar",
+		"--plugin-dir\x00p\x00review this PR",
+		"--newflag\x00v\x00--settings\x00{}",
+		"--rc\x00desk\x00x",
+		"--debug\x00api",
+		"--worktree\x00-1",
+		"-",
 		"",
 	} {
 		f.Add(s)
@@ -104,7 +238,6 @@ func FuzzResumeArgs(f *testing.F) {
 		if dropped < 0 || dropped > len(stored) {
 			t.Fatalf("ResumeArgs(%q) dropped %d", stored, dropped)
 		}
-		// What is carried is a subsequence of what stood before the first "--".
 		before := stored
 		if i := slices.Index(stored, "--"); i >= 0 {
 			before = stored[:i]
@@ -118,5 +251,69 @@ func FuzzResumeArgs(f *testing.F) {
 		if len(rest) > 0 {
 			t.Fatalf("ResumeArgs(%q) = %q, which carries %q from after a \"--\" or out of order", stored, got, rest)
 		}
+		if ops, unknown := commanderOperands(got); len(ops) != 0 || unknown != "" {
+			t.Fatalf("ResumeArgs(%q) = %q, read with operands %q and unknown flag %q", stored, got, ops, unknown)
+		}
+		for _, w := range got[2:] {
+			name, _, _ := strings.Cut(w, "=")
+			if strings.HasPrefix(w, "--") && resumeDrop[name] {
+				t.Fatalf("ResumeArgs(%q) = %q carries %q", stored, got, w)
+			}
+		}
+		again, d := ResumeArgs(got[2:], "c1")
+		if !slices.Equal(again, got) || d != 0 {
+			t.Fatalf("ResumeArgs(%q) = %q, but rebuilt again it is %q with %d dropped", stored, got, again, d)
+		}
 	})
+}
+
+// claudeFlavored is a registered provider of its own name that drives Claude
+// Code.
+type claudeFlavored struct{}
+
+func (claudeFlavored) Name() string { return "t-holdwire-claude" }
+func (claudeFlavored) Begin(context.Context) (string, map[string]string, error) {
+	return "", nil, nil
+}
+func (claudeFlavored) Complete(context.Context, string, map[string]string) (*rota.Token, error) {
+	return nil, nil
+}
+func (claudeFlavored) Launch(*rota.Account, string) (*rota.Command, error) { return nil, nil }
+func (claudeFlavored) Flavor() string                                      { return "claude" }
+
+func init() { rota.Register(claudeFlavored{}) }
+
+// Resume and Move take up a claude account's session that stopped, whether
+// it ended or was interrupted, on a conversation its record knows; nothing
+// else. Each row changes one thing from a resumable record.
+func TestResumableMeansStoppedOnAKnownConversation(t *testing.T) {
+	meta := func(change func(*Meta)) *Meta {
+		code := 0
+		m := &Meta{Kind: KindAccount, Account: 1, Provider: "claude", Conversation: "c1", Exit: &code}
+		if change != nil {
+			change(m)
+		}
+		return m
+	}
+	for _, c := range []struct {
+		what string
+		r    Record
+		want bool
+	}{
+		{"ended with a conversation", Record{State: StateEnded, Meta: meta(nil)}, true},
+		{"interrupted with one", Record{State: StateInterrupted, Meta: meta(func(m *Meta) { m.Exit = nil })}, true},
+		{"a provider of another name that drives Claude Code",
+			Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Provider = "t-holdwire-claude" })}, true},
+		{"live", Record{State: StateLive, Meta: meta(nil)}, false},
+		{"unreadable", Record{State: StateUnreadable, Meta: meta(nil)}, false},
+		{"broken", Record{State: StateBroken, Meta: meta(nil)}, false},
+		{"broken, with no record", Record{State: StateBroken}, false},
+		{"codex with a conversation", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Provider = "codex" })}, false},
+		{"a shell", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Kind = KindShell })}, false},
+		{"claude with none", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Conversation = "" })}, false},
+	} {
+		if got := c.r.Resumable(); got != c.want {
+			t.Errorf("%s: resumable %v; want %v", c.what, got, c.want)
+		}
+	}
 }

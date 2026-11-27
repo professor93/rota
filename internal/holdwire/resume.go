@@ -6,52 +6,111 @@ import "strings"
 // organization costs, said where a move is offered or asked to be confirmed.
 const MoveThinking = "Claude Code keeps Claude's earlier thinking to the organization it was written in with Sonnet 5.5, Haiku 5.5 and Fable 5.2, not with Opus 5.5, so with those models that thinking is not used there, and Claude Code says the next responses may be slower and use more tokens."
 
-// resumeDrop are Claude Code's flags that Resume and Move leave out, each
-// with its value when it takes one (valueFlags): what picked the old
-// conversation or forks it, print mode, which would run the session headless
-// and end it, and a worktree, which the conversation's own folder decides.
-var resumeDrop = setOf(
-	"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr",
-	"--worktree", "-w", "--print", "-p",
+// What Resume and Move carry over is read by Claude Code 2.1.332's own
+// tables, from the text of its binary, which was read and never run: `a`
+// (the flags that take a required value), `l` (an optional one), `Yrt` (the
+// variadic ones) and `f` (the root program's flags that take none), which
+// its early reading of the arguments (mde) walks by. sec-rc's requiredFlags
+// and optionalFlags are 2.1.322's `a` and `l`. 2.1.332's `l` is the same, and
+// its `a` is the same with the three flags resumeRequired adds. So those two
+// stay the one source, and only what is newer is listed here. Re-read the
+// tables against each Claude Code release that adds a flag: a flag missing
+// from them is left out of a resumed session, which errs on the safe side.
+var (
+	// resumeRequired are 2.1.332's flags that take a required value and that
+	// 2.1.322's requiredFlags lacks.
+	resumeRequired = setOf("--initialize-fields", "--lead-verify-key", "--metadata")
+	// resumeVariadic are 2.1.332's `Yrt`: flags that take every following
+	// word that does not start with "-" as one more value, after their first.
+	// Only in their spaced form: --add-dir=a takes no more.
+	resumeVariadic = setOf(
+		"--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--tools",
+		"--add-dir", "--mcp-config", "--betas", "--file", "--channels", "--dangerously-load-development-channels",
+	)
+	// resumeBoolean are 2.1.332's `f`: the root program's flags that take no
+	// value.
+	resumeBoolean = setOf(
+		"-d2e", "--debug-to-stderr", "--verbose", "-p", "--print", "--bare", "--safe-mode", "--init",
+		"--init-only", "--maintenance", "--include-hook-events", "--include-partial-messages",
+		"--forward-subagent-text", "--session-mirror", "--await-claim", "--hold-repository-while-parked",
+		"--await-initialize", "--managed-settings-in-initialize", "--dangerously-skip-permissions",
+		"--allow-dangerously-skip-permissions", "--replay-user-messages", "--host-auth-is-org-sign-in",
+		"--enable-auth-status", "--restricted", "--allow-other-models", "--exclude-dynamic-system-prompt-sections",
+		"--include-unsupported-models", "-c", "--continue", "--fork-session", "--deep-link-origin",
+		"--no-session-persistence", "--reply-on-resume", "--ide", "--desktop", "--strict-mcp-config",
+		"--disable-slash-commands", "--chrome", "--no-chrome", "--tmux", "--enable-auto-mode", "--bg",
+		"--background", "--agents-view-if-allowed", "--brief", "--ax-screen-reader", "--plan-mode-required",
+		"--hard-fail",
+	)
 )
 
-// resumeVariadic are Claude Code's flags that take every following word that
-// does not start with "-" as one more value, after their first. A flag
-// missing from this list keeps its first value only, and the words after it
-// are dropped as positionals.
-var resumeVariadic = setOf(
-	"--add-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
-	"--tools", "--mcp-config", "--betas", "--plugin-dir", "--plugin-url",
+// resumeDrop are the known flags that Resume and Move leave out, each with its
+// value when it takes one:
+//   - what picked the old conversation, forks it or picks another one:
+//     --resume, --continue, --session-id, --fork-session, --from-pr and
+//     --teleport;
+//   - print mode, which would run the session headless and end it;
+//   - a worktree, which the conversation's own folder decides, and --tmux,
+//     which Claude Code refuses without one;
+//   - what starts other work, or runs or puts back what the person once
+//     asked for: --cloud and its alias --remote (a new cloud session with a
+//     task), --exec and -m (a command), --rewind-files (restores the files,
+//     then exits), --reply-on-resume (queries at once), and --prefill,
+//     --handle-uri and the --deep-link flags (the old prompt back in the
+//     input box).
+var resumeDrop = setOf(
+	"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr", "--teleport",
+	"--print", "-p", "--worktree", "-w", "--tmux",
+	"--cloud", "--remote", "--exec", "-m", "--rewind-files", "--reply-on-resume",
+	"--prefill", "--prefill-b64", "--handle-uri", "--deep-link-repo", "--deep-link-last-fetch",
+	"--deep-link-cwd-b64", "--deep-link-origin",
 )
+
+// resumeRequires reports whether flag takes a required value, and
+// resumeOptional whether it takes an optional one: a flag that is in neither
+// and not in resumeBoolean is one rota does not know.
+func resumeRequires(flag string) bool { return requiredFlags[flag] || resumeRequired[flag] }
+func resumeOptional(flag string) bool { return optionalFlags[flag] }
 
 // ResumeArgs is a claude session's saved arguments (StoredArgs) rebuilt for
-// Resume and Move: --resume conversation first, then every flag the person
-// gave, with its value, in the order given. It leaves out what would run
-// again or pick another conversation:
+// Resume and Move: --resume conversation first, then the flags the person
+// gave that Claude Code's tables know, with their values, in the order
+// given. It carries only what it knows, so it leaves out:
 //
 //   - positionals, a prompt above all, which would run its task again, and
 //     every word after the "--" that ends the options;
-//   - the flags in resumeDrop, with their value;
-//   - the word after a flag rota does not know, which is read as a
-//     positional, since its arity is unknown.
+//   - a flag rota does not know, together with the word after it when that
+//     word does not start with "-", since that may be its value or a prompt
+//     and only Claude Code knows which;
+//   - the flags in resumeDrop, with their value.
 //
-// A flag's value is read by sec-rc's tables (valueFlags): a required value
-// is the next word whatever it is, an optional one only when it does not
-// start with "-". The one exception is a "--" where a required value would
-// be: the flag is left out with it and the options end there, so no word
-// after a "--" is ever carried. A flag written --flag=value is kept whole,
-// and a bundle of short flags such as -nname is kept or left out whole.
+// A flag's value is read as Claude Code reads it: a required value is the
+// next word whatever it is, an optional one only when it does not start
+// with "-". --debug and -d are read as taking none (valueFlags), so the word
+// after them is left out as a positional. The one exception to a required
+// value is a "--" where it would be: the flag is left out with it and the
+// options end there, so no word after a "--" is ever carried. A value flag
+// written --flag=value is kept whole, and a bundle of short flags such as
+// -nname is kept whole, or left out whole when any of its letters is.
 //
 // Remote Control is not decided here. --remote-control and --rc stay as
 // they are, with their name, and so does every --settings: the record holds
 // the arguments from before sec-rc's guard (C1), and the launch path decides
 // both again for the account the session lands on.
 //
-// dropped is how many of the person's words were left out: positionals, the
-// words after "--", and the word after an unknown flag. It is only for a log
-// to count, since the words themselves may carry anything. The caller's
-// slice is left as it was.
+// conversation must look like one of Claude Code's session ids
+// (conversationID). When it does not, ResumeArgs answers nil, and the caller
+// refuses the resume: an id like "--rc" or "--" would be read as flags.
+//
+// dropped is how many of the person's words were left out other than the
+// flags resumeDrop names and their values: positionals, the words after
+// "--", unknown flags and the word after them. It is only for a log to
+// count, since the words themselves may carry anything. The caller's slice
+// is left as it was.
 func ResumeArgs(stored []string, conversation string) (args []string, dropped int) {
+	if !conversationID(conversation) {
+		return nil, 0
+	}
 	args = make([]string, 0, len(stored)+2)
 	args = append(args, "--resume", conversation)
 	for i := 0; i < len(stored); i++ {
@@ -63,29 +122,20 @@ func ResumeArgs(stored []string, conversation string) (args []string, dropped in
 			dropped++
 			continue
 		}
-		keep, take := true, 0
-		if strings.HasPrefix(a, "--") {
-			name, _, inline := strings.Cut(a, "=")
-			keep = !resumeDrop[name]
-			if !inline {
-				take = resumeValue(stored, i, name)
-			}
-		} else {
-			// A bundle: each letter a flag, until one that takes a value,
-			// which is the rest of the bundle or else the next word.
-			for j := 1; j < len(a); j++ {
-				flag := "-" + a[j:j+1]
-				keep = keep && !resumeDrop[flag]
-				if requiredFlags[flag] || optionalFlags[flag] {
-					if j+1 == len(a) {
-						take = resumeValue(stored, i, flag)
-					}
-					break
-				}
-			}
-		}
+		known, keep, take := resumeFlag(stored, i)
 		if take > 0 && stored[i+1] == "--" {
 			keep, take = false, 0
+		}
+		if !known {
+			// Unknown: it goes, and so does a word after it that could be
+			// its value, so that nothing is left for a value flag Claude Code
+			// knows and rota does not to take.
+			keep, take = false, 0
+			dropped++
+			if i+1 < len(stored) && !strings.HasPrefix(stored[i+1], "-") {
+				take = 1
+				dropped++
+			}
 		}
 		if keep {
 			args = append(args, stored[i:i+1+take]...)
@@ -95,15 +145,57 @@ func ResumeArgs(stored []string, conversation string) (args []string, dropped in
 	return args, dropped
 }
 
+// resumeFlag reads the flag at stored[i]: whether rota knows it, whether
+// Resume keeps it, and how many words after it are its value.
+func resumeFlag(stored []string, i int) (known, keep bool, take int) {
+	a := stored[i]
+	if resumeBoolean[a] {
+		return true, !resumeDrop[a], 0
+	}
+	if strings.HasPrefix(a, "--") {
+		name, _, inline := strings.Cut(a, "=")
+		if inline {
+			// Only a value flag takes the "=" form; Claude Code refuses
+			// --verbose=x as an unknown option. A dropped flag goes whatever
+			// it is written as.
+			return resumeDrop[name] || resumeRequires(name) || resumeOptional(name), !resumeDrop[name], 0
+		}
+		if !resumeRequires(name) && !resumeOptional(name) {
+			return false, false, 0
+		}
+		return true, !resumeDrop[name], resumeValue(stored, i, name)
+	}
+	// A bundle: each letter a flag, until one that takes a value, which is
+	// the rest of the bundle or else the next word. Every letter must be
+	// known for the bundle to be.
+	keep = true
+	for j := 1; j < len(a); j++ {
+		flag := "-" + a[j:j+1]
+		value := resumeRequires(flag) || resumeOptional(flag)
+		if !value && !resumeBoolean[flag] {
+			return false, false, 0
+		}
+		keep = keep && !resumeDrop[flag]
+		if value {
+			if j+1 == len(a) {
+				take = resumeValue(stored, i, flag)
+			}
+			break
+		}
+	}
+	return true, keep, take
+}
+
 // resumeValue is how many of the words after stored[i], the flag given, are
 // its value: none when it takes none or none follows, the next one when it
 // takes a required value or an optional one the next word can be, and for a
 // variadic flag every word after that too, until one that starts with "-".
 func resumeValue(stored []string, i int, flag string) int {
-	if !valueFlags(flag) || i+1 == len(stored) {
+	required := resumeRequires(flag)
+	if (!required && !valueFlags(flag)) || i+1 == len(stored) {
 		return 0
 	}
-	if !requiredFlags[flag] && strings.HasPrefix(stored[i+1], "-") {
+	if !required && strings.HasPrefix(stored[i+1], "-") {
 		return 0
 	}
 	n := 1
@@ -113,4 +205,20 @@ func resumeValue(stored []string, i int, flag string) int {
 		}
 	}
 	return n
+}
+
+// conversationID reports whether s can be one of Claude Code's session ids,
+// which are UUIDs: hex digits and "-", not starting with "-", at most 64
+// characters. Resume and Move refuse any other, since it lands on the
+// command line as its own word, where "--rc" or "--" would be read as flags.
+func conversationID(s string) bool {
+	if s == "" || len(s) > 64 || s[0] == '-' {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') && c != '-' {
+			return false
+		}
+	}
+	return true
 }
