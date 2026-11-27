@@ -314,7 +314,7 @@ func TestARecordSaysWhatItIsCalledAndHowItStands(t *testing.T) {
 		{Record{State: StateLive, Meta: &Meta{}}, true, false, -1},
 		{Record{State: StateUnreadable, Meta: &Meta{}}, true, false, -1},
 		{Record{State: StateEnded, Meta: &Meta{Exit: &code, Conversation: "c"}}, false, false, 3},
-		{Record{State: StateInterrupted, Meta: &Meta{Conversation: "c"}}, false, true, -1},
+		{Record{State: StateInterrupted, Meta: &Meta{Kind: KindAccount, Provider: "claude", Conversation: "c"}}, false, true, -1},
 		{Record{State: StateInterrupted, Meta: &Meta{}}, false, false, -1},
 		{Record{State: StateBroken}, false, false, -1},
 	} {
@@ -339,5 +339,36 @@ func TestARecordSaysWhatItIsCalledAndHowItStands(t *testing.T) {
 	}
 	if got := HeldBy(terminals, 2); got != "" {
 		t.Errorf("HeldBy(2), whose only session has ended, = %q", got)
+	}
+}
+
+// Resume and Move take up a claude account's session that stopped, whether
+// it ended or was interrupted, on a conversation its record knows; nothing
+// else.
+func TestResumableMeansStoppedOnAKnownConversation(t *testing.T) {
+	claude := func(conversation string) *Meta {
+		return &Meta{Kind: KindAccount, Account: 1, Provider: "claude", Conversation: conversation}
+	}
+	code := 0
+	ended := claude("c1")
+	ended.Exit = &code
+	for _, c := range []struct {
+		what string
+		r    Record
+		want bool
+	}{
+		{"ended with a conversation", Record{State: StateEnded, Meta: ended}, true},
+		{"interrupted with one", Record{State: StateInterrupted, Meta: claude("c1")}, true},
+		{"live", Record{State: StateLive, Meta: claude("c1")}, false},
+		{"unreadable", Record{State: StateUnreadable, Meta: claude("c1")}, false},
+		{"broken", Record{State: StateBroken}, false},
+		{"codex with a conversation", Record{State: StateInterrupted,
+			Meta: &Meta{Kind: KindAccount, Account: 2, Provider: "codex", Conversation: "c1"}}, false},
+		{"a shell", Record{State: StateEnded, Meta: &Meta{Kind: KindShell, Conversation: "c1"}}, false},
+		{"claude with none", Record{State: StateEnded, Meta: claude("")}, false},
+	} {
+		if got := c.r.Resumable(); got != c.want {
+			t.Errorf("%s: resumable %v; want %v", c.what, got, c.want)
+		}
 	}
 }
