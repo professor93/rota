@@ -79,6 +79,11 @@ type accountsTab struct {
 	// act is what the account actions (accounts_act.go) keep between a
 	// change sent and its answer being listed.
 	act accountsActState
+	// launching says a ⏎ is out (launch.go): its CLI or its attach has not
+	// yet given the terminal back, or said why there is none. Another ⏎,
+	// on any account, is not taken until then, so two read together open
+	// one session or run one CLI.
+	launching bool
 }
 
 func newAccounts(e *env) tab {
@@ -104,6 +109,8 @@ func (a *accountsTab) Update(msg tea.Msg) (tab, tea.Cmd) {
 	switch msg := msg.(type) {
 	case accountsActAnswer:
 		return a, a.answered(msg)
+	case launchedMsg:
+		a.launching = false
 	case listingMsg:
 		if msg.Err == nil {
 			return a, a.listed(msg.Listing.Accounts)
@@ -253,6 +260,9 @@ func (a *accountsTab) key(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	switch {
 	case key.Matches(msg, k.Run):
+		if a.launching {
+			return nil
+		}
 		return a.do.launch(a, acct)
 	case key.Matches(msg, k.MoveUp):
 		return a.do.move(a, acct, "up")

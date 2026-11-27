@@ -99,8 +99,8 @@ func TestBareRotaOnATerminalOpensTheTUI(t *testing.T) {
 	if *started != 1 {
 		t.Fatalf("the TUI started %d times; want once", *started)
 	}
-	if got.Backend == nil || got.Exec == nil || got.Daemon == nil {
-		t.Fatalf("the TUI was started without its Backend, Exec or Daemon: %+v", got)
+	if got.Backend == nil || got.Exec == nil || got.Daemon == nil || got.Attach == nil {
+		t.Fatalf("the TUI was started without its Backend, Exec, Daemon or Attach: %+v", got)
 	}
 	if got.Remote || got.Resize != nil || got.Cols != 0 || got.Rows != 0 {
 		t.Fatalf("a local TUI was started as one over SSH: %+v", got)
