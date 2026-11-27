@@ -192,6 +192,10 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 		// A session taken up again is on its conversation from the start,
 		// until the CLI's own registry names one.
 		Conversation: h.req.Conversation, ConversationCwd: h.req.ConversationCwd,
+		// And its output is known to reach at least where it goes on from,
+		// so a holder killed before its CLI ends never has the next life
+		// start further back.
+		End: h.req.Offset,
 	}
 	if m.HolderStart, err = proc.StartTime(m.HolderPID); err != nil {
 		h.log("the holder's own start time could not be read: the daemon cannot tell it from another process with its pid", "err", err)
@@ -414,7 +418,11 @@ func (h *holder) fail(err error) {
 		_ = h.ln.Close()
 		_ = os.Remove(holdwire.SockPath(h.dir))
 	}
-	if h.rec != nil {
+	// Only a record this holder made goes: in the directory of a session
+	// taken up again, a first write that failed left the last life's record
+	// as it was, and that record is what keeps the session listed and
+	// resumable.
+	if h.rec != nil && h.made {
 		_ = os.Remove(holdwire.MetaPath(h.dir))
 	}
 	if h.release != nil {

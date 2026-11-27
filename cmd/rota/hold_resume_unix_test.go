@@ -70,6 +70,39 @@ func TestTheEndIsRecordedWithTheExit(t *testing.T) {
 	}
 }
 
+// A session taken up again records from the start that its output reaches
+// at least where it goes on from, so a holder killed before its CLI ends
+// never has the next life start further back. A new session's record says
+// nothing of an end until it has one.
+func TestAResumedRecordKnowsWhereItsOutputBegins(t *testing.T) {
+	_, terminals := holdStore(t)
+	bin := holdFake(t, "claude", fakecli.Spec{})
+	req := holdRequest(t)
+	req.Offset = 50
+	h := startHolderProc(t, terminals, bin, req)
+	if !h.ready.OK {
+		t.Fatalf("the holder did not start: %+v", h.ready)
+	}
+	if m := h.meta(); m.End != 50 || m.Exit != nil {
+		t.Fatalf("a resumed record starts at end %d, exit %v; want 50 and none", m.End, m.Exit)
+	}
+	if err := h.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	h.code()
+	if m := h.meta(); m.End != 50 || m.Exit != nil {
+		t.Fatalf("a killed holder's record says end %d, exit %v; want 50 and none", m.End, m.Exit)
+	}
+
+	fresh := startHolderProc(t, terminals, bin, holdRequest(t))
+	if !fresh.ready.OK {
+		t.Fatalf("the holder did not start: %+v", fresh.ready)
+	}
+	if raw, err := os.ReadFile(holdwire.MetaPath(fresh.dir)); err != nil || strings.Contains(string(raw), `"end"`) {
+		t.Fatalf("a new session's record says an end before it has one: %s %v", raw, err)
+	}
+}
+
 // A consumer check of sec-rc round 3c, kept here so that phase 4 notices if
 // it ever goes: a session on a claude account whose Remote Control is off
 // runs behind the guard, launched as the daemon launches it, and its record
