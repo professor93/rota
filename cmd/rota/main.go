@@ -2596,6 +2596,9 @@ func (c *cli) serve(args []string) (err error) {
 		go func() { sshErrs <- sshSrv.Serve() }()
 		say(fmt.Sprintf("rota %s serving ssh on %s (host key %s)", wire.Version, sshSrv.Addr(), sshSrv.Fingerprint()))
 	}
+	for _, note := range eventNotes(cfg) {
+		say(note)
+	}
 	server := newHTTPServer(listener.Addr, srv.Handler(), logger)
 
 	// Shut down on the first signal and wait for work in flight; a second

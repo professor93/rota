@@ -64,6 +64,11 @@ type termRequest struct {
 	// same way, and a change to an account's remote_control setting
 	// (patchAccount).
 	RemoteControl remoteControl `json:"remote_control"`
+
+	// why is why this session starts, which its session.started says:
+	// whyResumed or whyMoved, set by the path that resumes or moves one, and
+	// "" for a request. No client sets it.
+	why string
 }
 
 // remoteControl is a request's remote_control: true, or the name to give
@@ -425,7 +430,11 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 		case running:
 		case ts != nil:
 			// Listed, and perhaps recorded: its own ending ends all of it,
-			// the claim included, once the CLI it started has gone.
+			// the claim included, once the CLI it started has gone. It was
+			// never said to have started, so its end is not said either.
+			ts.mu.Lock()
+			ts.unsaid = true
+			ts.mu.Unlock()
 			ts.back.end()
 			go ts.run()
 		default:
@@ -453,6 +462,8 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 		kind: kind, account: plan.account, label: plan.label, provider: plan.provider,
 		name: strings.TrimSpace(req.Label), cwd: cwd, started: s.now(),
 		tokenUntil: plan.tokenUntil,
+		onToken:    plan.onToken,
+		longToken:  plan.longToken,
 		back:       &localTerm{master: master, cmd: cmd, proc: cmd.Process},
 		release:    plan.release,
 		cols:       cols, rows: rows, ring: ring.New(s.opts.Terminal.Scrollback),
@@ -463,6 +474,7 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 		return nil, refuse(http.StatusServiceUnavailable, termStopping)
 	}
 	ts.audit("terminal created", "kind", kind, "account", plan.account, "by", who(r).Name)
+	s.sessionStarted(ts, who(r).Name, req.why, "")
 	running = true
 	go ts.run()
 	return ts, nil
@@ -538,6 +550,8 @@ type termPlan struct {
 	label      string
 	provider   string
 	tokenUntil time.Time
+	onToken    bool
+	longToken  bool
 }
 
 // planTerminal builds that, which for an account means the whole of the CLI
@@ -607,6 +621,7 @@ func (s *Server) planTerminal(r *http.Request, kind string, req *termRequest, cw
 	plan := &termPlan{
 		path: path, args: args, env: termenv.Env(env), release: release,
 		account: a.ID, label: a.Label(), provider: a.Provider, tokenUntil: holdwire.LoginUntil(a, env),
+		onToken: rota.Flavor(a.Provider) == "claude" && tokenInEnv(env), longToken: a.LongValid(),
 	}
 	handed = true
 	return plan, nil

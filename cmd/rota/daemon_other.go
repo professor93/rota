@@ -20,4 +20,4 @@ func (c *cli) stopDaemon(bool, bool) error { return holdwire.ErrPlatform }
 // to be inside.
 func refusedInsideHeldSession(string, string) error { return nil }
 
-func (c *cli) daemonStatus() error { return holdwire.ErrPlatform }
+func (c *cli) daemonStatus(string) error { return holdwire.ErrPlatform }
