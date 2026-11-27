@@ -100,7 +100,7 @@ func sessUTC(at time.Time) string { return at.UTC().Format("15:04") + " UTC" }
 // the words name the account and the folder, never what the CLI said.
 func TestSessionEventsNeverNameTheConversation(t *testing.T) {
 	h := eventsServer(t)
-	held := &heldTerm{convName: "secret-chat", title: "✳ secret-title", state: heldLive}
+	held := &heldTerm{s: h.api, convName: "secret-chat", title: "✳ secret-title", state: heldLive}
 	ts := sessIn(h.api, time.Now(), func(ts *termSession) { ts.back = held })
 	held.ts = ts
 	h.api.sessionStarted(ts, "alice", "", "")
