@@ -59,6 +59,9 @@ type Meta struct {
 	// session that ended from one whose holder vanished.
 	Ended time.Time `json:"ended,omitzero"`
 	Exit  *int      `json:"exit,omitempty"`
+	// End is the output offset the session reached, recorded with Ended and
+	// Exit: where a session taken up again goes on from.
+	End int64 `json:"end,omitzero"`
 }
 
 // maxMeta bounds what is read of a meta.json: a record is a few hundred

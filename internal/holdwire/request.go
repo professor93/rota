@@ -49,6 +49,16 @@ type Request struct {
 	// Caller, when set, is who asked for the session, by the name the refresh
 	// journal knows it by: CallerDetach, or nothing for "holder".
 	Caller string `json:"caller,omitempty"`
+	// Conversation and ConversationCwd, when set, are the conversation a
+	// resumed or moved session is on and the folder it lives in. The record
+	// starts with them, and the CLI's own registry replaces them once it
+	// names a conversation.
+	Conversation    string `json:"conversation,omitempty"`
+	ConversationCwd string `json:"conversation_cwd,omitempty"`
+	// Offset is where the session's output goes on from: the offset the
+	// session it takes up had reached, so that offsets for one id never go
+	// backwards. Zero for a new session; a negative one is refused.
+	Offset int64 `json:"offset,omitzero"`
 }
 
 // CallerHeader is the request header a client names itself in when it asks a

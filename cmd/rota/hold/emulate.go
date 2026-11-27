@@ -352,7 +352,7 @@ func (s *Session) renewFrom(limit int64) (start int64, alt bool, wait time.Durat
 		tail := data[:ground-from]
 		if i := pastAltSwitch(tail); i >= 0 {
 			start = from + int64(i)
-		} else if start != s.em.sizedAt && start != 0 {
+		} else if start != s.em.sizedAt && start != s.cfg.Offset {
 			i := bytes.IndexByte(tail, 0x1b)
 			if i < 0 {
 				// With no ESC, nothing in the tail opens a string, so one
