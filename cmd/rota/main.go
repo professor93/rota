@@ -1225,6 +1225,11 @@ func (c *cli) handOver(id int, args []string, ask shareAsk, remote remoteAsk) (e
 	// An account another run has is named with the held session that has
 	// it, when that is what does.
 	defer func() { err = heldBusy(s, a, err) }()
+	if rota.Flavor(a.Provider) == "claude" {
+		if err := remoteOwnArgs(s, args); err != nil {
+			return err
+		}
+	}
 	more, err := c.remoteControl(s, a, remote)
 	if err != nil {
 		return err

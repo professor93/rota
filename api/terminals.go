@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/proc"
 	"github.com/professor93/rota/internal/pty"
 	"github.com/professor93/rota/internal/ring"
 	"github.com/professor93/rota/internal/termenv"
@@ -58,7 +59,10 @@ type termRequest struct {
 	// Control on, for whichever account is chosen, as `rota run
 	// --remote-control` does: the account's setting turned on first, and
 	// Claude Code's flag added last. It changes the account, so it too is
-	// taken only on the control socket.
+	// taken only on the control socket — as are a claude account's Args that
+	// ask for Remote Control themselves (remoteArgs), which are readied the
+	// same way, and a change to an account's remote_control setting
+	// (patchAccount).
 	RemoteControl remoteControl `json:"remote_control"`
 }
 
@@ -101,7 +105,65 @@ const (
 	envEmpty     = "env is empty, which would start the session with no PATH; leave it out for the daemon's own"
 	remoteLocal  = "remote_control is taken only over the control socket"
 	remoteShell  = "remote_control is Claude Code's, and a shell runs no account"
+	// remoteArgsLocal and settingsLocal are for a claude account's
+	// arguments, a terminal's or a run's: ones that ask for Remote Control
+	// themselves, and a --settings rota cannot read, which might.
+	remoteArgsLocal = "--remote-control and the remote-control subcommand are taken only over the control socket, as remote_control is"
+	settingsLocal   = "--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on"
+	// managedLocal, managedUnread and managedReenables are for Claude Code's
+	// --managed-settings, the policy tier: refused from anybody but this
+	// machine's own user whatever it says, refused from that user when it is
+	// not one JSON object, and when it would lift the guard.
+	managedLocal     = "--managed-settings is taken only over the control socket: it is the policy tier, which ranks above everything else a session is given"
+	managedUnread    = "--managed-settings is not one JSON object, so the session is not started"
+	managedReenables = "--managed-settings turns disableRemoteControl off above the guard that keeps Remote Control off in this session, so it is not started; " +
+		"turn the account's remote control setting on for a session with Remote Control"
+	// guardUnread is a session launched behind the guard against Remote
+	// Control whose own last --settings cannot be folded into it.
+	guardUnread = "--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; " +
+		"name a settings file rota can read, or give the settings inline"
 )
+
+// localPrincipal reports whether a request is this machine's own user's:
+// the principal LocalHandler serves, "via":"local", which the control socket
+// mounts and nothing a request carries can claim. That user is the only
+// caller who may decide whose identity an account's Remote Control acts as.
+// Via "local" is reserved for this machine's own user (see Principal.Via),
+// never for a key or a sign-in.
+func localPrincipal(r *http.Request) bool {
+	p := who(r)
+	return p != nil && p.Via == "local"
+}
+
+// remoteArgs reads a claude account's CLI arguments for Remote Control
+// (holdwire.AsksRemoteControl), for a terminal and a run alike. Another
+// provider's are not read, since none has a Remote Control to start. From
+// anybody but this machine's own user, arguments that ask for it are
+// refused, and so is --settings rota cannot read, since rota cannot tell
+// what Claude Code would make of it. Over the control socket, such
+// --settings is Claude Code's to refuse, and counts as asking for nothing.
+func remoteArgs(r *http.Request, a *rota.Account, args []string, cwd string) (bool, error) {
+	if rota.Flavor(a.Provider) != "claude" {
+		return false, nil
+	}
+	asks, err := holdwire.AsksRemoteControl(args, cwd)
+	managed := holdwire.ReadManaged(args)
+	switch {
+	case localPrincipal(r) && managed.Err != nil:
+		// Claude Code would ignore it, and rota would be guessing at what
+		// a parent meant by it: refused rather than launched on a guess.
+		return false, refuse(http.StatusBadRequest, managedUnread)
+	case localPrincipal(r):
+		return asks, nil
+	case managed.Present:
+		return false, refuse(http.StatusForbidden, managedLocal)
+	case asks:
+		return false, refuse(http.StatusForbidden, remoteArgsLocal)
+	case err != nil:
+		return false, refuse(http.StatusForbidden, settingsLocal)
+	}
+	return false, nil
+}
 
 /* --------------------------------------------------------- the endpoints --- */
 
@@ -154,7 +216,7 @@ func (s *Server) createTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	// What only this machine's own user hands a daemon, refused from
 	// anybody else before anything is chosen or started.
-	if p := who(r); p == nil || p.Via != "local" {
+	if !localPrincipal(r) {
 		switch {
 		case req.Env != nil:
 			fail(w, http.StatusForbidden, envLocal)
@@ -495,16 +557,43 @@ func (s *Server) planTerminal(r *http.Request, kind string, req *termRequest, cw
 		return s.planShell(req)
 	}
 	defer st.Close()
-	args, err := s.argsFor(r, st, a, req)
+	// A private place for the guard against Remote Control, should the
+	// account get one; it goes with the terminal's CLI. An account whose
+	// setting is on already gets none, so has no place made for it.
+	guardPath, unguard := "", func() {}
+	if rota.Flavor(a.Provider) == "claude" && !a.RemoteControl {
+		if guardPath, unguard, err = guardPlace(st); err != nil {
+			return nil, err
+		}
+	}
+	placed := false
+	defer func() {
+		if !placed {
+			unguard()
+		}
+	}()
+	args, _, guard, err := s.argsFor(r, st, a, req, cwd, guardPath)
 	if err != nil {
+		return nil, err
+	}
+	if guard == nil {
+		// Readied, so Remote Control is the account's own: no guard.
+		unguard()
+		unguard = func() {}
+	} else if err := holdwire.WriteGuard(guardPath, guard); err != nil {
 		return nil, err
 	}
 	// Prepared for the directory the terminal starts in, whose project
 	// settings its Claude Code reads, rather than for the server's own.
-	path, env, release, err := st.PrepareIn(ctx, a, cwd)
+	path, env, claimed, err := st.PrepareIn(ctx, a, cwd)
 	if err != nil {
 		return nil, err
 	}
+	release := func() {
+		claimed()
+		unguard()
+	}
+	placed = true
 	// The claim goes with the plan, or — should building it panic — goes.
 	handed := false
 	defer func() {
@@ -570,16 +659,116 @@ func (s *Server) chooseTerminal(r *http.Request, kind string, id int) (*store.St
 
 // argsFor is what the account's CLI is handed: the request's arguments, and
 // where it asked for Remote Control, Claude Code's flag last, so nothing
-// before it is read as its name. The account is readied first by the
-// store's one rule for it, the one `rota run --remote-control` follows
-// (store.ReadyRemoteControl): its setting turned on and saved, and a session
-// whose Remote Control could not work refused, saying why.
-func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req *termRequest) ([]string, error) {
-	args := slices.Clone(req.Args)
+// before it is read as its name. A claude account's arguments that ask for
+// Remote Control themselves (remoteArgs) are refused from anybody but this
+// machine's own user, and from that user handed over as they are, once the
+// account is readied as remote_control readies it (readyRemoteControl). cwd
+// is the directory the CLI starts in, which a relative --settings is read
+// from.
+//
+// Every terminal this server starts is one somebody other than the person at
+// this machine's own terminal can type into: a page's user, an SSH user, or
+// whoever attaches to a held session. So a claude account whose remote
+// control setting is off is launched behind Claude Code's own guard against
+// Remote Control (holdwire.GuardRemoteControl). It is --settings at both
+// ends of their arguments, with a --settings of theirs folded in, so Remote
+// Control cannot be started in that session under the identity a shared
+// .claude.json names: not from /remote-control, nor auto-started by a
+// remoteControlAtStartup that /config wrote into the settings every account
+// shares. An account whose setting is on has its own identity and is left
+// as it is.
+//
+// The guard is named by guardPath, never given inline: guard is the document
+// the caller writes there, privately, before the CLI starts, and nil when
+// there is no guard. keep is what a held session's record keeps
+// (holdwire.Request.Keep): the arguments before the guard, rota's own
+// --remote-control included, as every launch decides the guard afresh.
+func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req *termRequest, cwd, guardPath string) (args, keep []string, guard []byte, err error) {
+	args = slices.Clone(req.Args)
 	rc := req.RemoteControl
-	if !rc.on {
-		return args, nil
+	asks, err := remoteArgs(r, a, args, cwd)
+	if err != nil {
+		return nil, nil, nil, err
 	}
+	if rc.on || asks {
+		if err := s.readyRemoteControl(r, st, a); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if rc.on {
+		args = append(args, "--remote-control")
+		if rc.name != "" {
+			args = append(args, rc.name)
+		}
+	}
+	if rota.Flavor(a.Provider) != "claude" || a.RemoteControl {
+		return args, args, nil, nil
+	}
+	// The policy tier ranks above --settings, so one that turns
+	// disableRemoteControl off would lift the guard from above it.
+	if holdwire.ReadManaged(args).Reenables {
+		return nil, nil, nil, refuse(http.StatusBadRequest, managedReenables)
+	}
+	guarded, guard, err := holdwire.GuardRemoteControl(args, cwd, guardPath)
+	if err != nil {
+		return nil, nil, nil, refuse(http.StatusBadRequest, guardUnread)
+	}
+	if args == nil {
+		args = []string{} // said, so the record keeps nothing rather than the guard
+	}
+	return guarded, args, guard, nil
+}
+
+// guardPlace makes a private directory for one process's guard against
+// Remote Control: under the store's terminals directory, in guards/, readable
+// by this machine's user alone, and named for this process so a later sweep
+// can tell a dead process's from a live one's (sweepGuards). It answers the
+// file to write the guard to, and how to take the directory away again, once
+// the process it is for has ended.
+func guardPlace(st *store.Store) (path string, remove func(), err error) {
+	terminals, err := st.TerminalDir()
+	if err != nil {
+		return "", nil, err
+	}
+	root := filepath.Join(terminals, "guards")
+	if err := os.Mkdir(root, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", nil, err
+	}
+	if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
+		return "", nil, fmt.Errorf("%s is not a directory", root)
+	}
+	if _, done := guardsSwept.LoadOrStore(root, true); !done {
+		sweepGuards(root)
+	}
+	dir, err := os.MkdirTemp(root, strconv.Itoa(os.Getpid())+"-")
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Join(dir, "guard.json"), func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// guardsSwept is the guard directories swept already by this process.
+var guardsSwept sync.Map
+
+// sweepGuards takes away the guard directories processes that have ended
+// left behind: one named for a pid that is not alive, or not this one.
+func sweepGuards(root string) {
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		pid, _, ok := strings.Cut(e.Name(), "-")
+		n, err := strconv.Atoi(pid)
+		if !ok || err != nil || n == os.Getpid() || proc.Alive(n) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(root, e.Name()))
+	}
+}
+
+// readyRemoteControl readies an account for a session or a run with Remote
+// Control on, by the store's one rule for it, the one `rota run
+// --remote-control` follows (store.ReadyRemoteControl): its setting turned
+// on and saved, and whatever could not work refused, saying why.
+func (s *Server) readyRemoteControl(r *http.Request, st *store.Store, a *rota.Account) error {
 	turnedOn, err := st.ReadyRemoteControl(a)
 	if turnedOn {
 		s.log.Info("remote control turned on", "account", a.ID, "by", who(r).Name)
@@ -587,16 +776,9 @@ func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req 
 	if errors.Is(err, rota.ErrUnsupported) {
 		// About the account, not this server: said as it is, where a 502 of
 		// its own would be hidden as an internal error.
-		return nil, refuse(http.StatusBadGateway, err.Error())
+		return refuse(http.StatusBadGateway, err.Error())
 	}
-	if err != nil {
-		return nil, err
-	}
-	args = append(args, "--remote-control")
-	if rc.name != "" {
-		args = append(args, rc.name)
-	}
-	return args, nil
+	return err
 }
 
 // planShell is the opt-in, once chooseTerminal has allowed it: the person's
