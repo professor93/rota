@@ -177,6 +177,10 @@ type heldTerm struct {
 	// Both outlive a relink, which dials the same holder process; a server
 	// that adopts the session starts them afresh.
 	stated, kept bool
+	// said is the state frame everyone attached was last told
+	// (termSession.tellState). It is guarded by the session's mu, not this
+	// one.
+	said string
 
 	lastOut time.Time
 	seq     uint64
@@ -309,7 +313,11 @@ func (h *heldTerm) describe(doc map[string]any) {
 	doc["resumable"] = h.state == heldInterrupted && h.conv != ""
 	doc["name"] = h.name()
 	doc["status"] = h.status()
-	if h.state != heldLive {
+	if h.state == heldLive {
+		doc["waiting_for"] = h.reg.WaitingFor
+	} else {
+		// A session that stopped waits for nothing.
+		doc["waiting_for"] = ""
 		// Said as soon as the state is, rather than once the terminal has
 		// finished: a reader that sees a session ended or interrupted sees
 		// how it ended in the same description.
@@ -406,6 +414,9 @@ func (h *heldTerm) ping(stop chan struct{}) {
 			if conn := h.link(); conn != nil {
 				_ = conn.Send(holdwire.Ping, nil)
 			}
+			// A session that has printed nothing for heldQuiet reads quiet,
+			// which no frame from the holder says: it is told within a beat.
+			h.ts.tellState()
 		}
 	}
 }
@@ -425,10 +436,14 @@ func (h *heldTerm) read(conn *share.Conn) (code int, ended bool) {
 			if off, p, err := holdwire.OutputOf(payload); err == nil && len(p) > 0 {
 				h.mu.Lock()
 				now := h.s.now()
+				wasQuiet := now.Sub(h.lastOut) >= heldQuiet
 				h.lastOut = now
 				h.noteOutput(off, now)
 				h.mu.Unlock()
 				h.ts.outputAt(off, p)
+				if wasQuiet {
+					h.ts.tellState() // quiet no more
+				}
 			}
 		case holdwire.Resized:
 			var msg holdwire.SizeMsg
@@ -557,13 +572,20 @@ func (h *heldTerm) setState(state string, code int) {
 	}
 }
 
-// noteState keeps what the holder last said about the session. A registry
-// that has gone keeps the conversation it last named. cameBack is the
-// holder's screen kept again after it said it was retired, on this link or
-// one before it. The first State this server has from the holder says only
-// what is so, and a holder older than the field never says it keeps one, so
-// neither ever comes back.
+// noteState keeps what the holder last said about the session, and tells
+// everyone attached if that changed how it is. A registry that has gone
+// keeps the conversation it last named. cameBack is the holder's screen
+// kept again after it said it was retired, on this link or one before it.
+// The first State this server has from the holder says only what is so, and
+// a holder older than the field never says it keeps one, so neither ever
+// comes back.
 func (h *heldTerm) noteState(msg *holdwire.StateMsg) (cameBack bool) {
+	cameBack = h.keepState(msg)
+	h.ts.tellState() // once h.mu is let go: the lock order is ts.mu, then h.mu
+	return cameBack
+}
+
+func (h *heldTerm) keepState(msg *holdwire.StateMsg) (cameBack bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cameBack = h.stated && !h.kept && msg.Screen

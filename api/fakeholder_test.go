@@ -90,9 +90,10 @@ import (
 // it can and then "flood done", "kept yes" or "kept no" sends a State saying
 // so and then prints "kept:yes" or "kept:no", "relink yes" or "relink no"
 // takes that for the next State, drops the link, and prints "relinked" once
-// the next is taken, and anything else is answered "got:<line>". A send is
-// typed as its text and Enter. Ctrl-C throws away the line so far and
-// prints "^C".
+// the next is taken, "state <waiting|-> <title…>" reports a State whose
+// registry waits for that, or for nothing with -, under that title, and
+// anything else is answered "got:<line>". A send is typed as its text and
+// Enter. Ctrl-C throws away the line so far and prints "^C".
 func fakeHolder() {
 	// However a test fails, no fake outlives it by much.
 	time.AfterFunc(2*time.Minute, func() { os.Exit(3) })
@@ -580,6 +581,8 @@ func (f *fake) command(line string) {
 		f.print([]byte("kept:" + arg + "\r\n"))
 	case "relink":
 		f.relink(arg == "yes")
+	case "state":
+		f.say(arg)
 	case "flood":
 		go func() {
 			for i := 1; i <= n; i++ {
@@ -591,6 +594,20 @@ func (f *fake) command(line string) {
 		f.attnSay(word, arg)
 	default:
 		f.print([]byte("got:" + line + "\r\n"))
+	}
+}
+
+// say reports the State a typed "state <waiting|-> <title…>" asks for.
+func (f *fake) say(arg string) {
+	waiting, title, _ := strings.Cut(arg, " ")
+	reg := &holdwire.Registry{Status: "waiting", WaitingFor: waiting}
+	if waiting == "-" {
+		reg.Status, reg.WaitingFor = "idle", ""
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.link != nil {
+		_ = f.link.SendJSON(holdwire.State, holdwire.StateMsg{Title: title, Registry: reg, Screen: f.kept})
 	}
 }
 
