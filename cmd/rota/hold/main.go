@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/internal/signals"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/lend"
 	"github.com/professor93/rota/internal/proc"
@@ -346,7 +347,9 @@ func (h *holder) plan(st *store.Store) (*plan, error) {
 // spent; taken, the store finishes the refresh under way, the save and the
 // write into the home included, and starts nothing else, and no CLI is started.
 // A signal this process was started ignoring stays ignored. Once the launch is
-// made both go back to what they were, before the CLI starts.
+// made both go back to what they were, before the CLI starts, and only then is
+// it asked whether one came, so that none is taken and then lost (see
+// signals.During).
 func finishingOnSignal(prepare func(context.Context)) (cut bool) {
 	var sigs []os.Signal
 	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM} {
@@ -354,17 +357,12 @@ func finishingOnSignal(prepare func(context.Context)) (cut bool) {
 			sigs = append(sigs, sig)
 		}
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	if len(sigs) > 0 { // with none, NotifyContext would take every signal
-		stop()
-		ctx, stop = signal.NotifyContext(context.Background(), sigs...)
-	}
-	defer stop()
-	if prepareBegun != nil {
-		prepareBegun(ctx)
-	}
-	prepare(ctx)
-	return ctx.Err() != nil
+	return signals.During(sigs, func(ctx context.Context) {
+		if prepareBegun != nil {
+			prepareBegun(ctx)
+		}
+		prepare(ctx)
+	})
 }
 
 // prepareBegun, when set, is told of a launch's context: how a test waits for a

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/internal/signals"
 	"github.com/professor93/rota/internal/logins"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/store"
@@ -111,9 +112,15 @@ type waitFor struct {
 // The end of the input, or an interrupt, ends the wait and not the login: it
 // stays parked, and the command that finishes it later is said. A login that
 // has run out is not offered to be finished later, since it cannot be.
-func (c *cli) await(l *rota.Login, account int, before map[int]grant, dir string) error {
-	ctx, stop := interrupted()
-	defer stop()
+func (c *cli) await(l *rota.Login, account int, before map[int]grant, dir string) (err error) {
+	signals.During(interrupts(), func(ctx context.Context) {
+		err = c.awaitUnder(ctx, l, account, before, dir)
+	})
+	return err
+}
+
+// awaitUnder is await under the context the wait's signals cancel.
+func (c *cli) awaitUnder(ctx context.Context, l *rota.Login, account int, before map[int]grant, dir string) error {
 	if awaitBegun != nil {
 		awaitBegun(ctx)
 	}
