@@ -283,7 +283,7 @@ Anything after an account id is passed to the vendor CLI's own login
 | `--json` | the whole result: cost, usage, session id, exit status |
 | `-i`, `--interactive` | open the CLI as it comes instead of asking it anything |
 | `--share[=control\|watch]` | open the CLI here *and* offer this terminal to a rota server on this machine |
-| `--detach` | hand the CLI to a session this store's daemon holds instead of to this terminal, and return; the CLI's arguments after `--` or `-i`, and no prompt — see *[The daemon](#the-daemon)* |
+| `--detach` | hand the CLI to a session this store's daemon holds instead of to this terminal, and return; the CLI's arguments after `--` or `-i`, and no prompt. The daemon reads those arguments for Remote Control, which `--` alone does not: one that asks for it turns the account's setting on for good first — see *[The daemon](#the-daemon)* and *[Remote Control](#remote-control)* |
 | `--attach <session>` | this terminal on a held session, by its name, label, folder or id, as `rota send` finds one: what it shows, and what you type goes to it; `Ctrl-\` then `d` leaves it running. The line it ends with is text, `--json` or not. Linux and macOS |
 | `--label <name>` | what to call that shared terminal, or that held session, in the listing |
 | `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first — see *Remote Control* |
@@ -665,11 +665,11 @@ see *Who is asking, and what they may do*.
 | `GET` | `/v1/runs/{id}/ws` | watch | attach a WebSocket to a run already going, `?since=N` replaying what was missed |
 | `GET` | `/v1/terminals` | watch | the terminals running right now, and the ones that have just ended; a held session, in a process of its own under the rota daemon, adds `"held":true`, `state` (`live`, `ended`, `interrupted` or `broken`), `attachable`, `reachable`, `pid` (its holder), `name`, `title`, `conversation`, `conversation_cwd`, `resumable`, `ended_at` once it has stopped, `made_by` for a holder this rota cannot attach to (`unknown` when its record does not say), and `status` (`running`, `needs_you`, `quiet` or `stopped`). The daemon also lists the held sessions its store's records describe: the stopped ones, for `keep_stopped`, and the running ones it is not linked to |
 | `GET` | `/v1/terminals/{id}` | watch | one of them: what it runs, who is watching, who holds the keyboard, and the same held fields, for a stopped held session too |
-| `POST` | `/v1/terminals` | control | `{"account":1,"args":[],"cwd":"…","cols":120,"rows":40,"label":"…"}` — start one; `503` when the server is stopping as it starts, and a held session started by then goes on running for the next daemon to take up. Over the control socket alone, `"env":["NAME=value",…]` is the environment a held session starts from in place of the daemon's, which its holder keeps the variables that describe another terminal out of, and `"remote_control":true`, or the session's name, starts an account's CLI with Claude Code's Remote Control on for whichever account is chosen, turning its setting on first and refusing what could not work, by the same rule and in the same words as `rota run --remote-control`. An empty `env` is `400`, since it would start the session with no `PATH`; from anybody else either is `403`: *env is taken only over the control socket*, or *remote_control is taken only over the control socket* |
+| `POST` | `/v1/terminals` | control | `{"account":1,"args":[],"cwd":"…","cols":120,"rows":40,"label":"…"}` — start one; `503` when the server is stopping as it starts, and a held session started by then goes on running for the next daemon to take up. Over the control socket alone, `"env":["NAME=value",…]` is the environment a held session starts from in place of the daemon's, which its holder keeps the variables that describe another terminal out of, and `"remote_control":true`, or the session's name, starts an account's CLI with Claude Code's Remote Control on for whichever account is chosen, turning its setting on first and refusing what could not work, by the same rule and in the same words as `rota run --remote-control`. So are a claude account's `args` that ask for Remote Control themselves, in the spellings *[Remote Control](#remote-control)* lists, which are handed over as they are once the account is readied. An empty `env` is `400`, since it would start the session with no `PATH`. From a token or a page's user each is `403`: *env is taken only over the control socket*, *remote_control is taken only over the control socket*, or *--remote-control and the remote-control subcommand are taken only over the control socket, as remote_control is*, and a `--settings` rota cannot read is *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on*. Another provider's `args` and a shell's are not read for it. A claude account whose remote control setting is off is launched behind Claude Code's own `disableRemoteControl`, in a file readable by this user alone that `--settings` names at both ends of the arguments, with the session's own one in a flag's position folded in and one that is another flag's value left as it is; over the socket one rota cannot read is `400` *--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; name a settings file rota can read, or give the settings inline* |
 | `DELETE` | `/v1/terminals/{id}` | control | end one: a hangup, then a kill three seconds later, or five for a held session, whose holder kills its own CLI at three and records how it ended; a running held session the daemon is not linked to is hung up by signal, once however often it is asked, and only while its pid is still the holder its record names: `409` when it is not, or when its record names no process this rota can check |
 | `GET` | `/v1/terminals/{id}/ws` | watch | attach to one, `?since=N` in bytes and `?mode=watch` to look without taking the keyboard; what may be sent *back* in is decided per frame. A held session the daemon is not linked to answers `409`, saying why |
 | `POST` | `/v1/terminals/{id}/messages` | control | `{"text":"…","force":false}` — type a message into a held session the way a person would, once it is ready for one: the text, then Enter. It is typing, so the keyboard must be free or held by the sender's own person, and until it is typed nobody else types into the session but one Esc or Ctrl-C. `200 {"ok":true}` once typed; `409` with `reason` `waiting` (the CLI waits on its person, where Enter may approve something; `"force":true` types anyway), `keyboard` (with `holder`), `ended`, or `not_held` (a terminal that is not a held session, or one the daemon is not linked to); `504` with `reason` `timeout` when it never became ready in 30 seconds |
-| `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token |
+| `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token. A `remote_control` that changes the setting, on or off, is taken over the control socket alone, since it decides whose claude.ai identity the account's Remote Control acts as: from anybody else the whole request is `403` *remote_control is taken only over the control socket*, and nothing is changed. One that is what the setting already is changes nothing and is taken from anybody, so a client may send back what it read |
 | `DELETE` | `/v1/accounts/{id}` | control | forget it, and delete the home rota made for it, staged credentials included; a `config_dir` somebody chose holds their memory and skills and stays, but for the account's login in it. A claude account's daemon is stopped first, and its macOS keychain item removed before its home |
 | `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, url, kind}`; `"long":true` asks for a long-lived token instead. `{"key":"sk-ant-api…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere. Neither comes back or is logged |
 | `POST` | `/v1/login/{id}` | control | `{"code":"..."}` → the account, or `{"status":"pending"}`; a long login answers `{"long_until":"...","status":"long"}` |
@@ -1283,7 +1283,9 @@ not by this one (M), so nothing was sent to it*.
 **What it serves.** Every route that takes a principal — the API, the
 WebSockets, and the terminals with their `send` — whatever `[routes]` says:
 routes choose what a port opens, and this is not a port. A new terminal's
-`env` and `remote_control` are taken here alone. Beside those it
+`env` and `remote_control`, a claude account's `args` of a terminal or a
+run that ask for Remote Control themselves, and a change to an account's
+`remote_control` setting are taken here alone. Beside those it
 answers `GET /v1/health`, and `GET /v1/session` with
 `{"name":"local","role":…,"via":"local"}`, so a client can ask whether it
 may change anything before it tries. There is no page, asset or invite
@@ -1938,8 +1940,11 @@ It is not a general remote shell. What it runs is an account's CLI, launched
 exactly as the handover launches it — the token refreshed or the long-lived
 one used, the credential staged, the account's own Claude world mirrored —
 with `TERM=xterm-256color` and `COLORTERM=truecolor` added and the request's
-`args` appended verbatim. A plain login shell is available, and only if the
-file says so.
+`args` appended verbatim. For a claude account whose remote control setting
+is off, those `args` go behind Claude Code's own guard against Remote
+Control, `{"disableRemoteControl":true}` in a private file named by
+`--settings` at both their ends, as *[Remote Control](#remote-control)* says. A plain login shell is
+available, and only if the file says so.
 
 It runs on **linux and macOS**. A pseudo-terminal is a Unix device; a server
 asked for one anywhere else refuses to start, naming the platform, rather
@@ -2730,7 +2735,16 @@ config route was the same act by another door.
 `--allow-raw-flags` re-opens all four for an operator who is the only caller,
 and it is one flag rather than four because they are one question: whether
 this caller is trusted with the machine. Anyone holding it could write the
-flags by hand anyway.
+flags by hand anyway. One question it does not answer is whose claude.ai
+identity a session's Remote Control acts as. So a claude account's `args`
+that ask for Remote Control, in the spellings *[Remote
+Control](#remote-control)* lists, are taken over the control socket alone,
+exactly as a terminal's are, and the account is readied first by the rule
+there. So is a run's `settings`, read as the `--settings` it becomes. From
+anybody else the run is `403` *--remote-control and the remote-control
+subcommand are taken only over the control socket, as remote_control is*,
+or, for a `--settings` rota cannot read, *--settings that rota cannot read is
+taken only over the control socket, since it could turn Remote Control on*.
 
 rota's own secrets never reach the agent: `ROTA_TOKEN` and `ROTA_HOME` are
 removed from the child environment unconditionally, as are the proxy and
@@ -3252,6 +3266,158 @@ Claude Code's running in the account's home: until then rota says that the
 setting takes effect when the account's running sessions end, and
 `rota run --remote-control` refuses rather than start a session whose Remote
 Control would act as the wrong account.
+
+A server holds what it can see to that one rule. That is a terminal's or a
+run's `remote_control`, and a claude account's `args` in the spellings
+Claude Code 2.1.322 takes:
+
+- its flag `--remote-control` and the alias `--rc`, bare, as `--rc=name`, or
+  with the name as the next argument;
+- its command `remote-control` and the alias `rc`, as any word that is not a
+  flag's value, after `--` too;
+- `remote`, `sync` and `bridge` as the first argument, which Claude Code also
+  answers with Remote Control;
+- any `--settings` whose document sets `remoteControlAtStartup` to `true`,
+  wherever it stands among them. A value that begins with `{` and ends with
+  `}` is the document inline, as Claude Code tells them apart; anything else
+  names a file, read relative to where the CLI starts. A run's `settings`
+  counts as the `--settings` it becomes;
+- `--managed-settings`, Claude Code's hidden option for policy-tier settings
+  from a parent process, which on a machine with no organisation policy
+  becomes the policy tier: the first source of `remoteControlAtStartup`, and
+  above the guard below. From a token or a page's user it is refused whatever
+  it says: *--managed-settings is taken only over the control socket: it is
+  the policy tier, which ranks above everything else a session is given*.
+  Over the socket it is read like an inline `--settings`. A value that is not
+  one JSON object refuses the launch, and so does one that turns
+  `disableRemoteControl` off in a session the guard is given.
+
+The flags, `--settings` and `--managed-settings` are read as whole arguments
+wherever they stand:
+after `--` too, and where they might be another flag's value. Claude Code
+takes the next argument as a required flag's value even when that is `--`,
+so in `--model -- --rc` the `--rc` is still the flag. A prompt that is
+exactly `--rc` is therefore read as asking, which over TCP refuses it.
+
+Over the control socket each is readied as `rota run --remote-control` is:
+the setting turned on and saved, and a session whose Remote Control could not
+work refused, in the same words. From a bearer token or a page's user each is
+refused, and so is a `--settings` rota cannot read; an invite only watches and
+is refused before that. Over the socket a `--settings` rota cannot read is
+Claude Code's to refuse, and does not hide another one that asks. A `PATCH remote_control` that changes the setting is
+refused the same way, because the setting decides whose claude.ai identity a
+session can be reached through. `rota run 2 --detach -- --rc` goes to the
+daemon over its socket, which readies the account, and the command says the
+setting is on from now on.
+
+Reading arguments cannot see what is typed into a session: `/remote-control`,
+`/rc`, or `/config`, whose "Enable Remote Control for all sessions" writes
+`remoteControlAtStartup` into the settings every account shares, so that every
+later session connects at startup. So every claude process a server starts
+for an account whose setting is off goes behind Claude Code's own guard. That
+covers a web or SSH terminal, a held session however it was asked for
+(`rota run --detach` included), and a run: `/v1/run`, with `input` or
+without, and the run WebSocket. It is the setting `{"disableRemoteControl":true}`,
+named by `--settings` at both ends of the process's arguments. With it, Claude Code
+refuses `claude remote-control`, the `--remote-control` and `--rc` flags,
+auto-start, and the in-session toggle. `--settings` ranks above your own, a
+project's and a local settings file, so a `remoteControlAtStartup` there does
+not start it, and only managed settings rank higher. rota relies on Claude
+Code honouring `disableRemoteControl` as documented: only the refusal of
+`claude remote-control` could be read in Claude Code's own code, and nothing
+is run to check the rest.
+
+Claude Code reads only the last `--settings` it finds where a flag stands. A
+session's own one, standing there as Claude Code 2.1.322's parser reads it,
+is folded into the guard's document, inline or read from its file, and left
+out of the arguments. A `--settings` that is another flag's value,
+`--append-system-prompt --settings` say, reaches Claude Code exactly where
+and as it was. The same document is put at both ends, so that a value flag
+rota does not know cannot take the guard away by taking it for its value.
+One copy goes first. The other goes where the options end as far as rota
+knows Claude Code's flags, which are its 2.1.322 sets: before a `--` that
+ends them, before a last flag left without its value, or before a first
+argument that is one of Claude Code's subcommands (`mcp`, `doctor`,
+`update`, `install` and the rest of 2.1.322's), which takes everything after
+it as its own. A `--settings` after a subcommand is still folded in. Should
+a flag rota does not know take the last copy for its value, Claude Code
+reads the first.
+
+The guard's document never goes on the command line. It can hold what a
+settings file folded into it does, a token in an `env` block say, and a
+command line is for anybody on the machine to read. So it is written to a
+file readable by this machine's user alone, in a directory nobody else may
+enter. For a held session that is the session's own directory, where its
+holder writes it from what the daemon hands it on its input. For a terminal
+the server runs, or a run's raw `args`, it is a directory of its own under
+`terminals/guards/` in the store, named for the process that made it.
+`--settings` names that file. The file goes when the session's CLI ends,
+and one left behind by a process that ended is swept: by the daemon as it
+starts, for a held session, and otherwise the next time a guard is made.
+
+A run's guard is at both ends of its raw `args` when it has any, with the
+run's own `settings` folded in when they carry no `--settings` of their own.
+Otherwise its `settings` gain the key, inline, as every settings document a
+caller under limits sends is vetted and handed over inline by the run
+itself.
+Over the control socket, a `--settings` rota cannot read refuses the launch:
+*--settings that rota cannot read leaves no way to keep Remote Control off in
+this session, so it is not started; name a settings file rota can read, or
+give the settings inline*. An account whose setting is on keeps its own
+`.claude.json` and gets no guard. A foreground `rota run` at this machine's
+own terminal gets none either, a question asked there with `-p` included:
+nobody else can type into it. A held session's record keeps its arguments
+as they were asked for, without the guard: a `--settings` file stays a path,
+and every launch decides the guard afresh, so a session started again on an
+account whose Remote Control is on by then carries none.
+
+The control role is trust equal to a shell on this machine. A keyboard in a
+coding agent can have it run any command, `claude` itself included, as this
+machine's user, so give control only to people you would give your shell.
+The guard keeps Remote Control from being started by accident, or from a page
+that offers no shell. It does not keep out a person who means to start it.
+And `/config` in a session rota did not start, your own `claude` say, can
+still change the user settings every account shares.
+
+This is a guard, not a wall. Claude Code's own releases add spellings this
+list does not know yet. Two value flags rota does not know yet, in one
+command line, could still take both copies of the guard. An agent in a
+session held by a daemon that serves
+another store than the default is not seen as inside it. Auto-connect can
+also come from your own settings, the organisation's managed settings, the
+key in `.claude.json`, or the organisation's default, for a session the guard
+does not cover. With an account's setting on, a launch says in one line when
+the `.claude.json` in its home names another claude.ai identity than the
+account's own, under which Remote Control would register: the person's shared
+file still in place while the switch waits, or a sign-in made since. For a
+claude account whose setting is off but could be turned on, a launch that
+opens Claude Code's own session says once, in a warning, when the files rota
+reads
+turn `remoteControlAtStartup` on, naming the file. Those files are your
+settings, a project's, the managed settings files and `.claude.json`. A run
+is `claude -p`, which never auto-connects, and is not warned. Neither is an
+account on an API key or with `--config`: `rota set --remote-control on`
+refuses either, and Claude Code refuses it Remote Control anyway. The
+warning changes nothing. Managed policy from MDM, the macOS profile or the Windows
+registry, or from the server is not read for it, and the organisation's
+default is Claude Code's alone to know.
+
+In your own terminal the CLI's own arguments stay yours:
+`rota run 2 -- --rc`, or `-- remote-control`, hands Claude Code exactly that,
+without the setting, so its Remote Control acts as whoever the `.claude.json`
+in use names. You could run `claude` there yourself. rota's own
+`--remote-control`, before `--`, is the way that readies the account. The
+exception is inside a held session, where the caller is most likely the agent
+in one, which may have been started from another device. There Remote Control
+in the CLI's own arguments is refused, the way `rota serve stop` is: *Remote
+Control in the CLI's own arguments is refused inside held session <id>; run it
+from outside the session, or ask for it with rota's own --remote-control,
+before --*. A `--settings` rota cannot read counts as asking there. A current
+directory that cannot be read is taken as inside a held session, since it is
+how an agent could step out of the check: *Remote Control in the CLI's own
+arguments is refused when the current directory cannot be read, as it is
+inside a held session; run it from a directory that exists, or ask for it
+with rota's own --remote-control, before --*.
 
 An account with `--config` has no Remote Control in 1.3.0: it runs on a
 token, which Remote Control refuses. `rota run --remote-control`, `rota set

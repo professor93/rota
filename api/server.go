@@ -1232,6 +1232,7 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 		Long      *string        `json:"long"`
 		// RemoteControl gives a claude account its own .claude.json, which
 		// Claude Code's Remote Control reads the identity it acts as from.
+		// It is taken only over the control socket.
 		RemoteControl *bool `json:"remote_control"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -1279,6 +1280,15 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 	defer st.Close()
 	a, ok := s.account(w, r, st)
 	if !ok {
+		return
+	}
+	// The identity an account's Remote Control acts as is this machine's own
+	// user's to change, on or off, as a terminal's remote_control is. A
+	// remote_control that is what the setting already is changes nothing,
+	// so it is taken from anybody: a client that sends back what it read is
+	// not refused for it.
+	if body.RemoteControl != nil && *body.RemoteControl != a.RemoteControl && !localPrincipal(r) {
+		fail(w, http.StatusForbidden, remoteLocal)
 		return
 	}
 	// The account is edited on a copy first: a config directory that would
