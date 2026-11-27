@@ -33,6 +33,9 @@ type (
 	daemonMsg struct{ Daemon Daemon }
 	// refreshMsg asks for the listing now, read as How says.
 	refreshMsg struct{ How Refresh }
+	// shownMsg says which tab is shown, by its place: once after Init, and
+	// each time another tab is shown (R26).
+	shownMsg struct{ Place int }
 	// selectMsg asks the Accounts tab to select an account, by id.
 	selectMsg struct{ Account int }
 	// openMsg opens an overlay over the tabs. A nil or closed one is not
@@ -157,11 +160,12 @@ func New(o Options) *Model {
 	return m
 }
 
-// Init asks who is asking, the listing as `rota list` reads it, whether a
-// daemon runs and the terminal's background, and starts the timers that
-// keep all of it fresh.
+// Init says which tab is shown, asks who is asking, the listing as `rota
+// list` reads it, whether a daemon runs and the terminal's background, and
+// starts the timers that keep all of it fresh.
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
+		m.shown(),
 		m.askWho(),
 		m.askAccounts(RefreshStale),
 		tea.RequestBackgroundColor,
@@ -179,8 +183,25 @@ func (m *Model) Init() tea.Cmd {
 // keeps of it.
 func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	// Open what a view asked to (env.open), with what each opened starts;
-	// keep no help over a field.
-	defer func() { cmd = tea.Batch(cmd, m.opened()); m.chromeFollow() }()
+	// keep no help over a field; tell every tab at once when a key or a
+	// click showed another (R26).
+	was := m.active
+	defer func() {
+		cmd = tea.Batch(cmd, m.opened())
+		if place, ok := m.place(); ok && m.active != was {
+			cmd = tea.Batch(cmd, m.broadcast(shownMsg{Place: place}))
+		}
+		m.chromeFollow()
+	}()
+	if _, ok := msg.(shownMsg); ok {
+		// Init's, which may come after a switch: it says the tab shown
+		// when it arrives, never one shown before.
+		place, ok := m.place()
+		if !ok {
+			return m, nil
+		}
+		msg = shownMsg{Place: place}
+	}
 	if cmd, ok := m.effect(msg); ok {
 		return m, cmd
 	}
@@ -256,6 +277,24 @@ func (m *Model) typing() bool {
 		return t.Typing()
 	}
 	return false
+}
+
+// shown is Init's command that tells every tab which one is shown (R26).
+// Update fills in the place as the message arrives, so one that arrives
+// after a switch says the tab shown then.
+func (m *Model) shown() tea.Cmd {
+	if len(m.places) == 0 {
+		return nil
+	}
+	return func() tea.Msg { return shownMsg{} }
+}
+
+// place is the place of the tab shown, if there is one.
+func (m *Model) place() (int, bool) {
+	if m.active < len(m.places) {
+		return m.places[m.active], true
+	}
+	return 0, false
 }
 
 func (m *Model) current() tab {

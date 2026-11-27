@@ -17,6 +17,14 @@ type Options struct {
 	// required.
 	Backend Backend
 
+	// Sessions and Services are how the Sessions and Services tabs reach
+	// the daemon's held sessions and the daemon itself. Nil means held
+	// sessions are not offered here: the tab says
+	// `held sessions and the rota daemon run on linux and macOS` on
+	// Windows, and `no rota daemon can be reached from here` otherwise.
+	Sessions SessionBackend
+	Services ServiceBackend
+
 	// In, Out and Env are the terminal and its environment. Nil means
 	// os.Stdin, os.Stdout and os.Environ().
 	In  io.Reader
