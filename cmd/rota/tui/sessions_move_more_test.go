@@ -163,8 +163,9 @@ func TestAConfirmClosesWhenItsSessionChanges(t *testing.T) {
 	}
 }
 
-func TestThePickerIsBackWhenItsSessionIsListedAgain(t *testing.T) {
-	h := sessionsMoveOn(t, &fakeSessions{}, sessionsMoveListing(40))
+func TestGoneStaysWhenItsSessionIsListedAgain(t *testing.T) {
+	f := &fakeSessions{}
+	h := sessionsMoveOn(t, f, sessionsMoveListing(40))
 	o := sessionsMovePick(t, h, "refactor")
 	out := sessionsMsg{List: sessionsFixture()[1:]}
 	run(t, h, out, out)
@@ -172,8 +173,55 @@ func TestThePickerIsBackWhenItsSessionIsListedAgain(t *testing.T) {
 		t.Fatal("two polls without it did not make it gone")
 	}
 	run(t, h, sessionsMsg{List: sessionsFixture()})
-	if o.gone || h.top() != o || !strings.Contains(ansi.Strip(o.View(80, 24)), "#13 home@") {
-		t.Errorf("listed again, the picker is not back:\n%s", ansi.Strip(o.View(80, 24)))
+	const gone = "session refactor is gone (forgotten, or moved elsewhere)"
+	if view := sessionsMoveText(o.View(80, 24)); !o.gone || !strings.Contains(view, gone) {
+		t.Errorf("listed again, the picker no longer says it is gone:\n%s", view)
+	}
+	if keys := o.Keys(); len(keys) != 1 || keys[0].Help().Desc != "close" {
+		t.Errorf("listed again, the keys are %q, want close alone", sessionsMoveBindingKeys(keys))
+	}
+	run(t, h, press("enter")...)
+	if len(h.stack) != 0 {
+		t.Errorf("⏎ did not close it")
+	}
+	if got := sessionsMoveCalls(f); len(got) != 0 {
+		t.Errorf("⏎ sent %q", got)
+	}
+}
+
+func TestAnAccountGoneFromTheListingIsUnmarked(t *testing.T) {
+	h := sessionsMoveOn(t, &fakeSessions{}, sessionsMoveListing(90))
+	if !h.tab().over[12] {
+		t.Fatal("#12 over at the first listing is not marked")
+	}
+	l := sessionsMoveListing(90)
+	l.Accounts = l.Accounts[1:]
+	run(t, h, listingMsg{Listing: l})
+	if _, ok := h.tab().over[12]; ok {
+		t.Errorf("#12, gone from the listing, is still marked")
+	}
+}
+
+func TestAConfirmClosesWhenOnlyItsStateChanges(t *testing.T) {
+	f := &fakeSessions{MoveFn: func(context.Context, string, int, bool, int, int) (client.Session, error) {
+		return client.Session{}, &client.Refusal{Status: http.StatusConflict, Reason: "confirm", Message: "sure?"}
+	}}
+	h := sessionsMoveOn(t, f, sessionsMoveListing(40))
+	o := sessionsMovePick(t, h, "fix-tests")
+	run(t, h, press("enter")...)
+	if o.ask == nil {
+		t.Fatal("no confirm")
+	}
+	// Interrupted to ended: the same account, stopped both times.
+	list := sessionsFixture()
+	list[2].State = "ended"
+	run(t, h, sessionsMsg{List: list})
+	if len(h.stack) != 0 || !slices.Contains(h.toasts, "fix-tests changed; m asks again") {
+		t.Fatalf("the confirm outlived a change of state: open %d, toasts %q", len(h.stack), h.toasts)
+	}
+	run(t, h, press("y")...)
+	if got := sessionsMoveCalls(f); !slices.Equal(got, []string{"Move(t-fix,13,80x24)"}) {
+		t.Errorf("the calls are %q: y sent something", got)
 	}
 }
 

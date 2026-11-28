@@ -223,13 +223,14 @@ func (o *sessionsMove) Update(msg tea.Msg) (overlay, tea.Cmd) {
 
 // polled hears a poll. A session left out of more polls in a row than the
 // tab keeps it through (sessionsWantPolls), or a daemon no longer running
-// as long, is gone, and the picker or the confirm says so; listed again,
-// the picker is back. A session listed on another account or in another
-// state (moved, resumed or ended elsewhere) closes a confirm asked about
-// it as it was, and the picker otherwise follows it. While a move is out
-// the session may be briefly unlisted, so it is not judged then.
+// as long, is gone, and the picker or the confirm says so. Gone stays gone
+// even if the session is listed again: the person closes it and presses
+// m again. A session listed on another account or in another state
+// (moved, resumed or ended elsewhere) closes a confirm asked about it as
+// it was, and the picker otherwise follows it. While a move is out the
+// session may be briefly unlisted, so it is not judged then.
 func (o *sessionsMove) polled(msg sessionsMsg) tea.Cmd {
-	if o.row.S == nil || o.moving != "" {
+	if o.row.S == nil || o.moving != "" || o.gone {
 		return nil
 	}
 	var listed *client.Session
@@ -249,7 +250,7 @@ func (o *sessionsMove) polled(msg sessionsMsg) tea.Cmd {
 		}
 		return nil
 	}
-	o.missed, o.gone = 0, false
+	o.missed = 0
 	was := *o.row.S
 	if listed.Account == was.Account && listed.State == was.State && sessionsLive(*listed) == sessionsLive(was) {
 		return nil
