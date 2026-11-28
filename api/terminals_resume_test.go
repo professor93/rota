@@ -208,6 +208,16 @@ func TestANewSessionResumesAConversation(t *testing.T) {
 				t.Fatalf("stopping it: %d %s", resp.StatusCode, raw)
 			}
 			p.waitEnded(id)
+			// A holder holds the conversation until it has recorded its
+			// ending, its CLI gone.
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if rec := holdwire.Judge(p.terminals(), id); !rec.Running() {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("session %s's record never read stopped", id)
+				}
+			}
 
 			// With B's Remote Control on, nothing goes before --resume.
 			p.turnOn(3)

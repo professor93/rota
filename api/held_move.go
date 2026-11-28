@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
@@ -107,8 +106,8 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 	if !view.Resumable() {
 		return nil, heldChangeUnresumable(&view)
 	}
-	if other, on := s.onConversation(m.Conversation, view.ID); on {
-		return nil, heldChangeOnConversation(other, m.Conversation)
+	if err := s.onConversation(m.Conversation, view.ID); err != nil {
+		return nil, err
 	}
 
 	st, err := s.openStore()
@@ -145,21 +144,14 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 	if cwd == "" {
 		cwd = m.Cwd
 	}
-	if cwd != "" {
-		if fi, err := os.Stat(cwd); err != nil || !fi.IsDir() {
-			return nil, refuse(http.StatusBadRequest, fmt.Sprintf(
-				"the folder session %s's conversation was in, %s, is gone; rota run %d --resume %s resumes it from another",
-				name, cwd, to.ID, m.Conversation))
-		}
+	if err := heldChangeFolder(name, cwd, to.ID, m.Conversation); err != nil {
+		return nil, err
 	}
 	// Asked, never readied, here: remoteArgs changes nothing, so a move
 	// refused for Remote Control is refused before it is asked to be
 	// confirmed, and leaves the target's setting as it was.
-	if !localPrincipal(r) {
-		if asks, _ := holdwire.AsksRemoteControl(args, cwd); asks {
-			return nil, refuse(http.StatusForbidden, "session "+name+
-				" was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach")
-		}
+	if err := heldChangeRemote(r, name, args, cwd); err != nil {
+		return nil, err
 	}
 	asks, err := remoteArgs(r, to, args, cwd)
 	if err != nil {
@@ -195,10 +187,7 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 		// server's own copy of it reached, as a resume's does. A live one
 		// keeps its own size and goes on from where it is when it moves.
 		p.req.Cols, p.req.Rows = heldSize(ch.Cols, ch.Rows)
-		p.as.offset = max(m.End, recordedEnd(s.terminals, view.ID))
-		if old := s.findTerminal(view.ID); old != nil && old.held() && old.over() {
-			p.as.offset = max(p.as.offset, old.end())
-		}
+		p.as.offset = s.stoppedOffset(view.ID, m.End)
 	}
 	return p, nil
 }
@@ -327,12 +316,8 @@ func (s *Server) heldMoveCopy(p *movePlan) error {
 	if err := sessions.CopyForResume(st, to, p.as.conversation); err != nil {
 		s.log.Error("a conversation could not be copied for a move", "terminal", p.as.id,
 			"account", to.ID, "err", err)
-		short := p.as.conversation
-		if len(short) > 8 {
-			short = short[:8]
-		}
 		return refuse(http.StatusInternalServerError,
-			fmt.Sprintf("the conversation %s could not be copied to account %d", short, to.ID))
+			fmt.Sprintf("the conversation %s could not be copied to account %d", heldChangeShort(p.as.conversation), to.ID))
 	}
 	return nil
 }

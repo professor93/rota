@@ -979,7 +979,7 @@ func (s *Server) terminalsBring(st *store.Store, a *rota.Account, req *termReque
 	if err := sessions.CopyForResume(st, a, req.Resume); err != nil {
 		s.log.Error("a conversation could not be copied for a terminal", "conversation", req.Resume, "account", a.ID, "err", err)
 		return refuse(http.StatusInternalServerError, fmt.Sprintf(
-			"the conversation %s could not be copied to account %d", req.Resume[:min(len(req.Resume), 8)], a.ID))
+			"the conversation %s could not be copied to account %d", heldChangeShort(req.Resume), a.ID))
 	}
 	return nil
 }
@@ -1009,8 +1009,8 @@ func (s *Server) terminalsClaim(conv, name string) (release func(), err error) {
 	}
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
-	if other, on := s.heldChangeOnLocked(records, conv, ""); on {
-		return nil, heldChangeOnConversation(other, conv)
+	if err := s.heldChangeOnLocked(records, conv, ""); err != nil {
+		return nil, err
 	}
 	if s.resumeClaims == nil {
 		s.resumeClaims = map[string]string{}

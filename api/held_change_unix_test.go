@@ -1114,3 +1114,38 @@ func TestAForgetThatFailsUnlistsNothing(t *testing.T) {
 		t.Fatal("a forget that failed unlisted the session")
 	}
 }
+
+// A change of a new session still on its way, not listed yet, is told it
+// is starting: it is neither resumed nor moved.
+func TestAChangeOfANewSessionOnItsWaySaysItIsStarting(t *testing.T) {
+	p := withHeld(t, []string{"FAKE_HOLDER_SLOW=1s"})
+	posted := make(chan int, 1)
+	go func() {
+		resp, _ := p.do("POST", "/v1/terminals", map[string]any{"account": 1, "label": "new"})
+		posted <- resp.StatusCode
+	}()
+	id := ""
+	for deadline := time.Now().Add(10 * time.Second); id == ""; time.Sleep(time.Millisecond) {
+		p.api.termsMu.Lock()
+		for k, started := range p.api.pending {
+			if started && p.api.terms[k] == nil {
+				id = k
+			}
+		}
+		p.api.termsMu.Unlock()
+		if id == "" && time.Now().After(deadline) {
+			t.Fatal("the new session was never on its way")
+		}
+	}
+	for _, body := range []map[string]any{{"resume": true}, {"forget": true}, {"account": 3, "confirm": true}} {
+		status, doc := heldChangePatch(p.harness, id, body)
+		said, _ := doc["error"].(string)
+		if status != http.StatusConflict || doc["reason"] != "moving" ||
+			(said != "session new is starting; wait for that to finish" && said != "session "+id+" is starting; wait for that to finish") {
+			t.Errorf("PATCH %v of a new session on its way: %d %v", body, status, doc)
+		}
+	}
+	if got := <-posted; got != http.StatusCreated {
+		t.Fatalf("the new session answered %d", got)
+	}
+}

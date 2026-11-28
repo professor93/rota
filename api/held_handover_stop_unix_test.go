@@ -84,6 +84,45 @@ func TestAStopJustBeforeTheSwapStillEndsIt(t *testing.T) {
 	}
 }
 
+// A stop at the swap leaves the session ended at once, while its new
+// holder, hung up, still holds the conversation until it records its own
+// ending: a new terminal on that conversation is refused meanwhile, 409
+// conversation, said as the session ending, so two CLIs are never on it,
+// and starts once it has.
+func TestAStopAtTheSwapHoldsTheConversationUntilTheHolderLetsGo(t *testing.T) {
+	p, id, _ := handoverRig(t, nil, func(n int) []string {
+		if n == 2 {
+			return []string{"FAKE_HOLDER_RECORD_LATE=3s"}
+		}
+		return nil
+	})
+	at, release := handoverHold(t, "swap")
+	answer := heldChangeLater(p.harness, id, map[string]any{"account": 3, "confirm": true})
+	handoverWait(t, at, 30*time.Second, "the swap")
+	resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil)
+	release()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE at the swap: %d %s", resp.StatusCode, raw)
+	}
+	if doc := handoverWait(t, answer, 30*time.Second, "the move's answer"); doc["status"] != http.StatusConflict || doc["reason"] != "moving" {
+		t.Fatalf("the move answered %v", doc)
+	}
+	p.waitEnded(id)
+	dir := holdwire.Dir(p.terminals(), id)
+	if rec := holdwire.Judge(p.terminals(), id); rec.State != holdwire.StateLive || !holdwire.Locked(holdwire.LockPath(dir)) {
+		t.Fatalf("the hung-up holder no longer holds the record: %s", rec.State)
+	}
+	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": heldChangeConv})
+	if want := "session mv is ending on conversation 0b5c7f1e; try again in a moment"; status != http.StatusConflict ||
+		doc["reason"] != "conversation" || doc["error"] != want {
+		t.Fatalf("a new terminal while the hung-up holder holds the conversation: %d %v, want 409 %q", status, doc, want)
+	}
+	heldChangeWaitStopped(t, p, id)
+	if status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": heldChangeConv}); status != http.StatusCreated {
+		t.Fatalf("a new terminal once the holder let go: %d %v", status, doc)
+	}
+}
+
 // The daemon stopping at the swap lets the new holder go running, locked
 // and unlinked, for the next daemon, and the move is answered 503 at once.
 func TestTheDaemonStoppingAtTheSwapLetsTheNewHolderGo(t *testing.T) {

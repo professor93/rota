@@ -164,8 +164,8 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 	if !rec.Resumable() {
 		return nil, heldChangeUnresumable(rec)
 	}
-	if other, on := s.onConversation(m.Conversation, id); on {
-		return nil, heldChangeOnConversation(other, m.Conversation)
+	if err := s.onConversation(m.Conversation, id); err != nil {
+		return nil, err
 	}
 	args, dropped := holdwire.ResumeArgs(m.Args, m.Conversation)
 	// Claude Code finds a conversation by the folder it ran in.
@@ -173,30 +173,20 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 	if cwd == "" {
 		cwd = m.Cwd
 	}
-	if cwd != "" {
-		if fi, err := os.Stat(cwd); err != nil || !fi.IsDir() {
-			return nil, refuse(http.StatusBadRequest, fmt.Sprintf(
-				"the folder session %s's conversation was in, %s, is gone; rota run %d --resume %s resumes it from another",
-				name, cwd, m.Account, m.Conversation))
-		}
+	if err := heldChangeFolder(name, cwd, m.Account, m.Conversation); err != nil {
+		return nil, err
 	}
 	// Remote Control is taken up again only by this machine's own user. Asked
 	// here, where nothing is changed yet; argsFor then readies it, or refuses
 	// what it cannot read, as for any session.
-	if !localPrincipal(r) {
-		if asks, _ := holdwire.AsksRemoteControl(args, cwd); asks {
-			return nil, refuse(http.StatusForbidden, "session "+name+
-				" was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach")
-		}
+	if err := heldChangeRemote(r, name, args, cwd); err != nil {
+		return nil, err
 	}
 	req := termRequest{Account: m.Account, Args: args, Cwd: cwd, Label: m.Name, Env: ch.Env, why: whyResumed}
 	req.Cols, req.Rows = heldSize(ch.Cols, ch.Rows)
-	// Offsets for one id never go backwards: from the furthest of what its
-	// record, its recording and this server's own copy of it reached.
-	offset := max(m.End, recordedEnd(s.terminals, id))
-	if old := s.findTerminal(id); old != nil && old.held() && old.over() {
-		offset = max(offset, old.end())
-	}
+	// From the furthest of what its record, its recording and this
+	// server's own copy of it reached.
+	offset := s.stoppedOffset(id, m.End)
 	as := &heldAs{id: id, conversation: m.Conversation, convCwd: m.ConversationCwd, offset: offset, account: m.Account, name: name}
 	ts, err := s.startStopped(r, id, &req, as, "resume", nil)
 	if err != nil {
@@ -236,12 +226,54 @@ func heldChangeNoID(conv string) bool {
 // heldChangeOnConversation is a conversation another session is on: two
 // CLIs on one transcript would fork it.
 func heldChangeOnConversation(other, conv string) error {
-	short := conv
-	if len(short) > 8 {
-		short = short[:8]
-	}
 	return heldChangeRefuse(http.StatusConflict, "conversation",
-		"session "+other+" is on conversation "+short+"; attach to it, or m moves it")
+		"session "+other+" is on conversation "+heldChangeShort(conv)+"; attach to it, or m moves it")
+}
+
+// heldChangeShort is a conversation id as a sentence names it: its first
+// eight characters.
+func heldChangeShort(conv string) string {
+	return conv[:min(len(conv), 8)]
+}
+
+// heldChangeFolder refuses a resume or a move of session name from the
+// folder cwd its conversation was in once that folder is gone, saying how
+// account resumes it from another; nil while it is there, or for none.
+func heldChangeFolder(name, cwd string, account int, conv string) error {
+	if cwd == "" {
+		return nil
+	}
+	if fi, err := os.Stat(cwd); err != nil || !fi.IsDir() {
+		return refuse(http.StatusBadRequest, fmt.Sprintf(
+			"the folder session %s's conversation was in, %s, is gone; rota run %d --resume %s resumes it from another",
+			name, cwd, account, conv))
+	}
+	return nil
+}
+
+// heldChangeRemote refuses, from anybody but this machine's own user, a
+// resume or a move of session name whose arguments ask for Remote Control:
+// asked where nothing is changed yet, never readied.
+func heldChangeRemote(r *http.Request, name string, args []string, cwd string) error {
+	if localPrincipal(r) {
+		return nil
+	}
+	if asks, _ := holdwire.AsksRemoteControl(args, cwd); asks {
+		return refuse(http.StatusForbidden, "session "+name+
+			" was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach")
+	}
+	return nil
+}
+
+// stoppedOffset is where the output of the stopped session id goes on from
+// when it starts again: the furthest of from, what its recording reached,
+// and this server's own copy of it. Offsets for one id never go backwards.
+func (s *Server) stoppedOffset(id string, from int64) int64 {
+	offset := max(from, recordedEnd(s.terminals, id))
+	if old := s.findTerminal(id); old != nil && old.held() && old.over() {
+		offset = max(offset, old.end())
+	}
+	return offset
 }
 
 // heldSize is the size a stopped session starts at: the requester's, with
@@ -337,11 +369,7 @@ func (s *Server) heldChangeRecheck(as *heldAs, what string) error {
 	case as.account != 0 && m.Account != as.account:
 		return heldChangeRefuse(http.StatusConflict, "moving", fmt.Sprintf("session %s moved to account %d while the %s was asked for; ask again", name, m.Account, what))
 	}
-	offset := max(as.offset, rec.Meta.End, recordedEnd(s.terminals, as.id))
-	if old := s.findTerminal(as.id); old != nil && old.held() && old.over() {
-		offset = max(offset, old.end())
-	}
-	as.offset = offset
+	as.offset = s.stoppedOffset(as.id, max(as.offset, rec.Meta.End))
 	return nil
 }
 
@@ -393,6 +421,7 @@ func (s *Server) stoppedRecord(id string) (*holdwire.Record, error) {
 	s.termsMu.Lock()
 	ts := s.terms[id]
 	started, pending := s.pending[id]
+	_, resuming := s.resumingRecords[id]
 	s.termsMu.Unlock()
 	if ts != nil && !ts.held() {
 		return nil, heldChangeRefuse(http.StatusConflict, "not_held",
@@ -404,6 +433,11 @@ func (s *Server) stoppedRecord(id string) (*holdwire.Record, error) {
 			name = heldChangeName(ts)
 		} else if rec := holdwire.Judge(s.terminals, id); !noRecord(&rec) {
 			name = rec.Name()
+		}
+		if ts == nil && !resuming {
+			// A new session, which startHeldAs marks pending until it is
+			// listed: neither resumed nor moved, only starting.
+			return nil, heldChangeRefuse(http.StatusConflict, "moving", "session "+name+" is starting; wait for that to finish")
 		}
 		return nil, heldChangeMoving(name)
 	}
@@ -500,8 +534,8 @@ func (s *Server) heldChangeClaim(id, conv string, resume bool) error {
 		return heldChangeMoving(name())
 	}
 	if conv != "" {
-		if other, on := s.heldChangeOnLocked(records, conv, id); on {
-			return heldChangeOnConversation(other, conv)
+		if err := s.heldChangeOnLocked(records, conv, id); err != nil {
+			return err
 		}
 	}
 	s.pending[id] = resume
@@ -630,12 +664,13 @@ func heldChangeLetGo(h *heldTerm, wait time.Duration) {
 	h.close()
 }
 
-// onConversation is a live or pending held session, other than except, on
-// the conversation conv: its name, and true. One conversation runs in one
-// session at a time, since two CLIs on one transcript would fork it.
-func (s *Server) onConversation(conv, except string) (name string, ok bool) {
+// onConversation refuses, 409 conversation, while a live or pending held
+// session other than except is on the conversation conv, and is nil while
+// none is. One conversation runs in one session at a time, since two CLIs
+// on one transcript would fork it.
+func (s *Server) onConversation(conv, except string) error {
 	if conv == "" {
-		return "", false
+		return nil
 	}
 	var records []holdwire.Record
 	if s.terminals != "" {
@@ -649,10 +684,13 @@ func (s *Server) onConversation(conv, except string) (name string, ok bool) {
 // heldChangeOnLocked is onConversation over records scanned already, with
 // termsMu held: a live held session this server holds whose conversation is
 // conv, a new terminal starting on it, or a record on conv that is on its
-// way back (pending) or running with no session here.
-func (s *Server) heldChangeOnLocked(records []holdwire.Record, conv, except string) (string, bool) {
+// way back (pending) or running with no live session here. A running
+// record whose session here is over is a holder still letting go — the
+// hung-up target of a stopped move or resume, its CLI still shutting down
+// — and is on conv until it records its ending, said as ending.
+func (s *Server) heldChangeOnLocked(records []holdwire.Record, conv, except string) error {
 	if name, on := s.resumeClaims[conv]; on {
-		return name, true // a new terminal starting on it (terminalsClaim)
+		return heldChangeOnConversation(name, conv) // a new terminal starting on it (terminalsClaim)
 	}
 	for id, ts := range s.terms {
 		if id == except {
@@ -668,16 +706,25 @@ func (s *Server) heldChangeOnLocked(records []holdwire.Record, conv, except stri
 		}
 		ts.mu.Unlock()
 		if on {
-			return name, true
+			return heldChangeOnConversation(name, conv)
 		}
 	}
 	for _, r := range records {
 		if r.ID == except || r.Meta == nil || r.Meta.Conversation != conv {
 			continue
 		}
-		if s.pending[r.ID] || (r.Running() && s.terms[r.ID] == nil) {
-			return r.Name(), true
+		if s.pending[r.ID] {
+			return heldChangeOnConversation(r.Name(), conv)
+		}
+		if !r.Running() {
+			continue
+		}
+		if ts := s.terms[r.ID]; ts == nil {
+			return heldChangeOnConversation(r.Name(), conv)
+		} else if ts.over() {
+			return heldChangeRefuse(http.StatusConflict, "conversation",
+				"session "+r.Name()+" is ending on conversation "+heldChangeShort(conv)+"; try again in a moment")
 		}
 	}
-	return "", false
+	return nil
 }
