@@ -15,10 +15,17 @@ import (
 // and the daemon are not offered here.
 
 // SessionBackend is how the Sessions tab reaches the daemon's held
-// sessions. Every call that takes a context must end once it does.
+// sessions. Every call that takes a context must end once it does. Sessions,
+// Resume, Move, Forget, Stop, Watch and Attach answer client.ErrNoDaemon
+// when no daemon runs; only Create starts one, and Conversations reads the
+// accounts, not the daemon.
+//
+// A size is the requester's: the TUI's own cols×rows, never 0×0. A zero
+// size is left out of the request, and the server then starts the session
+// at 120×40 (R7).
 //
 // Its Watch answers a termStream, which is unexported, so nothing outside
-// this package implements SessionBackend: NewSessions is its one
+// this package can write its own Watch: NewSessions is its one
 // implementation, over the daemon's client.
 type SessionBackend interface {
 	// Sessions is every session the daemon holds, live and stopped:
@@ -61,6 +68,13 @@ type termStream interface {
 
 // Attachment is an attach to hand the terminal to. Said is the one line
 // the attach ended with, read after Run returns.
+//
+// It keeps Attached's two rules. Run leaves no read of the reader SetStdin
+// gave it pending when it returns: the TUI reads that input again at once,
+// and a read left behind would take the next key typed to the TUI into the
+// session just left. And SetStderr is always given os.Stderr, which over
+// SSH is the daemon's stderr, not the person's channel: what the person
+// should read goes to the SetStdout writer.
 type Attachment interface {
 	tea.ExecCommand
 	Said() string
@@ -112,7 +126,10 @@ type ServiceBackend interface {
 	// Service.Local.
 	Act(ctx context.Context, act string) (said string, err error)
 	// Edit is $EDITOR on server.toml, to hand the terminal to; nil where
-	// there is no terminal to hand.
+	// there is no terminal to hand. Making it may look on disk for the
+	// editor, so a tab calls it inside a command, never in Update, and
+	// checks for nil before it wraps it in execTail, as the login's hand
+	// does.
 	Edit() *exec.Cmd
 	// Invite asks for an invite that lasts ttl.
 	Invite(ctx context.Context, ttl time.Duration) (Invite, error)

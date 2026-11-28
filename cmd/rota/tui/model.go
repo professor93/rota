@@ -34,7 +34,8 @@ type (
 	// refreshMsg asks for the listing now, read as How says.
 	refreshMsg struct{ How Refresh }
 	// shownMsg says which tab is shown, by its place: once after Init, and
-	// each time another tab is shown (R26).
+	// each time another tab is shown (R26). No tab hears the same place
+	// twice in a row.
 	shownMsg struct{ Place int }
 	// selectMsg asks the Accounts tab to select an account, by id.
 	selectMsg struct{ Account int }
@@ -115,6 +116,9 @@ type Model struct {
 
 	listing  [3]int // listing reads in flight, by Refresh
 	whoKnown bool
+	// told says every tab has heard which one is shown (R26), so Init's
+	// message, arriving after a key already switched, is not said again.
+	told     bool
 	whoAsked bool
 	daemonAt bool // a daemon call in flight
 	// parkedWho, parkedList and parkedDaemon count the calls of each kind
@@ -183,23 +187,27 @@ func (m *Model) Init() tea.Cmd {
 // keeps of it.
 func (m *Model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	// Open what a view asked to (env.open), with what each opened starts;
-	// keep no help over a field; tell every tab at once when a key or a
-	// click showed another (R26).
+	// keep no help over a field. A key or a click that showed another tab
+	// tells every tab at once (R26), first, so an overlay a tab opens on
+	// hearing it opens in this Update too.
 	was := m.active
 	defer func() {
-		cmd = tea.Batch(cmd, m.opened())
 		if place, ok := m.place(); ok && m.active != was {
+			m.told = true
 			cmd = tea.Batch(cmd, m.broadcast(shownMsg{Place: place}))
 		}
+		cmd = tea.Batch(cmd, m.opened())
 		m.chromeFollow()
 	}()
 	if _, ok := msg.(shownMsg); ok {
-		// Init's, which may come after a switch: it says the tab shown
-		// when it arrives, never one shown before.
+		// Init's. A key typed ahead of it may have switched already, and
+		// told every tab: then it is dropped, so no tab hears a place
+		// twice. Otherwise it says the tab shown as it arrives.
 		place, ok := m.place()
-		if !ok {
+		if !ok || m.told {
 			return m, nil
 		}
+		m.told = true
 		msg = shownMsg{Place: place}
 	}
 	if cmd, ok := m.effect(msg); ok {

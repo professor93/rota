@@ -30,7 +30,9 @@ var p4FakesNow = time.Date(2026, 11, 10, 20, 17, 0, 0, time.UTC)
 // "watch"), list as the listing, an 80×24 terminal, no colour, and the
 // tests' clock unless o sets Now. o's Tick is kept; nil is a fakeTicks the
 // test cannot reach, so nothing waits on real time. The test's tab
-// registry is left as it is.
+// registry is left as it is. A watch role's principal is Via "ssh", but
+// o.Remote stays as given: a test of the TUI over SSH (the preview's 1 s
+// rest, Services' remote lines) sets Remote itself.
 func newP4Env(t *testing.T, o Options, role string, list Listing) *env {
 	t.Helper()
 	if o.Backend == nil {
@@ -223,8 +225,9 @@ func (f *fakeSessions) Attach(id string, watch bool) (Attachment, error) {
 func (f *fakeSessions) Defaults() Defaults { return f.Def }
 
 // fakeStream is a termStream fed by the test: output, doc and fail queue
-// what Next returns, in order, and Next waits for the next one. After
-// Close, Next returns net.ErrClosed, as *client.Term's does. It records
+// what Next returns, in order, and Next waits for the next one. Once Next
+// has returned an error it returns it again, as *client.Term's does, and
+// after Close that error is net.ErrClosed. It records
 // every Close, and fails the test if anything else is called on it:
 // Type, Fit and Claim, which *client.Term has and a preview must never
 // call, fail it. A literal &fakeStream{T: t, Hi: hello} is ready to use.
@@ -237,6 +240,7 @@ type fakeStream struct {
 	closed chan struct{}
 	shut   sync.Once
 	closes atomic.Int32
+	ended  error // what Next ended with; Next's alone
 }
 
 // p4FakesNext is one answer of a fakeStream's Next.
@@ -263,7 +267,8 @@ func (f *fakeStream) send(fr client.Frame) {
 	f.queue <- p4FakesNext{frame: fr}
 }
 
-// fail queues err: Next returns it, once, where it stands in the queue.
+// fail queues err: Next returns it where it stands in the queue, and on
+// every call after.
 func (f *fakeStream) fail(err error) {
 	f.init()
 	f.queue <- p4FakesNext{err: err}
@@ -276,17 +281,22 @@ func (f *fakeStream) Hello() client.Hello { return f.Hi }
 
 func (f *fakeStream) Next() (client.Frame, error) {
 	f.init()
+	if f.ended != nil {
+		return client.Frame{}, f.ended
+	}
+	var n p4FakesNext
 	select {
 	case <-f.closed:
-		return client.Frame{}, net.ErrClosed
+		n.err = net.ErrClosed
 	default:
+		select {
+		case n = <-f.queue:
+		case <-f.closed:
+			n.err = net.ErrClosed
+		}
 	}
-	select {
-	case n := <-f.queue:
-		return n.frame, n.err
-	case <-f.closed:
-		return client.Frame{}, net.ErrClosed
-	}
+	f.ended = n.err
+	return n.frame, n.err
 }
 
 func (f *fakeStream) Close() error {
@@ -341,16 +351,16 @@ func (a *fakeAttachment) Said() string          { return a.Line }
 func (a *fakeAttachment) Runs() int { return int(a.runs.Load()) }
 
 // fakeServices is a ServiceBackend. Each call is recorded, as calls()
-// writes it: Service(), Act(<act>), Invite(<ttl>) and TestSink(<sink>).
-// Edit is not a call: it answers EditFn's command (nil when unset, as
-// where there is no terminal to hand) and only counts itself in Edits, so
-// Update may build the hand-off with it.
+// writes it: Service(), Act(<act>), Edit(), Invite(<ttl>) and
+// TestSink(<sink>). Edit is a call like the others: the real one may look
+// on disk for the editor, so a tab calls it inside a command, and a test
+// of Update's no I/O sees it if Update does. It answers EditFn's command,
+// nil when unset, as where there is no terminal to hand.
 //
-// Unset, Service answers a daemon that does not run, and every other call
-// an error saying it is not set.
+// Unset, Service answers a daemon that does not run, Edit nil, and every
+// other call an error saying it is not set.
 type fakeServices struct {
 	p4FakesLog
-	Edits atomic.Int32
 
 	ServiceFn  func(ctx context.Context) (Service, error)
 	ActFn      func(ctx context.Context, act string) (string, error)
@@ -376,7 +386,7 @@ func (f *fakeServices) Act(ctx context.Context, act string) (string, error) {
 }
 
 func (f *fakeServices) Edit() *exec.Cmd {
-	f.Edits.Add(1)
+	f.took("Edit()")
 	if f.EditFn != nil {
 		return f.EditFn()
 	}

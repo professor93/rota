@@ -58,11 +58,12 @@ func openURL(e *env, url string) tea.Cmd {
 func (m *Model) effect(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case handOffMsg:
-		// Nothing to hand the terminal to (an Attach that answered nil, nil)
-		// never reaches Bubble Tea, which would panic on it and end the
-		// program. Done still hears of it, with an error, so whatever the
-		// caller releases or says at the end still happens.
-		if msg.Cmd == nil {
+		// Nothing to hand the terminal to (an Attach that answered nil, nil,
+		// or execTail of a nil command) never reaches Bubble Tea, which
+		// would panic on it and end the program. Done still hears of it,
+		// with an error, so whatever the caller releases or says at the end
+		// still happens.
+		if effectsNothing(msg.Cmd) {
 			if msg.Done == nil {
 				return nil, true
 			}
@@ -76,6 +77,15 @@ func (m *Model) effect(msg tea.Msg) (tea.Cmd, bool) {
 		return tea.Raw("\a"), true
 	}
 	return nil, false
+}
+
+// effectsNothing says c has no command in it: nil, or a tailed wrapping
+// none.
+func effectsNothing(c tea.ExecCommand) bool {
+	if t, ok := c.(*tailed); ok {
+		return t == nil || t.c == nil
+	}
+	return c == nil
 }
 
 const (
