@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,10 +23,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/professor93/rota/api"
+	"github.com/professor93/rota/cmd/rota/attach"
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/tui"
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/pty"
 	rota "github.com/professor93/rota/lib"
+	"github.com/professor93/rota/store"
 )
 
 // tuiTerminal says whether bare rota opens the TUI on these two ends: only
@@ -140,6 +145,7 @@ func (c *cli) openTUI() error {
 		Out:     c.out,
 		Daemon:  localDaemon(terminals),
 		Exec:    selfCmd,
+		Attach:  localAttach(terminals),
 		OpenURL: localBrowser(),
 		Host:    host,
 		Ended:   said.begin,
@@ -295,6 +301,107 @@ func heldLeft(terminals string) tui.Daemon {
 		}
 	}
 	return out
+}
+
+// localAttach is ⏎ on an account in a local TUI while the store's daemon
+// runs: a held session on the account, opened as `rota run <id> --detach`
+// opens one, in this folder, with this process's environment less its
+// secrets and at the TUI's size; then an attach to it, as `rota run
+// --attach` makes one, which the TUI hands this terminal to. The chord
+// leaves it with the session still running. The attach settles the
+// replies the terminal still owes the TUI first, shows the chord's card to
+// whoever has not seen it, dials the daemon again when it goes, and passes
+// over the held session this TUI itself runs in. It follows this
+// terminal's own window, so resized is not read.
+//
+// A daemon not running is tui.ErrNoDaemon, and the TUI then runs the CLI
+// here. A refusal is the daemon's sentence: one for an account another
+// session runs names that session.
+func localAttach(terminals string) func(ctx context.Context, account int, size func() (cols, rows int), resized <-chan struct{}) (tui.Attached, error) {
+	return func(ctx context.Context, account int, size func() (cols, rows int), _ <-chan struct{}) (tui.Attached, error) {
+		if !pty.Supported {
+			return nil, holdwire.ErrPlatform
+		}
+		cl, err := rotaclient.Dial(terminals)
+		if errors.Is(err, rotaclient.ErrNoDaemon) {
+			return nil, tui.ErrNoDaemon
+		}
+		if err != nil {
+			return nil, err
+		}
+		req := rotaclient.Create{Account: account}
+		if req.Env, err = absoluteDirs(store.HostEnv()); err != nil {
+			return nil, err
+		}
+		if req.Cwd, err = os.Getwd(); err != nil {
+			return nil, err
+		}
+		req.Cols, req.Rows = heldSize(size)
+		// The person may have quit while the daemon was dialled: no session
+		// is opened for nobody to see.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s, err := cl.Create(req)
+		if err != nil {
+			return nil, err
+		}
+		// Create takes no context and can wait on a holder for a minute: a
+		// TUI quit meanwhile would leave a session nobody saw, so it is
+		// stopped. A process that has gone by then cannot, and leaves it
+		// held and listed, as --detach does.
+		if err := ctx.Err(); err != nil {
+			_ = cl.Stop(s.ID)
+			return nil, err
+		}
+		inside, err := heldSessionOf(os.Getpid(), terminals)
+		if err != nil {
+			inside = ""
+		}
+		return tuiAttach{attach.Command(cl, s.ID, attach.Options{
+			Key:    attach.DaemonKey(terminals),
+			Settle: true,
+			Teach:  attach.TaughtFile(terminals),
+			Redial: func() (*rotaclient.Client, error) { return rotaclient.Dial(terminals) },
+			Inside: inside,
+		})}, nil
+	}
+}
+
+// heldSize is the size a session ⏎ opens starts at: the TUI's, else this
+// terminal's own, else --detach's when neither can say. Never 0×0.
+func heldSize(size func() (cols, rows int)) (cols, rows uint16) {
+	if c, r := size(); c > 0 && r > 0 && c <= math.MaxUint16 && r <= math.MaxUint16 {
+		return uint16(c), uint16(r)
+	}
+	if c, r, err := pty.Size(os.Stdin); err == nil && c > 0 && r > 0 {
+		return c, r
+	}
+	return detachCols, detachRows
+}
+
+// tuiAttach is an attach as the TUI hands it the terminal, saying how it
+// ended in the TUI's words. A lost or refused attach is said by its own
+// last line, which names the session and how to come back.
+type tuiAttach struct{ *attach.Cmd }
+
+func (x tuiAttach) Ended() tui.AttachEnd { return attachEnd(x.Result()) }
+
+// attachEnd is r in the TUI's words.
+func attachEnd(r attach.Result) tui.AttachEnd {
+	end := tui.AttachEnd{Session: attach.OneLine(r.Session.Name)}
+	if end.Session == "" {
+		end.Session = attach.OneLine(r.Session.ID)
+	}
+	switch r.Why {
+	case attach.Detached:
+		end.Detached = true
+	case attach.Ended:
+		end.Code = r.Code
+	default:
+		end.Err = errors.New(strings.TrimPrefix(r.Line(attach.Options{}), "rota: "))
+	}
+	return end
 }
 
 // selfCmd is this rota with args, on the environment it has and nothing
