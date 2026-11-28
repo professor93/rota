@@ -2018,14 +2018,5 @@ func short(d time.Duration) string {
 // termGone is the answer for a terminal that is over: the id is right, the
 // terminal is not there to take anything.
 func termGone(w http.ResponseWriter, ts *termSession) {
-	if h, ok := heldChangeBack(ts); ok {
-		h.mu.Lock()
-		resuming := h.resuming
-		h.mu.Unlock()
-		if resuming {
-			heldChangeBeingResumed(w, heldChangeName(ts))
-			return
-		}
-	}
 	fail(w, http.StatusConflict, "terminal "+ts.id+" has ended")
 }

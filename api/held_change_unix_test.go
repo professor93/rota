@@ -679,11 +679,19 @@ func TestForgetDuringAResumeIsRefused(t *testing.T) {
 // A stop while a resume is on its way wins: the holder started for it is
 // hung up as soon as it is ready, the resume is answered that it was
 // stopped, and the session reads stopped and resumable, ended by its own
-// holder.
+// holder. Its output ends exactly where the last life's did, and its
+// conversation's transcript is as it was.
 func TestACancelledResumeHangsItsHolderUp(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "pid")
 	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s", "FAKE_HOLDER_PIDFILE=" + pidfile})
-	id := heldChangeRecord(t, p, holdwire.Meta{Conversation: heldChangeConv})
+	terminalsResumeOwn(p.harness)
+	transcript := terminalsResumeWrite(t, p.harness, 1, heldChangeConv)
+	before, err := os.ReadFile(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const end = 37
+	id := heldChangeRecord(t, p, holdwire.Meta{Conversation: heldChangeConv, End: end})
 	answer := heldChangeLater(p.harness, id, map[string]any{"resume": true})
 	heldChangeOnItsWay(t, p, id)
 	pid := 0
@@ -708,6 +716,12 @@ func TestACancelledResumeHangsItsHolderUp(t *testing.T) {
 	if rec.Meta.HolderPID != pid || rec.State != holdwire.StateEnded || rec.ExitCode() != 129 || !rec.Resumable() {
 		t.Fatalf("after the cancel the record reads %s, exit %d, holder %d, resumable %v; want ended by holder %d's hang-up, resumable",
 			rec.State, rec.ExitCode(), rec.Meta.HolderPID, rec.Resumable(), pid)
+	}
+	if rec.Meta.End != end {
+		t.Fatalf("after the cancel the record ends at %d, want the last life's %d", rec.Meta.End, end)
+	}
+	if after, err := os.ReadFile(transcript); err != nil || string(after) != string(before) {
+		t.Fatalf("the conversation's transcript changed: %q %v, was %q", after, err, before)
 	}
 	if p.api.cancelPending(id, "alice") {
 		t.Fatal("a session no longer on its way was cancelled")
@@ -796,8 +810,9 @@ func TestAPendingResumeHoldsItsConversation(t *testing.T) {
 }
 
 // A session on its way back stays listed, as resuming, under its id: the
-// listing and GET name it, and neither a stop nor a forget is taken while
-// the resume is under way.
+// listing and GET name it, a send is told it is being resumed, and a forget
+// is not taken while the resume is under way. (A stop cancels the resume:
+// terminals_resume_test.go.)
 func TestAResumingSessionStaysListed(t *testing.T) {
 	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s"})
 	id := p.start(map[string]any{"account": 1, "label": "back"})["id"].(string)
@@ -808,9 +823,9 @@ func TestAResumingSessionStaysListed(t *testing.T) {
 	if n := heldChangeListed(p, id); n != 1 {
 		t.Fatalf("listed %d times while it resumes", n)
 	}
-	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusConflict ||
-		heldChangeReason(string(raw)) != "moving" || errorOf(string(raw)) != "session back is being resumed; stop it once it has started" {
-		t.Fatalf("DELETE while it resumes: %d %s", resp.StatusCode, raw)
+	if resp, raw := p.do("POST", "/v1/terminals/"+id+"/messages", map[string]any{"text": "hi"}); resp.StatusCode != http.StatusConflict ||
+		heldChangeReason(string(raw)) != "moving" || errorOf(string(raw)) != "terminal back is being resumed" {
+		t.Fatalf("a send while it resumes: %d %s", resp.StatusCode, raw)
 	}
 	if status, doc := heldChangePatch(p.harness, id, map[string]any{"forget": true}); status != 409 || doc["reason"] != "moving" ||
 		doc["error"] != "session back is being resumed or moved already; wait for that to finish" {
@@ -920,7 +935,7 @@ func TestAStopBeforeTheHolderOrTheListingWins(t *testing.T) {
 		}
 	})
 	before := heldChangeRecord(t, p, holdwire.Meta{Conversation: heldChangeConv})
-	if err := p.api.takeStopped(before); err != nil {
+	if err := p.api.heldChangeClaim(before, "", true); err != nil {
 		t.Fatal(err)
 	}
 	if !p.api.cancelPending(before, "alice") {
@@ -983,8 +998,8 @@ func TestASessionBeingForgottenIsNotResumed(t *testing.T) {
 
 // A session known only from its record, as every session is after a
 // restart or once keepEnded has passed, stays listed while it resumes, as
-// resuming, from the record it was claimed with; a stop is refused until
-// it has started. A resume of it that fails leaves it listed as it was.
+// resuming, from the record it was claimed with; a send is told it is being
+// resumed. A resume of it that fails leaves it listed as it was.
 func TestARecordOnlySessionStaysListedWhileItResumes(t *testing.T) {
 	flag := filepath.Join(t.TempDir(), "fail")
 	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s", "FAKE_HOLDER_FAIL_IF=" + flag})
@@ -998,9 +1013,9 @@ func TestARecordOnlySessionStaysListedWhileItResumes(t *testing.T) {
 	if n := heldChangeListed(p, id); n != 1 {
 		t.Fatalf("listed %d times while it resumes", n)
 	}
-	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusConflict ||
-		heldChangeReason(string(raw)) != "moving" || errorOf(string(raw)) != "session old is being resumed; stop it once it has started" {
-		t.Fatalf("DELETE while it resumes: %d %s", resp.StatusCode, raw)
+	if resp, raw := p.do("POST", "/v1/terminals/"+id+"/messages", map[string]any{"text": "hi"}); resp.StatusCode != http.StatusConflict ||
+		heldChangeReason(string(raw)) != "moving" || errorOf(string(raw)) != "terminal old is being resumed" {
+		t.Fatalf("a send while it resumes: %d %s", resp.StatusCode, raw)
 	}
 	if doc := <-answer; doc["status"] != http.StatusOK || doc["state"] != "live" {
 		t.Fatalf("the resume answered %v", doc)

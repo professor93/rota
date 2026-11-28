@@ -165,6 +165,7 @@ func (s *Server) startHeldAs(r *http.Request, kind string, req *termRequest, cwd
 func (s *Server) prepareHeld(r *http.Request, kind string, req *termRequest, cwd string, as *heldAs) (hreq *holdwire.Request, a *rota.Account, err error) {
 	hreq = &holdwire.Request{ID: runID(), Kind: kind, Args: req.Args, Cwd: cwd, Env: req.Env,
 		Name: strings.TrimSpace(req.Label), Scrollback: s.opts.Terminal.Scrollback}
+	hreq.Conversation = req.Resume // a new terminal on a conversation is on it from the start
 	if as != nil {
 		hreq.ID = as.id
 		hreq.Conversation, hreq.ConversationCwd, hreq.Offset = as.conversation, as.convCwd, as.offset
