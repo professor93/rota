@@ -193,6 +193,7 @@ func (t *sessionsTab) Update(msg tea.Msg) (tab, tea.Cmd) {
 			if !first {
 				cmds = append(cmds, t.do.offer(t, before, msg.Listing))
 			}
+			sessionsMoveMark(t, msg.Listing)
 		}
 	case sessionChangedMsg:
 		cmds = append(cmds, t.changed(msg))
