@@ -189,12 +189,11 @@ type heldTerm struct {
 
 	// attn is whether the session wants its person (attention.go), from
 	// what the holder last said, from stated above and from these: bells is
-	// how many bells it has rung; keyAt
-	// is the last keystroke typed into it and typedAt the last a viewer
-	// typed; fitAt is the last resize it took, linkedAt when its output
-	// began here, and activeAt the last output that was activity. adopted is
-	// a session this server took up rather than started, whose output below
-	// replayTo is what its holder replayed.
+	// how many bells it has rung; keyAt is the last keystroke typed into it
+	// and typedAt the last a viewer typed; fitAt is the last resize it took,
+	// linkedAt when its output began here, and activeAt the last output that
+	// was activity. adopted is a session this server took up rather than
+	// started, whose output below replayTo is what its holder replayed.
 	attn     attention
 	bells    uint64
 	keyAt    time.Time

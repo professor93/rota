@@ -380,12 +380,6 @@ func (f *fake) unlink(conn *share.Conn) {
 	}
 }
 
-func (f *fake) state() holdwire.StateMsg {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.stateLocked()
-}
-
 // stateLocked is the State the environment asks for, with the screen as
 // kept says, for a caller that holds f.mu.
 func (f *fake) stateLocked() holdwire.StateMsg {
