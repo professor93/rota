@@ -4298,10 +4298,12 @@ either, *rota over ssh takes a command line of at most 4096 bytes*, exit
 - **`attach <session>`** puts the terminal at the other end on the session
   as `rota run --attach` does, chord, crop, notes, card and all (*[Attaching
   from a terminal](#attaching-from-a-terminal)*); `n` and `p` move among a
-  daemon's held sessions. The session is found by
-  its id or the start of one, or the label, the name or the folder of a live
-  one; a terminal shared with `--share` by its id alone. It needs a
-  terminal, *attach needs a terminal: ssh -t <host> attach <session>*, exit
+  daemon's held sessions, and on foreground `rota serve` among the
+  account CLIs and shells it runs, never to a shared terminal. The
+  session is found by its id or the start of one, or the label, the name
+  or the folder of a live one; a terminal shared with `--share` by its id
+  alone. It needs a terminal,
+  *attach needs a terminal: ssh -t <host> attach <session>*, exit
   `2`: `ssh` asks for one by itself only with no command, so give `-t`. A
   session that has stopped is *session api has ended*, exit `1`. The last
   line goes to stderr and says to come back with `attach` and the word, or
@@ -4371,6 +4373,9 @@ departs from the design, where `[ssh] enabled` alone would do: `[routes]
 terminal` also opens the terminals on the TCP port, which beyond the
 loopback needs TLS (*[A terminal on the server](#a-terminal-on-the-server)*).
 It says `rota 1.4.0 serving ssh on 127.0.0.1:2222 (host key SHA256:…)`.
+Its `list` and `attach` reach the terminals it runs, and `Ctrl-\` `n` and
+`p` go round the running account CLIs and shells among them, oldest
+started first, as in a daemon they go round its held sessions.
 Windows refuses it: *the SSH server runs on linux and macOS*.
 
 **Limits.** A peer that has not signed in costs a bounded share of the

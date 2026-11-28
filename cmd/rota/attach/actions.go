@@ -96,7 +96,7 @@ func (r *runner) move(dir int) {
 	}()
 }
 
-// onListed opens the next live, attachable session, by when each started,
+// onListed opens the next session that is Live, by when each started,
 // or the one before it, round from the last to the first; never the one
 // this terminal is inside.
 func (r *runner) onListed(l runListed, now time.Time) {
@@ -110,7 +110,7 @@ func (r *runner) onListed(l runListed, now time.Time) {
 	}
 	var live []client.Session
 	for _, s := range l.all {
-		if s.State == "live" && s.Attachable && s.ID != r.o.Inside {
+		if Live(s) && s.ID != r.o.Inside {
 			live = append(live, s)
 		}
 	}

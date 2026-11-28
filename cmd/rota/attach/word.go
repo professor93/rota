@@ -79,6 +79,19 @@ func Named(s client.Session) bool {
 	return s.State != "" || s.Kind == holdwire.KindAccount || s.Kind == holdwire.KindShell
 }
 
+// Live says s is a running session a name finds and n and p go to: a held
+// one that says it is live and may be attached to, or a terminal the server
+// runs itself, which says no state, of a kind Named takes, until it has
+// ended. So on foreground `rota serve`, whose terminals are all its own, n
+// and p go round the account CLIs and shells it lists, as in a daemon they
+// go round the held sessions; never to a shared terminal in either.
+func Live(s client.Session) bool {
+	if s.State != "" {
+		return s.State == "live" && s.Attachable
+	}
+	return s.Ended == nil && Named(s)
+}
+
 // SSHWord is what to type after `ssh -t host attach` to reach s again,
 // given w, Word of s. That is w when no shell changes it and a name finds
 // s, and otherwise s's id.

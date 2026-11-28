@@ -95,7 +95,7 @@ func attachCommand(ctx context.Context, ch *Channel, args []string, word string)
 func attachFind(all []client.Session, word string) (client.Session, error) {
 	live := slices.Clone(all)
 	for i, s := range live {
-		if s.State == "" && s.Ended == nil && attach.Named(s) {
+		if s.State == "" && attach.Live(s) {
 			live[i].State = "live"
 		}
 	}
