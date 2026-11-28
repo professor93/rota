@@ -713,17 +713,18 @@ there.
 A bare `ssh` to the daemon's SSH server, on a terminal, opens the same TUI
 (*[Over SSH](#over-ssh)*), answered by the API inside the daemon as the
 person the key signs in, so it may do what that person's role allows and
-no more. The header names them, `me · control`. A watch key is offered
-nothing that changes or runs anything, `⏎` among them, and nothing it types
-reaches a session. `⏎` opens a held session for the person, as
-`ssh host new` does, and attaches it on the channel with the SSH server's
-chord, the way back saying `attach <session>`. The Remote Control row of
-`e` is read-only there by choice, saying the
-`rota set <id> --remote-control` to run on the machine itself, and `clear`
-leaves Remote Control as it is. There is no `o`, since no browser of
-yours is on that machine; `c` copies to your own terminal. The colours
-come from `TERM`, the one variable the server takes, and an Ask runs under
-the daemon's own limits. A login begun and not finished ends with where to
+no more. The header names them, `me · control`. A terminal whose `TERM`
+is `dumb` cannot draw it, and gets what no terminal gets, the list and the
+commands. A watch key is offered nothing that changes or runs anything,
+`⏎` among them, and nothing it types reaches a session. `⏎` opens a held
+session for the person, as `ssh host new` does, and attaches it on the
+channel with the SSH server's chord, the way back saying
+`attach <session>`. The Remote Control row of `e` is read-only there by
+choice, saying the `rota set <id> --remote-control` to run on the machine
+itself, and `clear` leaves Remote Control as it is. There is no `o`, since
+no browser of yours is on that machine; `c` copies to your own terminal.
+The colours come from `TERM`, the one variable the server takes, and an
+Ask runs under the daemon's own limits. A login begun and not finished ends with where to
 finish it, *The login stays open for 12m: rota login <login-id> <code>; run
 it on desk*.
 
@@ -3384,9 +3385,9 @@ either, *rota over ssh takes a command line of at most 4096 bytes*, exit
   sign-in may only watch; nothing here can be changed from it*, exit `1`.
 - **A bare `ssh`**, with no command, on a terminal, `ssh -p 2222 me@desk`,
   opens the same TUI bare `rota` opens, allowed what the key's user may do
-  and no more (*[The TUI over SSH](#the-tui-over-ssh)*); with no terminal
-  it prints `list`'s lines, a blank line and the commands, and exits `0`,
-  or `1` when the sessions could not be listed.
+  and no more (*[The TUI over SSH](#the-tui-over-ssh)*); with no terminal,
+  or a `dumb` one, it prints `list`'s lines, a blank line and the commands,
+  and exits `0`, or `1` when the sessions could not be listed.
 
 **The host key.** The server proves itself with an ed25519 key, the only
 kind it signs with. Empty `host_key` is `<store>/ssh_host_ed25519_key`,

@@ -571,4 +571,28 @@ func TestABareSSHOpensTheTUIWhenThereIsOne(t *testing.T) {
 		t.Errorf("the TUI ran with no pty: %+v", got)
 	default:
 	}
+
+	// A pty whose TERM is dumb cannot draw the TUI: the list and the
+	// commands, as with no pty.
+	sess, err = c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	var dumb bytes.Buffer
+	sess.Stdout = &dumb
+	if err := sess.RequestPty("dumb", 24, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Wait(); err != nil || dumb.String() != commandsCRLF("no sessions\n\n"+usage) {
+		t.Errorf("bare with a TUI on a dumb pty: %v %q", err, dumb.String())
+	}
+	select {
+	case got := <-saw:
+		t.Errorf("the TUI ran on a dumb pty: %+v", got)
+	default:
+	}
 }
