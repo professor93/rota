@@ -5,11 +5,11 @@ import (
 )
 
 // tuiBare is the bare command: `ssh host` with nothing after it. On a
-// terminal, with Options.TUI set, it is the TUI. Otherwise it is list's
-// output, a blank line, and the commands, exit 0, or 1 when the list could
-// not be had.
+// terminal, with Options.TUI set, it is the TUI, unless its TERM is dumb: a
+// dumb terminal cannot draw it. Otherwise it is list's output, a blank line,
+// and the commands, exit 0, or 1 when the list could not be had.
 func tuiBare(ctx context.Context, ch *Channel) int {
-	if ch.tui != nil && ch.PTY {
+	if ch.tui != nil && ch.PTY && ch.Term != "dumb" {
 		return tuiOpen(ctx, ch)
 	}
 	code := listRun(ctx, ch, nil)

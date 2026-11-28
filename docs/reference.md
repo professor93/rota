@@ -46,7 +46,9 @@ module, `github.com/professor93/rota`, has no `go.sum`, nothing to audit, and
 nothing to update. The `rota` program is a module of its own, so whatever it
 comes to need never reaches a program that imports them. It uses
 github.com/charmbracelet/x/vt, with ultraviolet and x/ansi from the same
-authors, to keep the screen of each held session; golang.org/x/crypto/ssh
+authors, to keep the screen of each held session; Bubble Tea, Lip Gloss and
+Bubbles, charm.land's bubbletea, lipgloss and bubbles, with
+github.com/charmbracelet/colorprofile, for the TUI; golang.org/x/crypto/ssh
 for its SSH server; github.com/muesli/cancelreader to stop reading a
 terminal when an attach ends; and golang.org/x/sys to drop, on Linux, what
 was typed at the terminal before it is given back.
@@ -174,6 +176,7 @@ every JSON path here already had to ask for by hand.
 ## The command
 
 ```sh
+rota                          # on a terminal: the TUI, every account at a glance
 rota "summarize this repo"    # the usual thing: no verb at all
 rota 2 "summarize this repo"  # ...on account 2
 
@@ -185,6 +188,7 @@ rota login 2 --token          # paste a `claude setup-token` token as account 2'
 rota login <login-id> <code>  # finish a login later, or one begun off a terminal or with --json
 rota login <login-id>         # finish a delegated login, which takes no code (grok)
 rota login 2                  # sign account 2 in again: only account 2's approval finishes it
+rota login 2 --web            # ...taking the code from a one-time page, from a phone or another machine
 rota list                     # every account, in rotation order, with usage
 rota list --short             # the same, reading no usage from any provider
 rota list --sessions          # ...and what is running, and what could resume
@@ -226,6 +230,12 @@ rota serve uninstall          # take it back from them; its sessions go on runni
 rota version                  # which rota this is
 ```
 
+Bare `rota`, with no command, opens the TUI when both its input and its
+output are a terminal, on Linux and macOS, and the terminal is not a dumb
+one; anywhere else — a pipe, a script, CI, Windows — and as `rota --json`,
+it prints the short usage and exits 0, as it always has. *[The
+TUI](#the-tui)*, after the flags, is the whole of it.
+
 ### Every command, and every flag it takes
 
 `--json` works before a command or among its flags and turns that command's
@@ -244,6 +254,7 @@ every way an account is signed in.
 | `--label <name>` | with `--key`: what to call the account; otherwise it is `api key ...` and the key's last four characters |
 | `--token` | after an account id: a token from `claude setup-token`, read the same way, stored as that account's long-lived token |
 | `--provider <name>` | the provider, spelled out where a bare name would read as something else |
+| `--web [addr]` | take the code, the key of `--key` or the token of `--token` from a one-time page on `addr` instead of the terminal — see *A one-time page for the code* |
 
 Neither `--key` nor `--token` takes its credential on the command line, where
 every process on the machine and the shell's history could read it: written
@@ -399,6 +410,331 @@ Held sessions run on Linux and macOS:
 The whole `[routes]` and `[terminal]` groups — the terminal page among them —
 have no flag at all and are set in the file only.
 
+### The TUI
+
+```
+ rota   Accounts  Ask                                               ○ no daemon
+#   account         5h               7d               reset     state
+1   work@example.…  ▕█████░│░▏  62%  ▕██░░░░│░▏  21%  1h 3m     ok
+2   home@example.…  ▕█░░░░░░░▏  12%  ▕█░░░░░░░▏   7%  4h 10m    ok
+3   cdx@example.c…  n/a              n/a                        dead: l signs in
+────────────────────────────────────────────────────────────────────────────────
+work@example.com  claude  id 1
+  5h              ▕██████████░░│░░░▏  62%  1h 3m (21:20)
+  7d              ▕███░░░░░░░░░│░░░▏  21%  4d 2h (Sat 22:17)
+  status          ok
+  threshold       75%
+  place           1
+  credential      login
+  login until     2026-11-30 20:17 (20d left)
+  checked         2m ago
+  folder          not set
+  config          not set
+  sessions        shared
+  remote control  off
+ ⏎ run  ⇧↑/K move up  ⇧↓/J move down  +/= max usage +5  ? help  q quit
+```
+
+Bare `rota` on a terminal opens a screen over the accounts: their usage
+against each one's own threshold, the queue, every setting `rota set`
+changes, signing in, and asking. It opens when its standard input and its
+standard output are both a terminal, on Linux or macOS, and `TERM` is not
+`dumb`. Anywhere else — a pipe, a script, CI, Windows, a dumb terminal —
+and as `rota --json`, bare `rota` prints the short usage and exits 0, as it
+always has. There is no `tui` command.
+
+**Its API opens no port.** The TUI is answered by rota's own HTTP API,
+served inside the same process to this machine's user as the principal
+`local`, with the control role (*[Who is asking, and what they may
+do](#who-is-asking-and-what-they-may-do)*), so one table decides what it may
+do, here and over SSH. The TUI's own API opens no port and no socket, and
+no daemon is started: it reads, changes, signs in and runs accounts in this
+process, as `rota list`, `rota set`, `rota login` and `rota run` do. Only
+the one-time page (`w`), when asked, listens, on the address the person
+picks, until it ends. A daemon, when one runs, is asked which held sessions
+it has, for the header, and holds the session `⏎` opens; nothing else goes
+through it. An Ask the TUI starts here, one kept open included, is cut only
+after 24 hours, rather than at the API's ten minutes, or an hour for one
+kept open; `rota run <id>`, which `⏎` runs, is never cut.
+
+**The screen.** The header names the tabs, the one shown underlined, and on
+the right `● daemon  2 live` while this store's daemon runs, with the
+sessions it holds that are running, or `○ no daemon`, asked every five
+seconds. The footer is the keys that work where you are, and `?` opens the
+help, every key that works there and everywhere, until `esc`; `↑/↓` scrolls
+a help taller than the screen. What happens is said in a line over the
+footer for four seconds, three at most. This beta has two tabs, Accounts and
+Ask. `1-4` goes to a tab by its place, which keeps its key as tabs are
+added: `1` is Accounts and `3` is Ask, and Sessions and Services, at `2` and
+`4`, come in a later beta. `]` and `[` go to the next and the previous.
+While a field has focus, the digits, `[`, `]`, `q` and `M` are typed into
+it; `esc` leaves the field, and `ctrl+c` works from anywhere.
+
+**Quitting.** `q` asks first, *press q again to quit*, naming what quitting
+would end as well, *press q again to quit; the run kept open ends too*, and
+a second `q` within two seconds quits; from a field it is `ctrl+c`, twice.
+Quitting closes a run kept open and a one-time page, and waits for a refresh
+under way to be saved; a wait of more than a second is said, *rota: waiting
+for what the TUI started to finish, such as a refresh being saved*. Closing
+the window, or SIGTERM, ends the TUI as quitting does, and rota then exits
+130, as an interrupted command does. A login begun and not finished
+stays parked, and the last line says how to finish it: *The login stays
+open for 12m: rota login <login-id> <code>*.
+
+| | |
+|---|---|
+| `q` | quit, asking first; `ctrl+c` from a field |
+| `?` | the help; `esc` closes it |
+| `M` | the mouse, on or off |
+| `1-4` | go to a tab |
+| `]`, `[` | the next tab, the previous one |
+
+#### Accounts
+
+One row per account, in the rotation's order: `#` its place, `-` out of the
+rotation; its id; its name, else its e-mail; its provider; a bar for each of
+the `5h` and `7d` windows; when the window that decides it resets; and its
+`state`. The columns depend on the width alone, so nothing reflows when a
+session starts or a listing changes: a narrower terminal gives up the id
+and the provider first, then narrows the bars and drops the reset's clock,
+then the `7d` bar, as at 60 columns. Below the table is the selected
+account: every window with its bar and its reset, its status with the
+reason it is dead, threshold, place, credential (`login`,
+`login and long token` or `API key`), when its login and its long token
+end, when its usage was `checked`, and its folder, config, sessions and
+Remote Control.
+
+A bar is the usage against the account's own threshold, whose tick `│` it
+carries, none at 100: `▕██████████░░│░░░▏  62%`. The colour is how close
+the usage is to that threshold, not to 100: below 0.8 of it green, from
+0.8 yellow, and at it or past it red. The percent is rounded down, as the
+rotation judges the reading itself. A window that covers one model is drawn
+but not held to the threshold. `api key` is an account on a key, which has
+no usage to read; `n/a` a provider rota reads none for; and `?` one not
+read yet. The reset is when the window that decides the account resets,
+`1h 3m (21:20)`, or `4d 2h (Sat 22:17)` from a day on, in this machine's
+time zone, and the countdown alone where the clock does not fit. A reading
+older than ten minutes, never taken, or that the provider has asked rota to
+wait before taking again, is drawn faint.
+
+The state says why the rotation passes the account by, or what will soon
+need doing: `dead: l signs in`, `no credit (59m)`, `limited`,
+`over its 75%`, `login ends in 2d`, `login ended`, `out of rotation`, or
+`ok`. An account that goes over its threshold between one listing and the
+next rings the terminal's bell once, and says *claude/work@example.com
+crossed its 75% (5h 76%)*; it rings again only after falling back below.
+
+The listing is read as the TUI opens, after each login and every two
+minutes, reading usage that is stale as `rota list` does, and from the
+cache every 15 seconds; `r` reads every account now, as `rota list -r`
+does, at most once a minute each.
+
+| | |
+|---|---|
+| `↑/k`, `↓/j` | select the account above, below; a click selects one too, with the mouse on |
+| `⏎` | run the account's CLI — see *⏎ on an account* |
+| `⇧↑/K`, `⇧↓/J` | move it up, down the queue |
+| `u` | use it first |
+| `x` | out of rotation or back: take it out, or put it back last |
+| `+/=`, `-` | max usage +5, -5: its threshold, from 1 to 100 |
+| `%` | max usage, typed: `⏎` applies it and `esc` cancels; *a threshold is a whole percentage from 1 to 100* |
+| `n` | add an account — see *Adding an account, and signing one in again* |
+| `l` | sign the selected account in again |
+| `e` | edit it |
+| `d` | remove it |
+| `r` | read usage now |
+
+While a change of an account's threshold is on its way, the presses after
+it are added up into the one write that follows it, so a key held down does
+not send a write for every press. A change the API refuses is said in its
+words.
+
+**`e`** is a form of every `rota set` flag, in rows: `order`, `threshold`,
+`folder`, `config`, a claude account's `sessions` and `remote control`, an
+account with a long-lived token's `forget long token`, and `clear`. `tab`
+and `⇧tab` move between the rows, the hint under each saying what it takes;
+`space` switches a switch; `⏎` saves what was changed in one write, as
+`rota set` does, *saved claude account 1 (work@example.com)*; and `esc`
+cancels. On the `clear` row `⏎` asks first, then sets back what
+`rota set --clear` does. A value shaped like a key is never taken as a
+directory or sent. An account removed elsewhere while its form is open is
+said, *account 2 is gone (removed elsewhere)*, and `⏎` closes the form.
+
+**`d`** asks *Remove claude account 1 (work@example.com)? Its home and
+staged credentials go with it.*, naming the sessions running on it as
+they stand. `y` removes it, as `rota remove` does, and `n/esc` keeps it.
+The same `y` and `n/esc` answer every question the TUI asks.
+
+A watch principal is offered none of the keys that change or run anything,
+and the API refuses them anyway.
+
+#### ⏎ on an account
+
+With no daemon running, `⏎` hands this terminal to `rota run <id>`, as if
+it were typed here: rota adds nothing to it. The TUI comes back when the
+CLI ends, reads what is stale, and says why a run that failed did, in the
+last line it wrote, *rota run 2 exited 1: …*. A dead account is not run,
+*account 3 is dead: l signs it in again*.
+
+While this store's daemon runs, `⏎` opens a held session on the account
+instead, as `rota run <id> --detach` would, in this folder, with this
+environment less its secrets and at the TUI's size, then attaches this
+terminal to it, as `rota run --attach` does (*[Attaching from a
+terminal](#attaching-from-a-terminal)*): the chord, the card the first time,
+and the redial. `Ctrl-\` then `d` leaves the session running and comes back
+to the TUI, *left session api; it keeps running*, and a session that ends
+says so, *session api ended (exit 0)*. Opening takes a moment, *opening a
+session on account 2…*, and quitting meanwhile names it, *the session being
+opened on account 2*, and stops the session as soon as it is made, so
+nobody is left one they never saw. A refusal is the daemon's sentence: one
+for an account another session runs names that session. A daemon that has
+stopped since the header looked is no daemon, and the CLI runs here. A TUI
+run inside a held session never attaches to it: `n` and `p` pass it over.
+A second `⏎`, on any account, waits until the first has given the terminal
+back, *rota run 2 is starting; ⏎ waits until it is back*.
+
+#### Adding an account, and signing one in again
+
+`n` adds an account in a short flow over the tabs, with no other terminal.
+It asks *Which provider?*, then, for claude, *What kind of login?*, each
+kind saying what it gives up:
+
+| | |
+|---|---|
+| short | *A login rota refreshes; usage readings and Remote Control need it.* |
+| long | *A year, inference only: no usage readings or Remote Control. Two approvals: the login that makes the account, then the year-long token.* |
+| API key | *A Claude Console key, paid per token: no usage readings or Remote Control; it starts out of the rotation.* |
+
+A provider whose login takes a key, and whose own CLI can sign it in, asks
+*How does it sign in?*: an API key pasted here, or the CLI signing the
+account in itself, in a folder rota gives it.
+
+`l` signs the selected account in again. A claude login offers short,
+which only this account's approval finishes; long, whose token goes on
+whichever account approves it, and says so when that was another, *the
+long token went on account 13, which approved it*; and setup token, a token
+`claude setup-token` printed, pasted for this account. An account on a key
+is asked for its key again. Any other account's login is begun at once,
+bound to it, as `rota login <id>` begins one. An account whose CLI keeps its
+own credentials gets that CLI: `⏎` hands it the terminal, `rota login <id>`;
+over SSH the step says where to run that command, and `c` copies it.
+
+Once begun, the login's kind picks the step that finishes it. The code step
+says *Open this and approve access as a@x, which is claude account 12; no
+other account's approval will finish it:*, with the link, and counts down
+the login's 15 minutes. Its field starts without focus, so that its keys
+work:
+
+| | |
+|---|---|
+| `o` | open the link in a browser on this machine: `open` on macOS, `xdg-open` on Linux with a display; not offered where there is none, nor over SSH |
+| `c` | copy the link to the clipboard of the terminal you are at, through the terminal (OSC 52), which works over SSH; the TUI can say only that it was sent |
+| `w` | the one-time page — see below |
+| `⏎` | type the code: then `⏎` sends it and `esc` leaves the field |
+
+A paste fills the field, trimmed, and sends it. A value that is no code —
+a key or a token pasted by mistake — is drawn as stars and not sent, *that
+is not a code: it looks like a key or a token, or holds characters no code
+has; nothing was sent*. A code the provider turns down is said under the
+field in its words, and the next one is tried on the same login. A key or a
+token is pasted into a field that draws only stars, with `tab` to the next
+field where a new key takes a label; a device login shows its link and its
+code large and waits, *Waiting for the approval (14m left)*, with `o` and
+`c` as above.
+
+`esc` puts the flow aside, still waiting, and the footer says so,
+`login 29f6f8 · 14m left · n returns`: `n` or `l` brings it back, since
+there is one flow at a time. `x` abandons it, *the login 29f6f8 stays parked
+until it runs out, in 14m*, and quitting leaves it parked, as said above. A
+login that ends in an account selects that account, reads its usage and
+says so, *Added claude account 4*. One that cannot end any more ends the
+flow in its words, *the login 29f6f8 has expired; n begins another*: `n`
+begins another and `esc` closes it.
+
+**`w`, the one-time page.** From a code, key or token step, `w` serves the
+page of `rota login --web` for this login (*[A one-time page for the
+code](#a-one-time-page-for-the-code)*). It lists this machine's addresses,
+`127.0.0.1` selected, each saying who can reach it; `↑/k` and `↓/j` choose,
+`⏎` serves the page and shows its link, with the certificate's SHA-256
+fingerprint off the loopback, or on it the `ssh -L` that reaches it from
+another machine, and `c` copies the link. Five wrong tries, ten minutes
+or the login's own end take the TUI back to the field, saying which, and
+`esc` closes the page and goes back. A value the page took finishes the
+login there, and one the provider can no longer take, or a store whose
+`pending-for.json` cannot be read, ends the flow with why. While
+it is up, quitting names it, and
+a paste into the TUI is not taken, *the page takes it: paste it there, or
+esc closes the page and goes back*. Over SSH the page is served on the
+daemon's machine.
+
+#### Ask
+
+Ask sends one request, to the account the rotation picks or to one you
+choose, and streams the answer above the prompt. `enter` puts you in the
+prompt and asks what is written there; `alt+enter`, or `shift+enter` where
+the terminal tells it apart, starts a new line; and `esc` leaves the
+prompt, or stops an answer still coming. `tab` and `shift+tab` move between
+the prompt, the account and the readings, where `←` and `→` choose. The
+account is `auto (now #1 work@example.com)` until another is chosen; the
+readings are those of `--with`, `space` asking for one, and come as JSON
+under the answer. Each answer ends with a line,
+`#1 · 4.2s · $0.0371 · exit 0`: the account, how long it took, what it
+cost and how it ended. `pgup` and `pgdown` page through it, as the wheel
+does with the mouse on.
+
+`ctrl+s` keeps the run open, as `--input` does: the answer comes, the run
+waits, `enter` sends the next message into it, and `ctrl+x` closes it.
+Nothing stays open unasked, and quitting closes it, saying *the run kept
+open ends too*. A run starts in the account's folder when it has one, else
+where `rota` was started; over SSH, in the home of the daemon's user, or
+its first root when `[runs] roots` confines its runs. An Ask goes through
+the server the TUI runs in, the local one included, so on a claude account
+whose Remote Control is off it carries the guard, `--settings` and all, as
+a server's runs do (*[Remote Control](#remote-control)*); a foreground
+`rota run` does not. A watch principal is told *asking runs an account,
+which the watch role may not do*.
+
+#### The mouse, colour and size
+
+The mouse is off, so that the terminal selects text: the login's link, say.
+`M` turns it on, *mouse on; M turns it off to select text*: a click selects
+an account, and the wheel scrolls. The choice is not kept.
+
+The colours come from one theme, for a light or a dark background, in 24
+bits, 256 colours or the terminal's own 16. `NO_COLOR`, set and not empty,
+draws none at all, and then nothing is told by colour alone: the selected
+row is reversed, the tab shown underlined, a stale reading faint, and an
+account over its threshold says so in its state. The bars are drawn with
+block characters, which need a UTF-8 terminal; one that draws ambiguous
+characters wide, `RUNEWIDTH_EASTASIAN=1`, gets `[######--|---]`, so the
+table keeps its width.
+
+The screen needs 60 columns and 14 rows. A smaller one says *rota needs a
+terminal of at least 60×14; this one is 50×12*, and the toasts, and forgets
+nothing: grown back, the flow, what was typed in it and its countdown are
+there.
+
+#### The TUI over SSH
+
+A bare `ssh` to the daemon's SSH server, on a terminal, opens the same TUI
+(*[Over SSH](#over-ssh)*), answered by the API inside the daemon as the
+person the key signs in, so it may do what that person's role allows and
+no more. The header names them, `me · control`. A terminal whose `TERM`
+is `dumb` cannot draw it, and gets what no terminal gets, the list and the
+commands. A watch key is offered nothing that changes or runs anything,
+`⏎` among them, and nothing it types reaches a session. `⏎` opens a held
+session for the person, as `ssh host new` does, and attaches it on the
+channel with the SSH server's chord, the way back saying
+`attach <session>`. The Remote Control row of `e` is read-only there by
+choice, saying the `rota set <id> --remote-control` to run on the machine
+itself, and `clear` leaves Remote Control as it is. There is no `o`, since
+no browser of yours is on that machine; `c` copies to your own terminal.
+The colours come from `TERM`, the one variable the server takes, so
+`NO_COLOR` counts only on your own machine, and an Ask runs under the
+daemon's own limits. A login begun and not finished ends with where to
+finish it, *The login stays open for 12m: rota login <login-id> <code>; run
+it on desk*.
+
 ### The rotation
 
 Every account holds a place in a queue and a threshold. A request that names
@@ -551,6 +887,67 @@ window for the next one, and for `rota login <account-id>` a window signed in as
 the account it names. Several logins can be open at once, across providers
 as well as within one; a rejected code costs one retry, not a whole login, and
 so does approving as the wrong account.
+
+#### A one-time page for the code
+
+`rota login --web [addr]` takes what finishes a login from a page instead of
+the terminal: the code, an API key with `--key`, or a `claude setup-token`
+token with `<account-id> --token`, pasted on a phone or another computer, or in
+a browser where a paste is easier than at a prompt. It works with every login
+that takes a code or a key: a new one, one on a provider, `--long` and
+`<account-id>`, and `rota login <login-id> --web` serves a page for one already
+parked. Where the page listens is settled first, as below, and the login is
+then begun and printed as always, followed by the page's link:
+
+```
+Open the one-time page: http://127.0.0.1:8788/<secret>
+It ends after one login, five wrong tries, 10 minutes or ^C.
+From another machine: ssh -L 8788:127.0.0.1:8788 you@host, then open the link there.
+```
+
+The link's path holds 256 random bits, and every other path answers 404. The
+page shows the sign-in link and a field for the code, or a password field for a
+key or a token. What is pasted travels only in the form's body; it is never
+printed, logged or echoed, and the page sets no cache. A refusal is shown on the
+page with the value taken out, and the next value is tried on the same login;
+one that approving again cannot put right ends the page with it, as the terminal
+wait ends. A value already being checked is given its answer, for up to 60
+seconds, whatever else ends the page meanwhile: a code the provider has taken
+finishes the login, and a key the API refuses is never stored.
+The page closes, and its port with it, after the login it finishes,
+after five rejected values, at the earlier of 10 minutes and the login's own
+end, or on `^C`. A login another rota finishes meanwhile ends it as it ends the
+terminal wait.
+
+`addr` is `host:port`, `host` or `:port`, where the host is an IP address or
+`localhost`, never a name. With no port the page takes 8788, so that an
+`ssh -L` can be set up first, or the kernel's port when 8788 is busy. The word
+after `--web` is the address only when it reads as one: it holds a colon,
+parses as an IP address, or is `localhost`. So `rota login --web 12` is account
+12, a port alone is written `--web :8788`, and `--web=ADDR` always names one.
+With no address, at a terminal rota lists this machine's addresses, `127.0.0.1`
+first and `0.0.0.0` last, each saying who can reach it, with any reachable
+beyond this machine's own networks marked `— warning`, and asks; Enter takes the
+first. Off a terminal it takes `127.0.0.1` and says so. The address is listened
+on once before anything begins, so one that is not this machine's, or a port
+that is busy, ends the command with no login begun. Off loopback the page is
+HTTPS only, with a certificate made for this run, and rota prints its SHA-256
+fingerprint to compare with what the browser shows; plain HTTP is never served
+there.
+
+The command ends with the page. A value that finishes the login prints what a
+login prints and exits 0. Five wrong tries, or the page's 10 minutes, exit 1
+with the line that finishes the login later, since it stays parked; a key or a
+token says nothing was stored. A store whose `pending-for.json` cannot be read
+is no wrong try: the first value ends the page, exit 1, saying what to remove.
+A login that runs out says it expired, and `^C` exits 130 with the login left
+open. `--web` takes no `--json` and no code after
+a login id: both are a usage error. An account whose CLI keeps its own
+credentials has no page, and neither has a login that takes nothing pasted.
+What no paste could satisfy is refused before a page is served, in the words a
+paste would get: `--key` on a provider that takes no key or with a `--label`
+longer than 64 characters or more than one line, and `--token` on an account on
+an API key or a provider that takes no setup token.
 
 ## The HTTP API
 
@@ -744,7 +1141,7 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/session` | open | `{"name":"…","password":"…"}` → the same, and the session cookie |
 | `DELETE` | `/v1/session` | open | end this session |
 | `GET` | `/v1/schema` | watch | every provider, its models, efforts, defaults and fields |
-| `GET` | `/v1/accounts` | watch | accounts in rotation order, with usage, status, order, threshold, `long_until`, `login_until`, `no_credit_until`, `remote_control` and when limits were read (`?refresh=1`), and `usage_wait_until` while the provider has asked rota to wait; `default` names the one a bare run would use |
+| `GET` | `/v1/accounts` | watch | accounts in rotation order, with usage, status, order, threshold, `long_until`, `login_until`, `no_credit_until`, `remote_control` and when limits were read, and `usage_wait_until` while the provider has asked rota to wait; `default` names the one a bare run would use. `?refresh=stale` reads first what is stale, as `rota list` does: a reading older than five minutes or taken before a reset it reports, and none younger. `?refresh=1` reads every account again, each at most once a minute |
 | `GET` | `/v1/accounts/{id}/schema` | watch | the models *that* account may actually use |
 | `POST` | `/v1/run` | control | run a prompt on whichever account the rotation picks |
 | `POST` | `/v1/accounts/{id}/run` | control | run a prompt on that account |
@@ -767,8 +1164,8 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/terminals/{id}/messages` | control | `{"text":"…","force":false}` — type a message into a held session the way a person would, once it is ready for one: the text, then Enter. It is typing, so the keyboard must be free or held by the sender's own person, and until it is typed nobody else types into the session but one Esc or Ctrl-C. `200 {"ok":true}` once typed; `409` with `reason` `waiting` (the CLI waits on its person, where Enter may approve something; `"force":true` types anyway), `keyboard` (with `holder`), `ended`, or `not_held` (a terminal that is not a held session, or one the daemon is not linked to); `504` with `reason` `timeout` when it never became ready in 30 seconds |
 | `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token. A `remote_control` that changes the setting, on or off, is taken over the control socket alone, since it decides whose claude.ai identity the account's Remote Control acts as: from anybody else the whole request is `403` *remote_control is taken only over the control socket*, and nothing is changed. One that is what the setting already is changes nothing and is taken from anybody, so a client may send back what it read |
 | `DELETE` | `/v1/accounts/{id}` | control | forget it, and delete the home rota made for it, staged credentials included; a `config_dir` somebody chose holds their memory and skills and stays, but for the account's login in it. A claude account's daemon is stopped first, and its macOS keychain item removed before its home |
-| `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, provider, url, kind, createdAt}`, with `long`, `delegated` and `account` when they are set, and never the login's state: the PKCE verifier stays with the parked login. `"long":true` asks for a long-lived token instead. `{"account":1}` begins a login for account 1 that only its approval finishes, as `rota login 1` does for an account whose login rota holds; it takes no `long` or `provider`, an unknown account is `404`, and an API key, or an account its own CLI signs in, is `400`, since rota has no sign-in to start for either. Check `account` in the reply: it is there only when the login is bound, and a misspelled field, or a server from before `account` was read here, begins an unbound login instead. `{"key":"sk-ant-api…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere. Neither comes back or is logged |
-| `POST` | `/v1/login/{id}` | control | `{"code":"..."}` → the account, or `{"status":"pending"}`; a long login answers `{"long_until":"...","status":"long"}`; a login begun for an account, by `{"account":1}` or `rota login <account-id>`, is refused unless that account approved it, and stays parked. If the store's record of which logins were begun for an account (`pending-for.json`, beside the parked logins) cannot be read, this and `{"account":N}` answer `409` with what to remove, and nothing is finished until it is |
+| `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, provider, url, kind, createdAt}`, with `long`, `delegated` and `account` when they are set, and never the login's state: the PKCE verifier stays with the parked login. `"long":true` asks for a long-lived token instead. `{"account":1}` begins a login for account 1 that only its approval finishes, as `rota login 1` does for an account whose login rota holds; it takes no `long` or `provider`, an unknown account is `404`, and an API key, or an account its own CLI signs in, is `400`, since rota has no sign-in to start for either; the second adds `"reason":"delegated"`, for a client to send the person to that CLI. Check `account` in the reply: it is there only when the login is bound, and a misspelled field, or a server from before `account` was read here, begins an unbound login instead. `{"key":"sk-ant-api…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere. Neither comes back or is logged |
+| `POST` | `/v1/login/{id}` | control | `{"code":"..."}` → the account, or `{"status":"pending"}`; a long login answers `{"long_until":"...","status":"long"}`; a login begun for an account, by `{"account":1}` or `rota login <account-id>`, is refused unless that account approved it, and stays parked. A refusal no approval can put right, the account removed meanwhile or its e-mail approved under another of the provider's ids, is `400` with `"reason":"unfinishable"`. A code the provider does not accept is `400` in the provider's words, and the login stays parked for the right code. If the store's record of which logins were begun for an account (`pending-for.json`, beside the parked logins) cannot be read, this and `{"account":N}` answer `409` with what to remove, and nothing is finished until it is |
 | `POST` | `/v1/auth` | control | what `POST /v1/login` was called before the API and the command agreed on one word; kept working for anything already calling it |
 | `POST` | `/v1/auth/{id}` | control | likewise for `POST /v1/login/{id}` |
 | `POST` | `/v1/invites` | control | `{"ttl":"10m"}` → `{"url","expires"}` — a single-use link that signs somebody in as a watcher |
@@ -3009,7 +3406,7 @@ ssh -p 2222 me@desk list                      # every session
 ssh -t -p 2222 me@desk attach api             # this terminal on it
 ssh -t -p 2222 me@desk watch api              # ...to look only
 ssh -t -p 2222 me@desk new --label job -- --model sonnet
-ssh -p 2222 me@desk                           # the list and the commands
+ssh -p 2222 me@desk                           # the TUI, as the key's user
 ```
 
 rota has an SSH server of its own, on `golang.org/x/crypto/ssh` with nothing
@@ -3135,9 +3532,11 @@ either, *rota over ssh takes a command line of at most 4096 bytes*, exit
   and `remote_control` are taken over the control socket alone, so there
   is no Remote Control over SSH. A watch sign-in starts nothing: *this
   sign-in may only watch; nothing here can be changed from it*, exit `1`.
-- **A bare `ssh`**, with no command, prints `list`'s lines, a blank line
-  and the commands, and exits `0`, or `1` when the sessions could not be
-  listed. The TUI goes there, in a later beta.
+- **A bare `ssh`**, with no command, on a terminal, `ssh -p 2222 me@desk`,
+  opens the same TUI bare `rota` opens, allowed what the key's user may do
+  and no more (*[The TUI over SSH](#the-tui-over-ssh)*); with no terminal,
+  or a `dumb` one, it prints `list`'s lines, a blank line and the commands,
+  and exits `0`, or `1` when the sessions could not be listed.
 
 **The host key.** The server proves itself with an ed25519 key, the only
 kind it signs with. Empty `host_key` is `<store>/ssh_host_ed25519_key`,
@@ -5010,11 +5409,11 @@ Code blanked: see *Stranded* and *Blanked*, below.
     maintenance), `holder` (a held session being launched), `detach` (one
     `rota run --detach` asked for), `list` (`rota list`),
     `choose` (the rotation choosing an account: `rota run` with no id, an API
-    run or terminal with no id), `api` (the server's `?refresh=1`), the name a
-    program gives the store with `store.WithCaller`, or `refresh` when it
-    gives none; `<who>.lead` for the refresh a launch makes ahead of time
-    (*The lead*), `<who>` as for its renew; `rescue.blank` and
-    `rescue.stranded` for the two exceptions;
+    run or terminal with no id), `api` (the server's `?refresh=1` and
+    `?refresh=stale`), the name a program gives the store with
+    `store.WithCaller`, or `refresh` when it gives none; `<who>.lead` for the
+    refresh a launch makes ahead of time (*The lead*), `<who>` as for its
+    renew; `rescue.blank` and `rescue.stranded` for the two exceptions;
     `token.env` for a claude login rota alone holds, on a token in the
     environment; `adopt` for a change a look found in the home; `seed` and
     `uncover` for a login rota wrote there;
@@ -5387,10 +5786,10 @@ minute, twice that for each refusal in a row, whatever it says — a shorter
 `Retry-After`, `0` or a date already past among them, gives way to that —
 but never more than an hour. A refusal more than an hour after the last wait
 ran out starts again at a minute. The wait is kept in the store beside the reading,
-so every rota process honours it: `rota list`, `list -r`, `?refresh=1`, a
-bare `rota run` choosing an account, the server's sweep, and `--with quota`
-after a run, which reads the store again first, so a wait recorded while
-the run went on holds it back too. A window that resets during the wait is
+so every rota process honours it: `rota list`, `list -r`, `?refresh=1`,
+`?refresh=stale`, a bare `rota run` choosing an account, the server's sweep,
+and `--with quota` after a run, which reads the store again first, so a wait
+recorded while the run went on holds it back too. A window that resets during the wait is
 read once the wait is over, and the server wakes then rather than at the
 reset. The next reading taken once the wait has run out ends it, and so does
 logging the account in again.
@@ -6015,6 +6414,10 @@ needless unmarshal costs microseconds, a lost result costs the run.
 | `cmd/rota/attach/` | One attach, for `rota run --attach`, SSH and the TUI alike: the chord, the copy of the session's screen it passes through or crops, the notes and the card, switching, the redial, the terminal given back, and the one line at the end |
 | `cmd/rota/sshd/` | The SSH server: the keys it admits, the host key, the limits, what a channel may ask, and the commands `list`, `attach`, `watch` and `new` |
 | `cmd/rota/sshwire.go` | The SSH server in the daemon and in foreground `rota serve`, and what `serve start` and `status` say of it |
+| `cmd/rota/tui/` | The TUI, on Bubble Tea, Lip Gloss and Bubbles: the shell, its header, footer, help and toasts, the theme, the width ladder, the Accounts and Ask tabs, editing, the add and re-login flow, `⏎`, and the one Backend, over the HTTP API |
+| `cmd/rota/tui_entry.go`, `cmd/rota/tui_ssh.go` | Bare `rota` opening the TUI over the API served inside its own process, and a bare `ssh` opening it over the daemon's, as the key's person |
+| `cmd/rota/loginpage/` | The one-time page, for `rota login --web` and the TUI's `w`, on the standard library and rota's `wire`: the addresses it may listen on, the certificate made for one run, and the page |
+| `cmd/rota/login_web.go` | `rota login --web` |
 | `cmd/rota/held.go`, `cmd/rota/held_list.go` | `rota serve hold`, and the held sessions as read from their records alone, for `rota list --sessions`, a `rota send` with no daemon, and a busy account's error |
 | `cmd/rota/hold/` | The holder: the pseudo-terminal, the screen it keeps with x/vt, the answers to the CLI's queries, Claude Code's record of the session, the link to the daemon and sending |
 | `scripts/vt/` | How the screens x/vt keeps are checked against xterm's: the captures' goldens and the script that makes them |

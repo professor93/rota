@@ -770,7 +770,7 @@ func TestForegroundSSHNeedsTerminals(t *testing.T) {
 // sshOptions reads the file as the SSH server needs it: a bare port is
 // every interface, the store's host key is made only where the file names
 // none, only users with keys sign in, each with their role, and the chord
-// is the one a local attach reads.
+// is the one a local attach reads, and a bare ssh opens the TUI.
 func TestSSHOptions(t *testing.T) {
 	home := t.TempDir()
 	terminals := filepath.Join(home, "terminals")
@@ -792,7 +792,7 @@ func TestSSHOptions(t *testing.T) {
 		o.Users[1].Name != "eye" || o.Users[1].Role != api.RoleWatch || o.Users[1].Keys[0] != "ssh-ed25519 BBBB eye" {
 		t.Fatalf("users %+v", o.Users)
 	}
-	if o.Key != attach.DaemonKey(terminals) || o.Taught == nil || o.Handler == nil || o.TUI != nil {
+	if o.Key != attach.DaemonKey(terminals) || o.Taught == nil || o.Handler == nil || o.TUI == nil {
 		t.Fatalf("key %#x, taught %v, handler %v, tui %v", o.Key, o.Taught != nil, o.Handler != nil, o.TUI != nil)
 	}
 	cfg.SSH.HostKey, cfg.SSH.Listen = "/etc/rota/host_key", "127.0.0.1:2200"
