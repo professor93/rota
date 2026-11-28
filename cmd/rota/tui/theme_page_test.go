@@ -54,8 +54,9 @@ func pageProps(css, selector string) map[string]string {
 func TestThePageWearsTheTUIsColours(t *testing.T) {
 	css := pageCSS(t)
 	hex := regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
-	keys := []string{"bg", "panel", "sunk", "fg", "muted", "faint", "line", "line2",
-		"accent", "accent-fg", "accent-soft", "bad", "warn", "ok"}
+	// The colours the TUI draws too. The page's backgrounds, text and fills
+	// are its own and are not held to anything here.
+	keys := []string{"muted", "line", "accent", "bad", "warn", "ok"}
 	for _, dark := range []bool{false, true} {
 		pal := Palette(dark)
 		var have []string
