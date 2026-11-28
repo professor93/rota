@@ -48,14 +48,21 @@ import (
 //
 // A claude transcript copied or extended brings the folder Claude Code keeps
 // beside it, named for the conversation, with its subagents' transcripts and
-// the tool output stored apart: every plain file there the target lacks, from
-// the same copy, never over one the target has and never through a link. A
-// file of it that cannot be brought is told to the store's Warn and does not
-// fail the transcript's copy.
+// the tool output stored apart, from the same copy: every plain file there
+// the target lacks, and what a log there holds past the target's, which it
+// goes on from; nothing else the target has is written over. Neither folder
+// is left: a symbolic link found in one is not followed, and one swapped in
+// meanwhile leads nowhere outside it. A transcript already newest on the
+// target has what is missing beside it filled the same way, from a copy that
+// holds the target's conversation or a start of it, never from a fork. One
+// resume brings up to 5,000 such files or 1 GiB; the rest, and any file that
+// cannot be brought, are told to the store's Warn, and do not fail the
+// transcript's copy.
 //
 // Quiet by design when there is nothing to do: the session already home and
-// newest, no sibling holding a copy that extends it, or a provider whose
-// sessions rota cannot read — the CLI stays the judge of what resumes. An
+// newest with nothing missing beside it, no sibling holding a copy that
+// extends it, or a provider whose sessions rota cannot read — the CLI stays
+// the judge of what resumes. An
 // error means a copy was attempted and failed, which is worth stopping for;
 // whatever the target had is still there, and a later resume finishes the
 // copy.
@@ -82,6 +89,8 @@ func CopyForResume(st *store.Store, target *rota.Account, id string) error {
 		return fmt.Errorf("resuming %s: %w", id, err)
 	}
 	defer lock.Close() // releases the lock
+	side := &handoffSideRun{on: flavor == "claude"}
+	defer side.warn(st, target, id)
 	dst, held := locate(flavor, targetHome, id)
 	var mine handoffStamp
 	if held {
@@ -145,7 +154,7 @@ func CopyForResume(st *store.Store, target *rota.Account, id string) error {
 				return fmt.Errorf("resuming %s from %s: %w", id, c.from, err)
 			}
 			if wrote {
-				handoffSide(st, target, flavor, id, c.path, dst)
+				side.bring(c.path, dst)
 				return nil
 			}
 		}
@@ -164,6 +173,7 @@ func CopyForResume(st *store.Store, target *rota.Account, id string) error {
 		return nil
 	}
 	var fork *rota.Account
+	dealt := false
 	for _, c := range copies {
 		newer := c.stamp.newer(mine)
 		if !newer && !cut && !info.IsDir() {
@@ -176,13 +186,28 @@ func CopyForResume(st *store.Store, target *rota.Account, id string) error {
 			return fmt.Errorf("resuming %s from %s: %w", id, c.from, err)
 		}
 		if grew {
-			handoffSide(st, target, flavor, id, c.path, dst)
+			side.bring(c.path, dst)
 		}
 		if apart && newer && fork == nil {
 			fork = c.from
 		}
 		if done {
+			dealt = true
 			break
+		}
+	}
+	if !dealt && side.on && !info.IsDir() {
+		// The target's transcript is the newest: what is missing beside it,
+		// as a copy made before rota brought these files, or one stopped
+		// part-way, left it, is filled from a copy that holds no more of
+		// the conversation than the target's does.
+		for _, c := range copies {
+			if !handoffSideMissing(c.path, dst) {
+				continue
+			}
+			if _, _, how := handoffTail(c.path, dst); how == handoffEqual || how == handoffBehind {
+				side.bring(c.path, dst)
+			}
 		}
 	}
 	if fork != nil && st.Warn != nil {
@@ -265,14 +290,19 @@ func handoffFiles(dir string) (map[string]fs.FileInfo, bool) {
 // handoffLeftover reports whether a file is one of the temporary files a
 // copy writes first, and removes it when it is an hour old.
 func handoffLeftover(path string, info fs.FileInfo) bool {
-	name := filepath.Base(path)
-	if !strings.HasPrefix(name, ".rota-") || !strings.HasSuffix(name, ".tmp") {
+	if !handoffTemp(filepath.Base(path)) {
 		return false
 	}
 	if time.Since(info.ModTime()) > time.Hour {
 		_ = os.Remove(path)
 	}
 	return true
+}
+
+// handoffTemp reports whether a name is one a copy gives the temporary file
+// it writes first.
+func handoffTemp(name string) bool {
+	return strings.HasPrefix(name, ".rota-") && strings.HasSuffix(name, ".tmp")
 }
 
 // handoffSweep removes what copies left behind in one folder.
@@ -356,15 +386,21 @@ func handoffTail(newer, older string) (tail []byte, was fs.FileInfo, how int) {
 		return nil, nil, handoffUnread
 	}
 	defer o.Close()
-	was, err = o.Stat()
-	if err != nil || !was.Mode().IsRegular() {
-		return nil, nil, handoffUnread
-	}
 	n, err := os.Open(newer)
 	if err != nil {
 		return nil, nil, handoffUnread
 	}
 	defer n.Close()
+	return handoffTailOf(n, o)
+}
+
+// handoffTailOf is handoffTail on the two logs opened, each read from its
+// start.
+func handoffTailOf(n, o *os.File) (tail []byte, was fs.FileInfo, how int) {
+	was, err := o.Stat()
+	if err != nil || !was.Mode().IsRegular() {
+		return nil, nil, handoffUnread
+	}
 	if info, err := n.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, nil, handoffUnread
 	}
@@ -429,7 +465,6 @@ func handoffExtend(newer, older string, grow, replace bool) (done, apart, grew b
 
 // handoffExtendFolder is handoffExtend for a conversation that is a folder.
 func handoffExtendFolder(newer, older string, grow, replace bool) (done, apart bool, err error) {
-
 	theirs, ok := handoffFiles(newer)
 	ours, ok2 := handoffFiles(older)
 	if !ok || !ok2 {
@@ -512,127 +547,6 @@ func handoffBring(newer, older string, theirs, ours map[string]fs.FileInfo, repl
 	return wrote, nil
 }
 
-// handoffSide brings what Claude Code keeps beside a transcript that has just
-// been copied or extended: the folder named for the conversation next to it,
-// which holds its subagents' transcripts and the tool output too large for
-// it. Every regular file there that the target lacks is copied from the same
-// copy the transcript came from, at the same path inside the folder; one the
-// target has is left as it is. Links are not followed, on either side, and
-// nothing outside the two folders is read or written. A file that cannot be
-// brought does not undo the transcript: the store's Warn is told, and a later
-// copy of the transcript brings it.
-func handoffSide(st *store.Store, target *rota.Account, flavor, id, src, dst string) {
-	if flavor != "claude" {
-		return
-	}
-	from, ok := handoffSideRoot(src)
-	to, ok2 := handoffSideRoot(dst)
-	if !ok || !ok2 {
-		return
-	}
-	if info, err := os.Lstat(from); err != nil || !info.IsDir() {
-		return // none to bring, or a link, which is not followed
-	}
-	var failed []error
-	_ = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			failed = append(failed, err)
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil // a folder is walked into; a link or device is not copied
-		}
-		info, err := d.Info()
-		if err != nil {
-			failed = append(failed, err)
-			return nil
-		}
-		if handoffLeftover(p, info) {
-			return nil
-		}
-		rel, err := filepath.Rel(from, p)
-		if err == nil {
-			err = handoffSidePut(from, to, rel)
-		}
-		if err != nil {
-			failed = append(failed, err)
-		}
-		return nil
-	})
-	if len(failed) > 0 && st.Warn != nil {
-		st.Warn(fmt.Sprintf("conversation %s came to %s without %d of the files kept beside it: %v",
-			id[:min(len(id), 8)], target, len(failed), failed[0]))
-	}
-}
-
-// handoffSideRoot is the folder Claude Code keeps beside a transcript: the
-// transcript's own name without .jsonl, in the same folder. A name that would
-// make it that folder itself, or the one above, has none.
-func handoffSideRoot(transcript string) (string, bool) {
-	name := filepath.Base(transcript)
-	stem := strings.TrimSuffix(name, ".jsonl")
-	if stem == name || stem == "" || stem == "." || stem == ".." ||
-		strings.ContainsAny(stem, `/\`) || !filepath.IsLocal(stem) {
-		return "", false
-	}
-	return filepath.Join(filepath.Dir(transcript), stem), true
-}
-
-// handoffSidePut copies the file at rel inside the side folder from to the
-// same place inside to, unless something is already there. Every folder on
-// the way, in both, must be a folder and not a link, or the file is refused;
-// the target's missing folders are made 0700.
-func handoffSidePut(from, to, rel string) error {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if !filepath.IsLocal(rel) || slices.Contains(parts, "..") || slices.Contains(parts, ".") {
-		return fmt.Errorf("%s is not inside %s", rel, from)
-	}
-	if err := handoffSideDir(to); err != nil {
-		return err
-	}
-	src, dst := from, to
-	for i, part := range parts {
-		src, dst = filepath.Join(src, part), filepath.Join(dst, part)
-		last := i == len(parts)-1
-		info, err := os.Lstat(src)
-		if err != nil {
-			return err
-		}
-		if last && !info.Mode().IsRegular() || !last && !info.IsDir() {
-			return fmt.Errorf("%s is not a plain file or folder", src)
-		}
-		if !last {
-			if err := handoffSideDir(dst); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
-		return err // there already, whatever it is: left as it is
-	}
-	_, err := handoffPut(src, dst, false)
-	return err
-}
-
-// handoffSideDir makes sure dir is a folder and not a link, making it, 0700,
-// when it is not there.
-func handoffSideDir(dir string) error {
-	info, err := os.Lstat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		info, err = os.Lstat(dir)
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a plain folder", dir)
-	}
-	return nil
-}
-
 // handoffCopy writes copied bytes. Tests stand in for it to fail half-way.
 var handoffCopy = io.Copy
 
@@ -642,10 +556,22 @@ var handoffCopy = io.Copy
 // it open goes on writing to it, and a write cut short leaves it a longer
 // start of the copy it was extended from, which the next resume finishes.
 func handoffAppend(path string, was fs.FileInfo, tail []byte) (bool, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	f, err := handoffAppendOpen(path)
 	if err != nil {
 		return false, err
 	}
+	return handoffAppendTo(f, was, tail, true)
+}
+
+// handoffAppendOpen opens a transcript to append to. Tests stand in for it to
+// write to the file first, as a CLI running on it does.
+var handoffAppendOpen = func(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+}
+
+// handoffAppendTo is handoffAppend on the file opened to append to, which it
+// closes; sync waits for the bytes to reach the disk.
+func handoffAppendTo(f *os.File, was fs.FileInfo, tail []byte, sync bool) (bool, error) {
 	defer f.Close()
 	now, err := f.Stat()
 	if err != nil {
@@ -657,8 +583,10 @@ func handoffAppend(path string, was fs.FileInfo, tail []byte) (bool, error) {
 	if _, err := handoffCopy(f, bytes.NewReader(tail)); err != nil {
 		return false, err
 	}
-	if err := f.Sync(); err != nil {
-		return false, err
+	if sync {
+		if err := f.Sync(); err != nil {
+			return false, err
+		}
 	}
 	return true, f.Close()
 }
