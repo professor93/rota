@@ -3,10 +3,8 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -235,41 +233,15 @@ func TestANewSessionResumesAConversation(t *testing.T) {
 	}
 }
 
-// endedClaims is a log handler that, at the line a terminal's ending says
-// once anybody can read it ended, notes whether the conversation conv is
-// still claimed on the server srv names.
-type endedClaims struct {
-	srv  *atomic.Pointer[Server]
-	conv string
-	at   chan bool
-}
-
-func (e endedClaims) Enabled(context.Context, slog.Level) bool { return true }
-
-func (e endedClaims) Handle(_ context.Context, r slog.Record) error {
-	if s := e.srv.Load(); r.Message == "terminal ended" && s != nil {
-		s.termsMu.Lock()
-		_, on := s.resumeClaims[e.conv]
-		s.termsMu.Unlock()
-		select {
-		case e.at <- on:
-		default:
-		}
-	}
-	return nil
-}
-
-func (e endedClaims) WithAttrs([]slog.Attr) slog.Handler { return e }
-func (e endedClaims) WithGroup(string) slog.Handler      { return e }
-
 // A terminal this server runs has let go of its conversation by the time
 // anybody can read it ended, so a resume asked for the moment it reads so
-// is not refused as on a conversation the ended terminal still holds.
+// is not refused as on a conversation the ended terminal still holds. The
+// order is pinned by holding termsMu, which letting go of the conversation
+// takes, from the moment the terminal starts to finish: while it is held,
+// the terminal must not read ended, and must not hold its own lock while
+// it waits, which would be termsMu taken inside ts.mu, the wrong way round.
 func TestAnEndedTerminalHasLetGoOfItsConversation(t *testing.T) {
-	var srv atomic.Pointer[Server]
-	claims := endedClaims{srv: &srv, conv: terminalsResumeConv, at: make(chan bool, 1)}
-	p := withTerminals(t, func(o *Options) { o.Log = slog.New(claims) })
-	srv.Store(p.api)
+	p := withTerminals(t)
 	terminalsResumeOwn(p.harness)
 	terminalsResumeWrite(t, p.harness, 1, terminalsResumeConv)
 	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
@@ -277,16 +249,57 @@ func TestAnEndedTerminalHasLetGoOfItsConversation(t *testing.T) {
 		t.Fatalf("resume on B: %d %v", status, doc)
 	}
 	id := doc["id"].(string)
-	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("stopping it: %d %s", resp.StatusCode, raw)
+	ts := p.api.findTerminal(id)
+	if ts == nil {
+		t.Fatalf("terminal %s is not listed", id)
 	}
-	select {
-	case on := <-claims.at:
-		if on {
-			t.Fatal("the terminal read ended while it still held its conversation")
+	held := make(chan struct{})
+	var once sync.Once
+	terminalFinishing = func(got string) {
+		if got == id {
+			once.Do(func() {
+				p.api.termsMu.Lock()
+				close(held)
+			})
 		}
+	}
+	t.Cleanup(func() { terminalFinishing = func(string) {} })
+	unheld := sync.OnceFunc(func() { p.api.termsMu.Unlock() })
+	stopped := make(chan int, 1)
+	// Asked beside the test, which holds termsMu meanwhile: the stop may
+	// need it before it answers.
+	go func() {
+		req, _ := http.NewRequest("DELETE", p.srv.URL+"/v1/terminals/"+id, nil)
+		req.Header.Set("Authorization", "Bearer "+p.token)
+		code := 0
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+			code = resp.StatusCode
+		}
+		stopped <- code
+	}()
+	select {
+	case <-held:
 	case <-time.After(20 * time.Second):
-		t.Fatal("the terminal never said it ended")
+		t.Fatal("the terminal never started to finish")
+	}
+	for until := time.Now().Add(200 * time.Millisecond); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		over := make(chan bool, 1)
+		go func() { over <- ts.over() }()
+		select {
+		case ended := <-over:
+			if ended {
+				unheld()
+				t.Fatal("the terminal read ended before it let go of its conversation")
+			}
+		case <-time.After(2 * time.Second):
+			unheld()
+			t.Fatal("the terminal held its own lock while it waited to let go of its conversation")
+		}
+	}
+	unheld()
+	if code := <-stopped; code != http.StatusOK {
+		t.Fatalf("stopping it answered %d", code)
 	}
 	p.waitEnded(id)
 	if status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv}); status != http.StatusCreated {

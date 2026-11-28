@@ -753,7 +753,8 @@ type termSession struct {
 	ended        bool
 	exit         int
 	// finishing is finish under way: its claims let go of, ended not yet
-	// set.
+	// set. run is finish's only caller, and calls it once; this keeps a
+	// second call from letting go of the claims twice all the same.
 	finishing bool
 	// idleAt is when the last connection left, and zero while somebody is
 	// attached. The idle timeout is measured from it.
@@ -1683,7 +1684,9 @@ func (ts *termSession) finish(code int) {
 	// Its CLI has gone, so the account and the conversation it was on are
 	// let go of before anybody can read it ended: whoever starts the next
 	// session on them the moment it does is not refused for this one.
-	// Outside ts.mu, which is taken inside termsMu, as release takes it.
+	// Outside ts.mu: release takes termsMu, and termsMu is taken before
+	// ts.mu (heldChangeOnLocked, heldAccounts), so letting go under ts.mu
+	// could deadlock against a claim being checked at the same moment.
 	if ts.release != nil {
 		ts.release()
 	}
