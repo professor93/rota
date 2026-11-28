@@ -83,9 +83,12 @@ func (s *Server) startHeldAs(r *http.Request, kind string, req *termRequest, cwd
 	}
 	// On its way from here: a sweep finding its record before this has
 	// linked to it must not link to it as well. A stopped session taken up
-	// again was marked so already, by takeStopped.
-	s.pend(hreq.ID, true)
-	defer s.unpend(hreq.ID)
+	// again was marked so already (heldChangeClaim), and that mark is
+	// heldChangeDone's alone to let go of.
+	if as == nil {
+		s.pend(hreq.ID, true)
+		defer s.unpend(hreq.ID)
+	}
 	if as != nil {
 		if err := s.heldChangeCancelled(hreq.ID, nil); err != nil {
 			return nil, err
@@ -117,6 +120,9 @@ func (s *Server) startHeldAs(r *http.Request, kind string, req *termRequest, cwd
 	}
 	ts := s.heldSession(hreq, cwd, a, ready, w, h)
 	s.recordTerminalFrom(ts, as != nil)
+	if as != nil {
+		heldChangeListing(hreq.ID)
+	}
 	if !list(ts) {
 		// Stop has begun and let go of every held session it found. This
 		// one is let go of too, still running, as Stop would have: the next

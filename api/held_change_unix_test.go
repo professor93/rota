@@ -129,15 +129,15 @@ func heldChangeListed(p *terms, id string) int {
 }
 
 // heldChangeOnItsWay waits for a resume of id to be on its way: the session
-// taken (takeStopped), and not listed yet.
+// claimed (heldChangeClaim), and its next life not listed yet.
 func heldChangeOnItsWay(t *testing.T, p *terms, id string) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		p.api.termsMu.Lock()
 		started, on := p.api.pending[id]
-		listed := p.api.terms[id] != nil
+		ts := p.api.terms[id]
 		p.api.termsMu.Unlock()
-		if on && started && !listed {
+		if on && started && (ts == nil || ts.over()) {
 			return
 		}
 	}
@@ -218,7 +218,8 @@ func TestAResumedSessionKnowsItsConversationAtOnce(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("resume: %d %v", status, doc)
 	}
-	wants(t, "the answer", doc, map[string]any{"state": "live", "conversation": heldChangeConv, "resumable": false})
+	wants(t, "the answer", doc, map[string]any{"state": "live", "conversation": heldChangeConv, "resumable": false,
+		"cols": 120.0, "rows": 40.0})
 	wants(t, "its description", p.describe(id), map[string]any{"state": "live", "conversation": heldChangeConv, "resumable": false})
 }
 
@@ -455,7 +456,7 @@ func TestEnvIsTakenOnlyOverTheSocket(t *testing.T) {
 // the session, and the other is told one is under way.
 func TestTwoResumesStartOneHolder(t *testing.T) {
 	var started atomic.Int32
-	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s"}, func(o *Options) {
+	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=3s"}, func(o *Options) {
 		hold := o.HoldCommand
 		o.HoldCommand = func() *exec.Cmd {
 			started.Add(1)
@@ -714,6 +715,10 @@ func TestACancelledResumeHangsItsHolderUp(t *testing.T) {
 	if p.api.findTerminal(id) != nil {
 		t.Fatal("the cancelled session is listed as this server's")
 	}
+	// Nothing of the cancel is left over: the next resume starts.
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusOK {
+		t.Fatalf("a resume after a cancelled one: %d %v", status, doc)
+	}
 }
 
 // A resumed session says it started again, and why.
@@ -731,4 +736,245 @@ func TestAResumeIsSaidAsResumed(t *testing.T) {
 		}
 	}
 	t.Fatalf("no session.started with reason resumed: %+v", sessOf(p.api, events.SessionStarted, id))
+}
+
+/* ------------------------------------------------- one at a time, round 1 --- */
+
+// Two stopped sessions on one conversation resumed at the same moment start
+// one CLI between them, never two: each claims the conversation as it
+// claims its session, in one step.
+func TestTwoSessionsOnOneConversationStartOne(t *testing.T) {
+	p := withHeld(t, nil)
+	for i := range 100 {
+		conv := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i)
+		ids := []string{
+			heldChangeRecord(t, p, holdwire.Meta{Name: "a", Conversation: conv}),
+			heldChangeRecord(t, p, holdwire.Meta{Name: "b", Conversation: conv}),
+		}
+		start := make(chan struct{})
+		answers := make([]map[string]any, 2)
+		var wg sync.WaitGroup
+		for j, id := range ids {
+			wg.Go(func() {
+				<-start
+				answers[j] = <-heldChangeLater(p.harness, id, map[string]any{"resume": true})
+			})
+		}
+		close(start)
+		wg.Wait()
+		won := 0
+		for j, doc := range answers {
+			switch {
+			case doc["status"] == http.StatusOK:
+				won++
+				heldChangeStop(t, p, ids[j])
+			case doc["status"] != http.StatusConflict || doc["reason"] != "conversation":
+				t.Fatalf("try %d: a resume answered %v, want 200 or 409 conversation", i, doc)
+			}
+		}
+		if won != 1 {
+			t.Fatalf("try %d: %d of two resumes on one conversation started (%v, %v), want exactly one", i, won, answers[0], answers[1])
+		}
+	}
+}
+
+// A resume on its way holds its conversation: another session on it is not
+// resumed meanwhile.
+func TestAPendingResumeHoldsItsConversation(t *testing.T) {
+	p := withHeld(t, []string{"FAKE_HOLDER_SLOW=1s"})
+	a := heldChangeRecord(t, p, holdwire.Meta{Name: "a", Conversation: heldChangeConv})
+	b := heldChangeRecord(t, p, holdwire.Meta{Name: "b", Conversation: heldChangeConv})
+	answer := heldChangeLater(p.harness, a, map[string]any{"resume": true})
+	heldChangeOnItsWay(t, p, a)
+	status, doc := heldChangePatch(p.harness, b, map[string]any{"resume": true})
+	if want := "session a is on conversation 0b5c7f1e; attach to it, or m moves it"; status != 409 || doc["reason"] != "conversation" || doc["error"] != want {
+		t.Fatalf("b while a is on its way: %d %v, want 409 %q", status, doc, want)
+	}
+	if doc := <-answer; doc["status"] != http.StatusOK {
+		t.Fatalf("a answered %v", doc)
+	}
+}
+
+// A session on its way back stays listed, as resuming, under its id: the
+// listing and GET name it, and neither a stop nor a forget is taken while
+// the resume is under way.
+func TestAResumingSessionStaysListed(t *testing.T) {
+	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s"})
+	id := p.start(map[string]any{"account": 1, "label": "back"})["id"].(string)
+	heldChangeStop(t, p, id)
+	answer := heldChangeLater(p.harness, id, map[string]any{"resume": true})
+	heldChangeOnItsWay(t, p, id)
+	wants(t, "GET while it resumes", p.describe(id), map[string]any{"state": "resuming", "resumable": false})
+	if n := heldChangeListed(p, id); n != 1 {
+		t.Fatalf("listed %d times while it resumes", n)
+	}
+	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusConflict ||
+		heldChangeReason(string(raw)) != "moving" || errorOf(string(raw)) != "session back is being resumed; stop it once it has started" {
+		t.Fatalf("DELETE while it resumes: %d %s", resp.StatusCode, raw)
+	}
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"forget": true}); status != 409 || doc["reason"] != "moving" ||
+		doc["error"] != "session back is being resumed or moved already; wait for that to finish" {
+		t.Fatalf("forget while it resumes: %d %v", status, doc)
+	}
+	if doc := <-answer; doc["status"] != http.StatusOK || doc["state"] != "live" {
+		t.Fatalf("the resume answered %v", doc)
+	}
+}
+
+// A resume that does not start leaves the session exactly as it was,
+// listed as it was and with the output it had got to, so the next resume
+// goes on from there: an interrupted session's record knows only where its
+// last life began.
+func TestAFailedResumeKeepsWhereTheSessionGotTo(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "fail")
+	p, log := heldChangeRig(t, []string{"FAKE_HOLDER_FAIL_IF=" + flag})
+	cut := p.start(nil)
+	id := cut["id"].(string)
+	heldChangeType(p, id, "first")
+	if err := syscall.Kill(int(cut["pid"].(float64)), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor(id, 10*time.Second, func(d map[string]any) bool { return d["state"] == "interrupted" })
+	if rec := heldChangeWaitStopped(t, p, id); rec.Meta.End != 0 {
+		t.Fatalf("the interrupted record says end %d, so this proves nothing", rec.Meta.End)
+	}
+	const end = 11.0 // got:first\r\n
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusInternalServerError {
+		t.Fatalf("a holder that fails: %d %v", status, doc)
+	}
+	wants(t, "after the failed resume", p.describe(id), map[string]any{"state": "interrupted", "resumable": true, "offset": end})
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusOK || doc["offset"] != end {
+		t.Fatalf("resumed after the failure: %d %v, want offset %v", status, doc, end)
+	}
+	if r := heldRequest(t, log); r.Offset != int64(end) {
+		t.Fatalf("the holder goes on from %d, want %v", r.Offset, end)
+	}
+}
+
+// With nothing in memory and a record that knows only where its last life
+// began, a resume goes on from where the recording got to.
+func TestAResumeGoesOnFromTheRecording(t *testing.T) {
+	p, log := heldChangeRig(t, nil, func(o *Options) { o.Terminal.Record = true })
+	cut := p.start(nil)
+	id := cut["id"].(string)
+	heldChangeType(p, id, "first")
+	if err := syscall.Kill(int(cut["pid"].(float64)), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor(id, 10*time.Second, func(d map[string]any) bool { return d["state"] == "interrupted" })
+	q := p.restart()
+	if status, doc := heldChangePatch(q.harness, id, map[string]any{"resume": true}); status != http.StatusOK {
+		t.Fatalf("resume: %d %v", status, doc)
+	}
+	if r := heldRequest(t, log); r.Offset != int64(len("got:first\r\n")) {
+		t.Fatalf("the holder goes on from %d, want where the recording got to", r.Offset)
+	}
+}
+
+// A session started with --cloud is not resumable, as this server describes
+// it, whether it started it or took it up from a daemon before.
+func TestACloudSessionInMemoryIsNotResumable(t *testing.T) {
+	p, _ := heldChangeRig(t, nil)
+	started := p.start(map[string]any{"account": 1, "args": []string{"--cloud"}})["id"].(string)
+	adopted := p.start(map[string]any{"account": 3, "args": []string{"--cloud"}})["id"].(string)
+	heldChangeStop(t, p, started)
+	wants(t, "a cloud session this server started", p.waitEnded(started), map[string]any{"resumable": false})
+	q := p.restart()
+	q.waitFor(adopted, 5*time.Second, func(d map[string]any) bool { return d["state"] == "live" })
+	if q.api.findTerminal(adopted) == nil {
+		t.Fatal("the restarted server did not take the session up")
+	}
+	heldChangeStop(t, q, adopted)
+	wants(t, "a cloud session taken up", q.waitEnded(adopted), map[string]any{"resumable": false})
+}
+
+// A running session this daemon is not linked to is neither resumed nor
+// forgotten.
+func TestAnUnlinkedRunningSessionIsLeftAlone(t *testing.T) {
+	p, _ := heldChangeRig(t, nil)
+	id, _ := holdOutside(t, p.dir)
+	for _, body := range []map[string]any{{"resume": true}, {"forget": true}} {
+		if status, doc := heldChangePatch(p.harness, id, body); status != 409 || doc["reason"] != "running" {
+			t.Errorf("%v on an unlinked running session: %d %v, want 409 running", body, status, doc)
+		}
+	}
+}
+
+// A stop that comes before the holder is started starts none; one that
+// comes in the moment before the new life is listed stops it as listed. Each
+// answers that the stop ended the resume, and the session reads stopped and
+// resumable.
+func TestAStopBeforeTheHolderOrTheListingWins(t *testing.T) {
+	var started atomic.Int32
+	p, _ := heldChangeRig(t, nil, func(o *Options) {
+		hold := o.HoldCommand
+		o.HoldCommand = func() *exec.Cmd {
+			started.Add(1)
+			return hold()
+		}
+	})
+	before := heldChangeRecord(t, p, holdwire.Meta{Conversation: heldChangeConv})
+	if err := p.api.takeStopped(before); err != nil {
+		t.Fatal(err)
+	}
+	if !p.api.cancelPending(before, "alice") {
+		t.Fatal("not cancelled")
+	}
+	list, err := p.api.reserveTerminal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.api.startHeldAs(sessAs(), termKindAccount, &termRequest{Account: 1}, p.root, list, &heldAs{id: before, conversation: heldChangeConv})
+	list(nil)
+	p.api.heldChangeDone(before)
+	if want := "a stop by alice ended the resume; the session is stopped"; err == nil || err.Error() != want || started.Load() != 0 {
+		t.Fatalf("a stop before the holder: %v, %d holders started; want %q and none", err, started.Load(), want)
+	}
+
+	listing := heldChangeRecord(t, p, holdwire.Meta{Conversation: heldChangeConv2})
+	was := heldChangeListing
+	heldChangeListing = func(id string) { p.api.cancelPending(id, "bob") }
+	t.Cleanup(func() { heldChangeListing = was })
+	status, doc := heldChangePatch(p.harness, listing, map[string]any{"resume": true})
+	if want := "a stop by bob ended the resume; the session is stopped"; status != 409 || doc["reason"] != "moving" || doc["error"] != want {
+		t.Fatalf("a stop before the listing: %d %v, want 409 %q", status, doc, want)
+	}
+	heldChangeListing = was
+	rec := heldChangeWaitStopped(t, p, listing)
+	if rec.ExitCode() != 129 || !rec.Resumable() || started.Load() != 1 {
+		t.Fatalf("after a stop before the listing: exit %d, resumable %v, %d holders; want stopped, resumable, one",
+			rec.ExitCode(), rec.Resumable(), started.Load())
+	}
+	p.waitEnded(listing)
+	if said := sessOf(p.api, events.SessionStarted, listing); len(said) > 0 {
+		t.Fatalf("a resume a stop ended was said to have started: %+v", said)
+	}
+	if status, doc := heldChangePatch(p.harness, listing, map[string]any{"resume": true}); status != http.StatusOK {
+		t.Fatalf("a resume after the stop: %d %v", status, doc)
+	}
+}
+
+// A session being forgotten is not resumed meanwhile, and is said to be
+// being forgotten; a forget's mark is not a resume a stop can cancel.
+func TestASessionBeingForgottenIsNotResumed(t *testing.T) {
+	p, _ := heldChangeRig(t, nil)
+	id := heldChangeRecord(t, p, holdwire.Meta{Name: "gone", Conversation: heldChangeConv})
+	if err := p.api.heldChangeClaim(id, "", false); err != nil {
+		t.Fatal(err)
+	}
+	status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true})
+	cancelled := p.api.cancelPending(id, "alice")
+	p.api.heldChangeDone(id)
+	if status != 409 || doc["reason"] != "moving" || doc["error"] != "session "+id+" is being forgotten" {
+		t.Fatalf("a resume during a forget: %d %v", status, doc)
+	}
+	if cancelled {
+		t.Fatal("a forget's mark was taken for a resume on its way")
+	}
 }

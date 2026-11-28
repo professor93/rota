@@ -175,6 +175,10 @@ type heldTerm struct {
 	// args are the arguments the session's record keeps (Meta.Args), for
 	// whether it can be resumed: set once, before the session is listed.
 	args []string
+	// resuming is a stopped session on its way back (heldChangeClaim): it
+	// is described as resuming until its next life replaces it, or the
+	// resume does not start and it is as it was.
+	resuming bool
 	// stated is the holder having sent a State, and kept what its last one
 	// said of its screen: a screen that comes back is one it said was gone.
 	// Both outlive a relink, which dials the same holder process; a server
@@ -315,6 +319,9 @@ func (h *heldTerm) describe(doc map[string]any) {
 	doc["conversation"] = h.conv
 	doc["conversation_cwd"] = h.convCwd
 	doc["resumable"] = h.resumable()
+	if h.resuming {
+		doc["state"], doc["resumable"] = "resuming", false
+	}
 	doc["name"] = h.name()
 	doc["status"] = h.status()
 	if h.state == heldLive {

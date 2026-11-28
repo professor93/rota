@@ -1865,11 +1865,14 @@ func (s *Server) dropTerminal(id string) {
 }
 
 // dropTerminalIf is dropTerminal only while ts is the terminal listed under
-// its id, so the end of one life of a held session never unlists the next.
+// its id, so the end of one life of a held session never unlists the next,
+// and not while that session is on its way back (heldChangeClaim): it stays
+// listed until its next life replaces it, or is listed a while longer again
+// if the resume does not start (heldChangeDone).
 func (s *Server) dropTerminalIf(ts *termSession) {
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
-	if s.terms[ts.id] == ts {
+	if s.terms[ts.id] == ts && !s.pending[ts.id] {
 		delete(s.terms, ts.id)
 	}
 }
@@ -2015,5 +2018,15 @@ func short(d time.Duration) string {
 // termGone is the answer for a terminal that is over: the id is right, the
 // terminal is not there to take anything.
 func termGone(w http.ResponseWriter, ts *termSession) {
+	if h, ok := heldChangeBack(ts); ok {
+		h.mu.Lock()
+		resuming := h.resuming
+		h.mu.Unlock()
+		if resuming {
+			writeJSON(w, http.StatusConflict, map[string]any{"reason": "moving",
+				"error": "session " + heldChangeName(ts) + " is being resumed; stop it once it has started"})
+			return
+		}
+	}
 	fail(w, http.StatusConflict, "terminal "+ts.id+" has ended")
 }

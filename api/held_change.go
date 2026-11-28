@@ -254,8 +254,8 @@ func heldSize(cols, rows uint16) (uint16, uint16) {
 
 // startStopped starts the stopped held session id again, as req and as say:
 // a place under max_sessions, the folder confined as any terminal's is, the
-// session taken (takeStopped), and the holder started and listed under its
-// own id.
+// session taken (heldChangeClaim, which also claims its conversation), and
+// the holder started and listed under its own id.
 func (s *Server) startStopped(r *http.Request, id string, req *termRequest, as *heldAs) (*termSession, error) {
 	list, err := s.reserveTerminal()
 	if err != nil {
@@ -268,7 +268,11 @@ func (s *Server) startStopped(r *http.Request, id string, req *termRequest, as *
 	if err != nil {
 		return nil, err
 	}
-	if err := s.takeStopped(id); err != nil {
+	conv := ""
+	if as != nil {
+		conv = as.conversation
+	}
+	if err := s.heldChangeClaim(id, conv, true); err != nil {
 		return nil, err
 	}
 	defer s.heldChangeDone(id)
@@ -283,14 +287,14 @@ func (s *Server) startStopped(r *http.Request, id string, req *termRequest, as *
 
 // forgetHeld takes a stopped session's record away: its directory under
 // the store's terminals, under that directory's own lock, as keep_stopped's
-// expiry does. Its recording, its folder and any worktree are never
-// touched.
+// expiry does, and then this server's own copy of it. Its recording, its
+// folder and any worktree are never touched.
 func (s *Server) forgetHeld(r *http.Request, id string) error {
 	rec, err := s.stoppedRecord(id)
 	if err != nil {
 		return err
 	}
-	if err := s.takeStopped(id); err != nil {
+	if err := s.heldChangeClaim(id, "", false); err != nil {
 		return err
 	}
 	defer s.heldChangeDone(id)
@@ -305,6 +309,9 @@ func (s *Server) forgetHeld(r *http.Request, id string) error {
 	if err := os.RemoveAll(rec.Dir); err != nil {
 		s.log.Warn("a stopped held session could not be forgotten", "terminal", id, "err", err)
 		return err
+	}
+	if ts := s.findTerminal(id); ts != nil && ts.over() {
+		s.dropTerminalIf(ts)
 	}
 	s.log.Info("held session forgotten", "terminal", id, "by", who(r).Name)
 	return nil
@@ -325,20 +332,24 @@ func (s *Server) stoppedRecord(id string) (*holdwire.Record, error) {
 	ts := s.terms[id]
 	started, pending := s.pending[id]
 	s.termsMu.Unlock()
-	if ts != nil {
-		if !ts.held() {
-			return nil, heldChangeRefuse(http.StatusConflict, "not_held",
-				"terminal "+id+" is not a held session; only a held session is resumed, moved or forgotten")
+	if ts != nil && !ts.held() {
+		return nil, heldChangeRefuse(http.StatusConflict, "not_held",
+			"terminal "+id+" is not a held session; only a held session is resumed, moved or forgotten")
+	}
+	if pending && started && (ts == nil || ts.over()) {
+		name := id
+		if ts != nil {
+			name = heldChangeName(ts)
+		} else if rec := holdwire.Judge(s.terminals, id); !noRecord(&rec) {
+			name = rec.Name()
 		}
-		if !ts.over() {
-			return nil, heldChangeRefuse(http.StatusConflict, "running",
-				"session "+heldChangeName(ts)+" is running; only a stopped session is resumed or forgotten")
-		}
+		return nil, heldChangeMoving(name)
+	}
+	if ts != nil && !ts.over() {
+		return nil, heldChangeRefuse(http.StatusConflict, "running",
+			"session "+heldChangeName(ts)+" is running; only a stopped session is resumed or forgotten")
 	}
 	rec := holdwire.Judge(s.terminals, id)
-	if ts == nil && pending && started {
-		return nil, heldChangeMoving(rec.Name())
-	}
 	switch rec.State {
 	case holdwire.StateEnded, holdwire.StateInterrupted:
 		return &rec, nil
@@ -346,7 +357,11 @@ func (s *Server) stoppedRecord(id string) (*holdwire.Record, error) {
 		return nil, heldChangeRefuse(http.StatusConflict, "running",
 			"session "+rec.Name()+" is running; only a stopped session is resumed or forgotten")
 	case holdwire.StateUnreadable:
-		return nil, heldChangeRefuse(http.StatusConflict, "foreign", recordRefusal(&rec))
+		msg := "session " + rec.Name() + " has a record this rota cannot read, so it can neither resume nor forget it; the rota that made it can"
+		if by := holdwire.MadeBy(rec.Meta); by != "unknown" {
+			msg = "session " + rec.Name() + " was made by rota " + by + ", which this rota can neither resume nor forget; that version can"
+		}
+		return nil, heldChangeRefuse(http.StatusConflict, "foreign", msg)
 	}
 	if noRecord(&rec) {
 		return nil, refuse(http.StatusNotFound, "no terminal "+id)
@@ -373,46 +388,105 @@ func heldChangeName(ts *termSession) string {
 	return ts.id
 }
 
-// takeStopped makes a stopped held session this server's to start again
-// or forget: one that is live or on its way already is refused, 409
-// moving; an ended one still listed is unlisted, so its id is free for the
-// next life; and the id is marked pending, so that a sweep, a second
-// resume, a move or a forget leaves it alone meanwhile. heldChangeDone
-// lets go of the mark.
-func (s *Server) takeStopped(id string) error {
+// takeStopped makes a stopped held session this server's to start again:
+// heldChangeClaim for a resume, with no conversation to claim.
+func (s *Server) takeStopped(id string) error { return s.heldChangeClaim(id, "", true) }
+
+// heldChangeClaim makes a stopped held session this server's to start
+// again (resume) or to forget, in one step under termsMu, so that two
+// changes can never both have it. One that is live, on its way back, or
+// being forgotten is refused, 409 moving. With conv, the conversation is
+// claimed in the same step: refused while another live or pending session
+// is on it (I6), so two resumes of two sessions on one conversation never
+// both start.
+//
+// The id is marked pending: true for a resume, which has its place under
+// max_sessions already, and false for a forget. A sweep, a second resume, a
+// move or a forget leaves it alone meanwhile. An ended copy this server
+// still lists stays listed, read as resuming, until the next life replaces
+// it, so the id never goes missing and nothing it had got to is lost if the
+// resume fails. heldChangeDone lets go of the mark.
+func (s *Server) heldChangeClaim(id, conv string, resume bool) error {
+	var records []holdwire.Record
+	if conv != "" && s.terminals != "" {
+		records = holdwire.Scan(s.terminals)
+	}
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
-	if _, on := s.pending[id]; on {
-		return heldChangeMoving(id)
-	}
-	if ts := s.terms[id]; ts != nil {
-		if !ts.over() {
-			return heldChangeMoving(id)
+	ts := s.terms[id]
+	name := func() string {
+		if ts != nil {
+			return heldChangeName(ts)
 		}
-		delete(s.terms, id)
+		return id
 	}
-	s.pending[id] = true
+	if started, on := s.pending[id]; on {
+		if !started {
+			return heldChangeRefuse(http.StatusConflict, "moving", "session "+name()+" is being forgotten")
+		}
+		return heldChangeMoving(name())
+	}
+	if ts != nil && !ts.over() {
+		return heldChangeMoving(name())
+	}
+	if conv != "" {
+		if other, on := s.heldChangeOnLocked(records, conv, id); on {
+			return heldChangeOnConversation(other, conv)
+		}
+	}
+	s.pending[id] = resume
+	if h, ok := heldChangeBack(ts); ok && resume {
+		h.mu.Lock()
+		h.resuming = true
+		h.mu.Unlock()
+	}
 	return nil
 }
 
-// heldChangeDone lets go of what takeStopped took: the pending mark, unless
-// the session is listed by now (startHeldAs let go of it then), and a stop
-// that cancelled it.
+// heldChangeBack is ts's holder, when ts is a held session.
+func heldChangeBack(ts *termSession) (*heldTerm, bool) {
+	if ts == nil {
+		return nil, false
+	}
+	h, ok := ts.back.(*heldTerm)
+	return h, ok
+}
+
+// heldChangeDone lets go of what heldChangeClaim took: the pending mark,
+// and a stop that cancelled the start. An ended copy still listed after a
+// resume that did not start is as it was again, and stays listed for
+// keepEnded from now, as a session that has just ended does.
 func (s *Server) heldChangeDone(id string) {
 	s.termsMu.Lock()
-	defer s.termsMu.Unlock()
 	delete(s.pending, id)
 	delete(s.cancelled, id)
+	ts := s.terms[id]
+	keep := keepEnded
+	s.termsMu.Unlock()
+	h, ok := heldChangeBack(ts)
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	was := h.resuming
+	h.resuming = false
+	h.mu.Unlock()
+	if was && ts.over() {
+		time.AfterFunc(keep, func() { s.dropTerminalIf(ts) })
+	}
 }
 
 // cancelPending marks a stopped session on its way back as cancelled by
 // by, which a stop of it does: its start then starts no holder, or hangs
 // up the one it started as soon as that is ready. False is an id that is
-// not on its way.
+// not on its way back: none pending, a forget, or a session live already.
 func (s *Server) cancelPending(id, by string) bool {
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
-	if started, on := s.pending[id]; !on || !started || s.terms[id] != nil {
+	if started, on := s.pending[id]; !on || !started {
+		return false
+	}
+	if ts := s.terms[id]; ts != nil && !ts.over() {
 		return false
 	}
 	if s.cancelled == nil {
@@ -429,6 +503,11 @@ func (s *Server) heldChangeCancelledBy(id string) (string, bool) {
 	by, ok := s.cancelled[id]
 	return by, ok
 }
+
+// heldChangeListing is called with a stopped session's id as its new life
+// is about to be listed, after the last look for a stop. A test's seam for
+// a stop arriving in that moment; nothing otherwise.
+var heldChangeListing = func(string) {}
 
 // heldChangeCancelled answers a start a stop cancelled: nil when none did.
 // A holder h started for it already is hung up, so that it records its own
@@ -472,37 +551,39 @@ func (s *Server) onConversation(conv, except string) (name string, ok bool) {
 	if conv == "" {
 		return "", false
 	}
-	held := map[string]bool{}
-	for _, ts := range s.everyTerminal() {
-		held[ts.id] = true
-		h, isHeld := ts.back.(*heldTerm)
-		if ts.id == except || !isHeld || ts.over() {
+	var records []holdwire.Record
+	if s.terminals != "" {
+		records = holdwire.Scan(s.terminals)
+	}
+	s.termsMu.Lock()
+	defer s.termsMu.Unlock()
+	return s.heldChangeOnLocked(records, conv, except)
+}
+
+// heldChangeOnLocked is onConversation over records scanned already, with
+// termsMu held: a live held session this server holds whose conversation is
+// conv, or a record on conv that is on its way back (pending) or running
+// with no session here.
+func (s *Server) heldChangeOnLocked(records []holdwire.Record, conv, except string) (string, bool) {
+	for id, ts := range s.terms {
+		h, ok := heldChangeBack(ts)
+		if id == except || !ok {
 			continue
 		}
 		ts.mu.Lock()
 		h.mu.Lock()
-		on, name := h.conv == conv, h.name()
+		on, name := !ts.ended && h.conv == conv, h.name()
 		h.mu.Unlock()
 		ts.mu.Unlock()
 		if on {
 			return name, true
 		}
 	}
-	if s.terminals == "" {
-		return "", false
-	}
-	records := holdwire.Scan(s.terminals)
-	s.termsMu.Lock()
-	pending := make(map[string]bool, len(s.pending))
-	for id := range s.pending {
-		pending[id] = true
-	}
-	s.termsMu.Unlock()
 	for _, r := range records {
-		if r.ID == except || held[r.ID] || r.Meta == nil || r.Meta.Conversation != conv {
+		if r.ID == except || r.Meta == nil || r.Meta.Conversation != conv {
 			continue
 		}
-		if r.Running() || pending[r.ID] {
+		if s.pending[r.ID] || (r.Running() && s.terms[r.ID] == nil) {
 			return r.Name(), true
 		}
 	}
