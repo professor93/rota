@@ -207,7 +207,7 @@ func (s *Server) adopt(r *holdwire.Record, labels map[int]string, creds map[int]
 	if s.isStopping() || !s.pend(r.ID, false) {
 		return
 	}
-	conn, w, err := linkHolder(r.Dir, func(*holdwire.WelcomeMsg) int64 { return 0 })
+	conn, w, err := linkHolder(r.Dir, s.beat, func(*holdwire.WelcomeMsg) int64 { return 0 })
 	if err != nil {
 		s.unpend(r.ID)
 		if s.unlinkedOnce(r.ID) {
