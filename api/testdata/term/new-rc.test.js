@@ -28,6 +28,8 @@ const { assert, byId } = kit;
   const choose = (f, id) => { f.account.value = id; f.account.dispatch('change'); };
   const toggle = (f, on) => { f.rc.checked = on; f.rc.dispatch('change'); };
   const shown = f => !f.rc_row.hidden && f.rc_row.style.display !== 'none';
+  // gone is hidden both ways: .toggle is display:flex, so hidden alone shows it.
+  const gone = f => f.rc_row.hidden && f.rc_row.style.display === 'none';
   const line = id => 'Remote Control starts only from this machine: rota run ' + (id ? id + ' ' : '') +
     "--detach --remote-control, or n in rota's Sessions tab. To start it here, set remote_control = true under [terminal] in server.toml.";
   const ON = "Claude Code's Remote Control, so the session can be driven from claude.ai; the account's remote control setting is turned on first.";
@@ -42,12 +44,12 @@ const { assert, byId } = kit;
   // hide it, and turning the shell off shows it again.
   const hiddenFor = (f, how) => {
     choose(f, '2');
-    assert(!shown(f), how + ': a codex account hides it');
+    assert(gone(f), how + ': a codex account hides it');
     choose(f, '9');
-    assert(!shown(f), how + ': a grok account hides it');
+    assert(gone(f), how + ': a grok account hides it');
     choose(f, '1');
     f.shell.checked = true; f.shell.dispatch('change');
-    assert(!shown(f), how + ': a plain shell hides it');
+    assert(gone(f), how + ': a plain shell hides it');
     f.shell.checked = false; f.shell.dispatch('change');
     assert(shown(f), how + ': and turning the shell off shows it again');
   };
@@ -71,7 +73,8 @@ const { assert, byId } = kit;
   const offBodies = [];
   for (const id of ['', '1', '3', '2']) {
     f = form(); choose(f, id);
-    toggle(f, true);
+    // Checked without a change event, so only the send's own condition keeps it out.
+    f.rc.checked = true;
     offBodies.push(await start(f));
   }
   f = form(); choose(f, '1'); f.args.value = '--model opus';

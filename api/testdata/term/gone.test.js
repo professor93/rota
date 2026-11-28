@@ -240,5 +240,30 @@ const TERM = { id: ID, kind: 'account', label: 'x', cwd: '/w', started: new Date
     await tp.termSelect(null);
   }
 
+  // The page loaded again while signed in, a description still on its way:
+  // no socket until the description has answered, and then one.
+  {
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    let release = null;
+    page.route('GET', '/v1/terminals/' + ID, () => (release ? release.then(() => undefined) : undefined));
+    let answer;
+    release = new Promise(r => { answer = r; });
+    const socks = sockets.length;
+    const picked = tp.termSelect(ID);
+    await settle();
+    await tp.load();
+    await settle();
+    assert(sockets.length === socks, 'loaded again before the description, no socket is opened: ' + (sockets.length - socks));
+    const go = release;
+    release = null;
+    answer();
+    await go;
+    await picked;
+    await settle();
+    assert(sockets.length === socks + 1, 'and once it answers, one is: ' + (sockets.length - socks));
+    await tp.termSelect(null);
+  }
+
   kit.ok();
 })().catch(e => { console.error('FAILED:', e.stack); process.exit(1); });

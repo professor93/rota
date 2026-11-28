@@ -3000,7 +3000,12 @@ resolved and confined by the same rule, and refused in the same words, as a
 run's working directory.
 
 `remote_control`, `true` or the name to give the session, starts an
-account's CLI with Claude Code's Remote Control on. It is taken over the
+account's CLI with Claude Code's Remote Control on. The name is handed to
+Claude Code in the flag's own word, `--remote-control=<name>`, and from
+anybody, the control socket included, a name that starts with `-`, holds a
+control character or a line break, or is longer than 64 characters is `400`
+*remote_control's name is at most 64 characters, does not start with -, and
+holds no control character or line break*. It is taken over the
 control socket, and from a control principal on the port only where
 `terminal.remote_control` is true: it is off by default, because it turns
 the account's remote control setting on first, which decides whose
@@ -3477,8 +3482,8 @@ list. A refusal is held against the sign-in its request was sent in, so
 one that answers after a sign-out and another sign-in leaves the new
 sign-in alone, a cookie's as much as a token's, and a cookie refused before
 is not taken for the next one. A browser is shown a refused upgrade only
-as a socket that closed, so a socket that closes before its `hello` asks for the list once before it is
-tried again. A server, or a proxy in front of it, that answers the stream `404`
+as a socket that closed, so a socket that closes before its `hello` asks
+for the list once before it is tried again. A server, or a proxy in front of it, that answers the stream `404`
 or `405`, or a success that is not an event stream, is not asked again while
 the page is open.
 
@@ -3517,9 +3522,9 @@ how to start it here: *Remote Control starts only from this machine: rota
 run 1 --detach --remote-control, or n in rota's Sessions tab. To start it
 here, set remote_control = true under [terminal] in server.toml.*, with the
 chosen account's id, or none for the rotation's choice; then nothing about
-Remote Control is sent from the page. New sends no size,
-so a terminal starts at 80×24 until it is fitted. What is typed into New stays while it is open, through every
-redraw and every poll.
+Remote Control is sent from the page. New sends no size, so a terminal
+starts at 80×24 until it is fitted. What is typed into New stays while it
+is open, through every redraw and every poll.
 
 **The terminal**, in the middle, with one strip above it: whether the socket
 is *connecting*, *live*, *reconnecting in Ns* or *ended, code N*
@@ -3634,8 +3639,8 @@ description before any socket, so an id the server does not have is said
 as soon as the server answers, and nothing more is tried. A session the
 server lists keeps its information, from its description; an id it does
 not have has none, and the information says what the screen says. Once
-the list says a session shown so may be attached to, as after a resume from the TUI, the
-page attaches to it, from the top.
+the list says a session shown so may be attached to, as after a resume
+from the TUI, the page attaches to it, from the top.
 
 **The information**, on the right: a held session's name, or another
 terminal's label; its status, with what it waits for while it does (*needs
@@ -4358,8 +4363,9 @@ either, *rota over ssh takes a command line of at most 4096 bytes*, exit
   attaches to the session, as `attach` does; otherwise it says *held as
   session job (0123456789abcdef)*, or with `--json` prints the session's
   document. It runs with the daemon's environment, since a session's `env`
-  and `remote_control` are taken over the control socket alone, so there
-  is no Remote Control over SSH. A watch sign-in starts nothing: *this
+  is taken over the control socket alone, and it has no Remote Control:
+  `new` takes no `remote_control`, whatever `terminal.remote_control` says.
+  A watch sign-in starts nothing: *this
   sign-in may only watch; nothing here can be changed from it*, exit `1`.
 - **A bare `ssh`**, with no command, on a terminal, `ssh -p 2222 me@desk`,
   opens the same TUI bare `rota` opens, allowed what the key's user may do
@@ -5671,7 +5677,8 @@ exactly `--rc` is therefore read as asking, which over TCP refuses it.
 Over the control socket each is readied as `rota run --remote-control` is:
 the setting turned on and saved, and a session whose Remote Control could not
 work refused, in the same words. From a bearer token or a page's user each is
-refused, and so is a `--settings` rota cannot read; an invite only watches and
+refused, except a terminal's `remote_control` where `terminal.remote_control`
+is true, and so is a `--settings` rota cannot read; an invite only watches and
 is refused before that. Over the socket a `--settings` rota cannot read is
 Claude Code's to refuse, and does not hide another one that asks. A `PATCH remote_control` that changes the setting is
 refused the same way, because the setting decides whose claude.ai identity a
