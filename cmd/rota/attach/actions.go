@@ -2,7 +2,6 @@ package attach
 
 import (
 	"math"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,7 +96,7 @@ func (r *runner) move(dir int) {
 	}()
 }
 
-// onListed opens the next live, attachable session, by when each started,
+// onListed opens the next session that is Live, by when each started,
 // or the one before it, round from the last to the first; never the one
 // this terminal is inside.
 func (r *runner) onListed(l runListed, now time.Time) {
@@ -111,7 +110,7 @@ func (r *runner) onListed(l runListed, now time.Time) {
 	}
 	var live []client.Session
 	for _, s := range l.all {
-		if s.State == "live" && s.Attachable && s.ID != r.o.Inside {
+		if Live(s) && s.ID != r.o.Inside {
 			live = append(live, s)
 		}
 	}
@@ -151,23 +150,7 @@ func (r *runner) switchFailed(op runOpened, now time.Time) {
 		return
 	}
 	r.phase = runLive
-	r.note("rota: "+OneLine(actionsName(r.target))+": "+op.err.Error(), now)
-}
-
-// actionsName is what a note calls a session: its name, and for a terminal
-// the server runs itself, which has none, its label, its folder or its id,
-// the order the daemon names a held one by. An id says nothing to a person,
-// and on a narrow window it would leave no room for what the note says.
-func actionsName(s client.Session) string {
-	switch {
-	case s.Name != "":
-		return s.Name
-	case s.Label != "":
-		return s.Label
-	case s.Cwd != "":
-		return filepath.Base(s.Cwd)
-	}
-	return s.ID
+	r.note("rota: "+OneLine(client.Called(r.target))+": "+op.err.Error(), now)
 }
 
 // holds says whether this connection holds the keyboard.
@@ -379,7 +362,7 @@ func (r *runner) show(l link, sess client.Session, now time.Time) {
 	r.askedAt = time.Time{}
 	r.ov, r.wantRedraw, r.wantWindow, r.eating = runOverlay{}, false, false, false
 	r.phase = runLive
-	name := actionsName(sess)
+	name := client.Called(sess)
 	key := r.key
 	cols, rows := r.t.Size()
 	r.view = newView(r.out, int(r.hello.Cols), int(r.hello.Rows), cols, rows, func(sc, sr, wc, wr int) string {

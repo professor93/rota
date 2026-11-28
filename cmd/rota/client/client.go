@@ -424,18 +424,26 @@ func (c *Client) Resolve(nameOrID string) (Session, error) {
 // names its conversation, and what rota run --detach told the person to
 // type; it goes on finding the session after the name changes. The title
 // the CLI sets finds nothing: it changes as the CLI works.
+//
+// White space at either end of what was typed is not read, as
+// strings.TrimSpace reads it (a tab, a newline or a no-break space as well
+// as a space), nor at either end of a label, name or folder, so a space is
+// never one of the four characters and a name finds its session however it
+// was quoted. An error quotes what
+// was typed, as it was.
 func Match(all []Session, nameOrID string) (Session, error) {
+	word := strings.TrimSpace(nameOrID)
 	for _, s := range all {
-		if s.ID == nameOrID {
+		if word != "" && s.ID == word {
 			return s, nil
 		}
 	}
 	var begun, named []Session
 	for _, s := range all {
-		if len(nameOrID) >= 4 && strings.HasPrefix(s.ID, nameOrID) {
+		if len(word) >= 4 && strings.HasPrefix(s.ID, word) {
 			begun = append(begun, s)
 		}
-		if s.State == "live" && nameOrID != "" && (s.Label == nameOrID || s.Name == nameOrID || folder(s.Cwd) == nameOrID) {
+		if s.State == "live" && word != "" && matchNamed(s, word) {
 			named = append(named, s)
 		}
 	}
@@ -450,6 +458,36 @@ func Match(all []Session, nameOrID string) (Session, error) {
 		return Session{}, fmt.Errorf("%d live sessions are called %q, %s; name one by its id", len(named), nameOrID, ids(named))
 	}
 	return Session{}, noSession(nameOrID)
+}
+
+// Called is what a session is called wherever rota names one to a person:
+// the name the daemon gives a held one, and for a terminal the server runs
+// itself, which has none, its label, its folder or its id, the order the
+// daemon names a held one by. An SSH list prints it, an SSH attach says it
+// and finds the session by it, and an attach's notes say it, so a session
+// is called one thing in each. It is the value as it is: whoever sets it in
+// a line cleans it.
+func Called(s Session) string {
+	switch {
+	case s.Name != "":
+		return s.Name
+	case s.Label != "":
+		return s.Label
+	case s.Cwd != "":
+		return folder(s.Cwd)
+	}
+	return s.ID
+}
+
+// matchNamed says word, with no space at either end, is s's label, name or
+// folder, each read with none at either end either.
+func matchNamed(s Session, word string) bool {
+	for _, n := range []string{s.Label, s.Name, folder(s.Cwd)} {
+		if strings.TrimSpace(n) == word {
+			return true
+		}
+	}
+	return false
 }
 
 // folder is the last element of a session's folder, as its record names a

@@ -251,6 +251,10 @@ func TestSendReachesARunningInput(t *testing.T) {
 	if got, said, c := call(t, "send", id, "from outside"); c != 0 || !strings.HasPrefix(got, "accepted ") {
 		t.Fatalf("a message from another terminal is accepted: %d %q %q", c, got, said)
 	}
+	// White space around the id, as a quoted word can bring, is not read.
+	if got, said, c := call(t, "send", " "+id+"\t", "from outside"); c != 0 || !strings.HasPrefix(got, "accepted ") {
+		t.Fatalf("a message to the id with spaces around it is accepted: %d %q %q", c, got, said)
+	}
 	if got, said, c := call(t, "send", id, "--interrupt"); c != 0 || !strings.HasPrefix(got, "interrupted ") {
 		t.Fatalf("an interrupt is acknowledged: %d %q %q", c, got, said)
 	}
@@ -304,6 +308,28 @@ func TestSendCleansAStaleSocket(t *testing.T) {
 
 	_, errOut, code := call(t, "send", "gone", "x")
 	if code != 1 || !strings.Contains(errOut, "not running") {
+		t.Fatalf("%d %q", code, errOut)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("the leftover must go: %v", err)
+	}
+}
+
+// A run's id is read with no white space at either end, as a held
+// session's name is: " gone " is the run gone, whose leftover socket is
+// then cleared, never a session nobody has.
+func TestSendReadsARunsIDWithNoSpaceAround(t *testing.T) {
+	oneAccount(t)
+	dir := filepath.Join(os.Getenv("ROTA_HOME"), "runs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, "gone.sock")
+	if err := os.WriteFile(stale, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := call(t, "send", " gone\t", "x")
+	if code != 1 || !strings.Contains(errOut, "run gone is not running") {
 		t.Fatalf("%d %q", code, errOut)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {

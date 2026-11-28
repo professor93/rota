@@ -69,7 +69,7 @@ func attachCommand(ctx context.Context, ch *Channel, args []string, word string)
 		return 1
 	}
 	if s.Ended != nil {
-		dispatchText(ch.Err, ch.PTY, fmt.Sprintf(attachHasEnded, attach.OneLine(listName(s))))
+		dispatchText(ch.Err, ch.PTY, fmt.Sprintf(attachHasEnded, attach.OneLine(client.Called(s))))
 		return 1
 	}
 	done, ok := attachPlace(ch)
@@ -95,7 +95,7 @@ func attachCommand(ctx context.Context, ch *Channel, args []string, word string)
 func attachFind(all []client.Session, word string) (client.Session, error) {
 	live := slices.Clone(all)
 	for i, s := range live {
-		if s.State == "" && s.Ended == nil && attach.Named(s) {
+		if s.State == "" && attach.Live(s) {
 			live[i].State = "live"
 		}
 	}
@@ -141,7 +141,7 @@ func attachTo(ctx context.Context, ch *Channel, c *client.Client, id, word strin
 	if res.Session.Name == "" {
 		// A terminal the server runs itself has no name: it is called what
 		// list calls it, which attach finds it by.
-		res.Session.Name = listName(res.Session)
+		res.Session.Name = client.Called(res.Session)
 	}
 	// The way back is typed after `ssh -t host`, where the person's shell
 	// takes off any quotes and ssh joins the words with spaces, so what

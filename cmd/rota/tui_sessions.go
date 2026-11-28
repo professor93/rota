@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -221,15 +220,7 @@ func (x *tuiAttached) result() attach.Result {
 // attach finds it by.
 func (x *tuiAttached) session() rotaclient.Session {
 	s := x.result().Session
-	switch {
-	case s.Name != "":
-	case s.Label != "":
-		s.Name = s.Label
-	case s.Cwd != "":
-		s.Name = filepath.Base(s.Cwd)
-	default:
-		s.Name = s.ID
-	}
+	s.Name = rotaclient.Called(s)
 	return s
 }
 

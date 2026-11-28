@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -108,26 +107,11 @@ func listLine(s client.Session) string {
 	if cwd == "" {
 		cwd = "-"
 	}
-	vals := []string{s.ID, how, listName(s), who, cwd}
+	vals := []string{s.ID, how, client.Called(s), who, cwd}
 	for i, v := range vals {
 		vals[i] = attach.OneLine(v)
 	}
 	return strings.Join(vals, "  ")
-}
-
-// listName is what a session is called: the name the daemon gives a held
-// one, and for one the server runs itself, which has none, its label, its
-// folder or its id.
-func listName(s client.Session) string {
-	switch {
-	case s.Name != "":
-		return s.Name
-	case s.Label != "":
-		return s.Label
-	case s.Cwd != "":
-		return filepath.Base(s.Cwd)
-	}
-	return s.ID
 }
 
 // listJSON prints v as JSON on the channel's stdout, exit 0, with every
