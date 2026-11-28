@@ -31,7 +31,7 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 				// its own, a focus report or a reply, is no key.
 				if !r.toldWatch && actionsKeyIn(&r.replies, e.bytes) {
 					r.toldWatch = true
-					r.note("rota: you are watching "+OneLine(actionsName(r.sess))+"; keys are not sent", now)
+					r.note("rota: you are watching "+OneLine(client.Called(r.sess))+"; keys are not sent", now)
 				}
 			default:
 				l, b := r.ln, e.bytes
