@@ -459,7 +459,7 @@ func tsshShows(t *testing.T, a *sshwTerm, gone string, cols, rows int) {
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		screen := tsshScreen(a.out.String(), cols, rows)
 		all := strings.Join(screen, "\n")
-		if strings.Contains(screen[0], "me · control") && strings.HasPrefix(screen[1], "#") && strings.Contains(all, "a@x") && (gone == "" || !strings.Contains(all, gone)) {
+		if strings.Contains(screen[0], "me · control") && strings.HasPrefix(screen[1], "pos") && strings.Contains(all, "a@x") && (gone == "" || !strings.Contains(all, gone)) {
 			return
 		}
 		if time.Now().After(deadline) {

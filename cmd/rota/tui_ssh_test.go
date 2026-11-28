@@ -143,7 +143,7 @@ func TestSSHRunsTheSameModel(t *testing.T) {
 			var screen []string
 			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 				screen = tsshScreen(out.String(), cols, rows)
-				if strings.Contains(screen[0], c.header) && strings.HasPrefix(screen[1], "#") && strings.Contains(strings.Join(screen, "\n"), "a@x") {
+				if strings.Contains(screen[0], c.header) && strings.HasPrefix(screen[1], "pos") && strings.Contains(strings.Join(screen, "\n"), "a@x") {
 					break
 				}
 				if time.Now().After(deadline) {
