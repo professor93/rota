@@ -3,6 +3,7 @@ package attach
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -97,6 +98,54 @@ func TestEveryEndGivesTheTerminalBack(t *testing.T) {
 				t.Errorf("output does not end with the reset: %q", out)
 			}
 		})
+	}
+}
+
+// TestAWatchWhoseInputEndsLeaves: a watch types nothing, so its input
+// ending, as `ssh -tt host watch api </dev/null` ends it, is a leave: the
+// session goes on, the terminal is given back, and the exit is 0. Before
+// the session is shown, with Settle, it is the same. An attach whose input
+// ends is lost (TestEveryEndGivesTheTerminalBack), and so is a watch whose
+// context ended with it (TestALostAttachSaysWhyItsContextEnded).
+func TestAWatchWhoseInputEndsLeaves(t *testing.T) {
+	for _, settle := range []bool{false, true} {
+		t.Run(fmt.Sprint("settle ", settle), func(t *testing.T) {
+			runKnobs(t)
+			term := runNewTerm(80, 24)
+			src := runNewSrc(runSession("a", 0))
+			l := src.add(runNewLink("a", 80, 24))
+			l.out("hi")
+			done := runAttach(context.Background(), term, src, "a", Options{Watch: true, Settle: settle})
+			if !settle {
+				runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+			}
+			close(term.in)
+			r := runResult(t, done)
+			if r.Why != Detached || r.Err != nil || r.ExitCode() != 0 {
+				t.Fatalf("Result = %v (%v), exit %d; want Detached, exit 0", r.Why, r.Err, r.ExitCode())
+			}
+			if out := term.output(); !strings.HasSuffix(out, runReset(24)) {
+				t.Errorf("output does not end with the reset: %q", out)
+			}
+			if !settle && !l.isClosed() {
+				t.Error("the link shown was left open")
+			}
+		})
+	}
+	// The context ending as the input does is why it ended: lost.
+	runKnobs(t)
+	term := runNewTerm(80, 24)
+	src := runNewSrc(runSession("a", 0))
+	l := src.add(runNewLink("a", 80, 24))
+	l.out("hi")
+	stopping := errors.New("the SSH server is stopping")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	done := runAttach(ctx, term, src, "a", Options{Watch: true})
+	runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+	cancel(stopping)
+	close(term.in)
+	if r := runResult(t, done); r.Why != Lost || !errors.Is(r.Err, stopping) {
+		t.Fatalf("Result = %v (%v), want Lost with %v", r.Why, r.Err, stopping)
 	}
 }
 

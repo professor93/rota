@@ -529,6 +529,10 @@ func (r *runner) onInput(p []byte, err error, now time.Time) {
 		return
 	}
 	if err != nil {
+		if r.watchLeaves(err) {
+			r.leave(now)
+			return
+		}
 		r.end(Lost, 0, r.lostBy(err))
 		return
 	}
@@ -540,6 +544,16 @@ func (r *runner) onInput(p []byte, err error, now time.Time) {
 		r.unlay()
 	}
 	r.onEvents(r.ch.feed(p, now), now)
+}
+
+// watchLeaves says whether input that ended with err is a watcher leaving:
+// a watch types nothing, so the end of its input, `ssh -tt host watch api
+// </dev/null` say, ends it as a d would, the session going on. An attach
+// whose input ends is lost instead, as is a watch whose context has ended
+// (the cut that ends the input then is why) or whose input failed rather
+// than ended.
+func (r *runner) watchLeaves(err error) bool {
+	return r.o.Watch && errors.Is(err, io.EOF) && r.ctx.Err() == nil
 }
 
 // runPutBack is what a window is given between one session and the next,

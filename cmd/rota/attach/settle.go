@@ -43,7 +43,11 @@ func (r *runner) settle() bool {
 		case p, ok := <-r.t.Input():
 			if !ok {
 				r.inEnded = true
-				r.end(Lost, 0, r.lostBy(runInputEnd(r.t)))
+				if err := runInputEnd(r.t); r.watchLeaves(err) {
+					r.end(Detached, 0, nil)
+				} else {
+					r.end(Lost, 0, r.lostBy(err))
+				}
 				return false
 			}
 			held = append(held, p...)

@@ -116,7 +116,8 @@ type Options struct {
 	// types is dropped here rather than sent and refused, and the first key
 	// dropped so is answered with a note, once. The chord is still read, so
 	// d, n, p and ? work, and z and k are answered with a note, since a
-	// watcher neither fits the session nor holds its keyboard.
+	// watcher neither fits the session nor holds its keyboard. Input that
+	// ends is a leave, as d is, where an attach's is lost.
 	Watch bool
 
 	// Settle drops the replies the person's terminal still owes to whatever
