@@ -1005,6 +1005,9 @@ func TestARefusalNoApprovalCanMendEndsTheFlow(t *testing.T) {
 	for _, no := range []*client.Refusal{
 		{Status: http.StatusBadRequest, Reason: "unfinishable", Message: "account 12 is gone"},
 		{Status: http.StatusNotFound, Message: "no login abc123"},
+		{Status: http.StatusConflict, Message: logins.ErrDamagedBindings.Error() + ": /srv/rota/pending-for.json cannot be read, " +
+			"so whether a login was begun for an account cannot be told (unexpected end of JSON input); " +
+			"remove it and pending.json beside it, then begin the login again"},
 	} {
 		t.Run(strconv.Itoa(no.Status), func(t *testing.T) { loginPageRefused(t, no) })
 	}
@@ -1090,6 +1093,13 @@ func TestTheValueGoesWhereTheAskSays(t *testing.T) {
 	b.FinishLoginFn = func(ctx context.Context, id, code string) (LoginEnd, error) { panic("boom") }
 	if _, err := loginPageSubmit(b, loginPageCode(nil), &loginPageResult{})(context.Background(), "V"); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("a panicking check gives %v", err)
+	}
+
+	// Another 409, an account busy for a moment, counts a try.
+	busy := &client.Refusal{Status: http.StatusConflict, Message: "claude account 1 is busy; try again in a moment"}
+	b.FinishLoginFn = func(ctx context.Context, id, code string) (LoginEnd, error) { return LoginEnd{}, busy }
+	if _, err := loginPageSubmit(b, loginPageCode(nil), &loginPageResult{})(context.Background(), "V"); err != busy {
+		t.Errorf("a busy account's 409 gives %v, want it as it came (a try)", err)
 	}
 
 	// A code with no login to finish goes nowhere: the page ends.

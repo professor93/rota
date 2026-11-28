@@ -346,7 +346,9 @@ func (c *cli) webWait(s *store.Store, l *rota.Login, account int) error {
 			return "", errors.New("not approved yet; approve at the sign-in page, then give it again")
 		case err == nil:
 			return "", nil
-		case errors.Is(err, rota.ErrNoLogin), logins.Unfinishable(err):
+		case errors.Is(err, rota.ErrNoLogin), logins.Unfinishable(err), errors.Is(err, logins.ErrDamagedBindings):
+			// Nothing another value could finish: the page ends with why,
+			// and a damaged record of bindings says what to remove.
 			return "", loginpage.Final(err)
 		case errors.As(err, &refused) && refused.Code == "invalid_grant":
 			return "", errors.New("that code was not accepted (mistyped, already used, or expired); give it again, " +

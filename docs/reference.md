@@ -660,7 +660,8 @@ fingerprint off the loopback, or on it the `ssh -L` that reaches it from
 another machine, and `c` copies the link. Five wrong tries, ten minutes
 or the login's own end take the TUI back to the field, saying which, and
 `esc` closes the page and goes back. A value the page took finishes the
-login there, and one the provider can no longer take ends the flow. While
+login there, and one the provider can no longer take, or a store whose
+`pending-for.json` cannot be read, ends the flow with why. While
 it is up, quitting names it, and
 a paste into the TUI is not taken, *the page takes it: paste it there, or
 esc closes the page and goes back*. Over SSH the page is served on the
@@ -937,8 +938,10 @@ there.
 The command ends with the page. A value that finishes the login prints what a
 login prints and exits 0. Five wrong tries, or the page's 10 minutes, exit 1
 with the line that finishes the login later, since it stays parked; a key or a
-token says nothing was stored. A login that runs out says it expired, and `^C`
-exits 130 with the login left open. `--web` takes no `--json` and no code after
+token says nothing was stored. A store whose `pending-for.json` cannot be read
+is no wrong try: the first value ends the page, exit 1, saying what to remove.
+A login that runs out says it expired, and `^C` exits 130 with the login left
+open. `--web` takes no `--json` and no code after
 a login id: both are a usage error. An account whose CLI keeps its own
 credentials has no page, and neither has a login that takes nothing pasted.
 What no paste could satisfy is refused before a page is served, in the words a

@@ -197,6 +197,27 @@ func TestLoginWebStopsWhereApprovingAgainCannotHelp(t *testing.T) {
 	}
 }
 
+// A record of which logins were begun for an account that cannot be read is
+// no wrong try: nothing finishes until it is put right, so the page ends at
+// the first value, saying what to remove.
+func TestLoginWebEndsOnDamagedBindings(t *testing.T) {
+	home := seedTwoClaude(t)
+	approvalsByCode(t, known)
+	r := webCall(t, "login", "12", "--web", "127.0.0.1:0")
+	u := r.url(t)
+	if err := os.WriteFile(filepath.Join(home, "homes", "pending-for.json"), []byte("{torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := post(t, u, "CODE"); code == http.StatusOK || !strings.Contains(body, "pending-for.json") {
+		t.Fatalf("%d %s", code, body)
+	}
+	got := r.wait(t)
+	if got.code != 1 || !strings.Contains(got.err, "pending-for.json") || !strings.Contains(got.err, "remove it") ||
+		strings.Contains(got.err, "wrong tries") {
+		t.Fatalf("%d\n%s\n%s", got.code, got.out, got.err)
+	}
+}
+
 // Five wrong codes close the page, and the login is still there to finish.
 func TestLoginWebClosesAfterFiveWrongTries(t *testing.T) {
 	home := seedTwoClaude(t)
