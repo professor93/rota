@@ -1462,7 +1462,7 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/terminals` | control | `{"account":1,"args":[],"cwd":"…","cols":120,"rows":40,"label":"…"}` — start one, with `"resume":"<conversation id>"` on a Claude Code conversation (*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*); `503` when the server is stopping as it starts, and a held session started by then goes on running for the next daemon to take up. Over the control socket alone, `"env":["NAME=value",…]` is the environment a held session starts from in place of the daemon's, which its holder keeps the variables that describe another terminal out of, and `"remote_control":true`, or the session's name, starts an account's CLI with Claude Code's Remote Control on for whichever account is chosen, turning its setting on first and refusing what could not work, by the same rule and in the same words as `rota run --remote-control`. So are a claude account's `args` that ask for Remote Control themselves, in the spellings *[Remote Control](#remote-control)* lists, which are handed over as they are once the account is readied. An empty `env` is `400`, since it would start the session with no `PATH`. From a token or a page's user each is `403`: *env is taken only over the control socket*, *remote_control is taken only over the control socket*, or *--remote-control and the remote-control subcommand are taken only over the control socket, as remote_control is*, and a `--settings` rota cannot read is *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on*. Another provider's `args` and a shell's are not read for it. A claude account whose remote control setting is off is launched behind Claude Code's own `disableRemoteControl`, in a file readable by this user alone that `--settings` names at both ends of the arguments, with the session's own one in a flag's position folded in and one that is another flag's value left as it is; over the socket one rota cannot read is `400` *--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; name a settings file rota can read, or give the settings inline* |
 | `DELETE` | `/v1/terminals/{id}` | control | end one: a hangup, then a kill three seconds later, or five for a held session, whose holder kills its own CLI at three and records how it ended; a running held session the daemon is not linked to is hung up by signal, once however often it is asked, and only while its pid is still the holder its record names: `409` when it is not, or when its record names no process this rota can check. A stopped held session being resumed or moved is stopped by stopping that, `200 {"ok":true}` |
 | `PATCH` | `/v1/terminals/{id}` | control | a held session changed, on the rota daemon: `{"resume":true,"cols":120,"rows":40}` starts a stopped claude one again under its own id on its conversation, `{"account":13}` moves its chat to another claude account, live or stopped, asking first with `409` `reason` `confirm` when that costs something and made with `"confirm":true`, and `{"forget":true}` forgets a stopped one; `env` over the control socket alone, as `POST`'s. The answer is the description, `{"ok":true}` for a forget, or the error with a `reason`: `not_found`, `running`, `moving`, `conversation`, `provider`, `confirm`, `not_held` or `foreign` — see *[Resuming, moving and forgetting](#resuming-moving-and-forgetting)* |
-| `GET` | `/v1/terminals/{id}/ws` | watch | attach to one, `?since=N` in bytes and `?mode=watch` to look without taking the keyboard; what may be sent *back* in is decided per frame. A held session the daemon is not linked to answers `409`, saying why |
+| `GET` | `/v1/terminals/{id}/ws` | watch | attach to one, `?since=N` in bytes and `?mode=watch` to look without taking the keyboard; what may be sent *back* in is decided per frame. A held session the daemon is not linked to answers `409`, saying why, and so does an attach over `ctl.sock` that would close a loop of held sessions attached into each other (*[Attaching from a terminal](#attaching-from-a-terminal)*) |
 | `POST` | `/v1/terminals/{id}/messages` | control | `{"text":"…","force":false}` — type a message into a held session the way a person would, once it is ready for one: the text, then Enter. It is typing, so the keyboard must be free or held by the sender's own person, and until it is typed nobody else types into the session but one Esc or Ctrl-C. `200 {"ok":true}` once typed; `409` with `reason` `waiting` (the CLI waits on its person, where Enter may approve something; `"force":true` types anyway), `keyboard` (with `holder`), `ended`, `moving` (a session being resumed or moved, which is typed into once it has), or `not_held` (a terminal that is not a held session, or one the daemon is not linked to); `504` with `reason` `timeout` when it never became ready in 30 seconds |
 | `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token. A `remote_control` that changes the setting, on or off, is taken over the control socket alone, since it decides whose claude.ai identity the account's Remote Control acts as: from anybody else the whole request is `403` *remote_control is taken only over the control socket*, and nothing is changed. One that is what the setting already is changes nothing and is taken from anybody, so a client may send back what it read |
 | `DELETE` | `/v1/accounts/{id}` | control | forget it, and delete the home rota made for it, staged credentials included; a `config_dir` somebody chose holds their memory and skills and stays, but for the account's login in it. A claude account's daemon is stopped first, and its macOS keychain item removed before its home |
@@ -2194,7 +2194,9 @@ its place before handing the link on.
 anything that agent started. Then it is `local` with `watch`: it may list,
 describe and attach, every change is `403` *this caller may only watch;
 nothing here can be changed from it*, its typing is refused in the same
-words, and it never holds a keyboard. The daemon tells by what the caller
+words, and it never holds a keyboard. An attach it makes that would close a
+loop, to a session that shows the one it runs in already, is `409`
+(*[Attaching from a terminal](#attaching-from-a-terminal)*). The daemon tells by what the caller
 cannot say for itself: the kernel gives the pid at the other end of the
 socket, and that process is inside a held session when it is the holder or
 the CLI of any session whose lock is held, descends from one, up to 64
@@ -4065,7 +4067,7 @@ session lasts, which session shows which, and refuses the attach that
 would close a loop, of two sessions or of more: *rota: session a shows
 session b already, through an attach inside it; attaching to a from inside
 b would feed both their own output without end*, with the sessions' ids,
-exit `1`; `n` or `p` onto such a session says it in a note and stays. The
+exit `1`, and `n` and `p` pass such a session over, as *Switching* says. The
 TUI's attach and its preview are attaches too. It sees what `ctl.sock`
 places, as above: an attach from a process it cannot place, or over SSH,
 is let through.
@@ -4129,12 +4131,14 @@ window while attached changes nothing in the session either.
 - **A smaller window** is shown a crop, never the session's bytes wrapped,
   which would garble it. The attach keeps its own copy of the session's
   screen, and draws from it, on the window's alternate screen, the part
-  that fits: the bottom rows, since Claude Code draws its prompt at the
-  bottom, moved up only as far as keeps the cursor's row in view, as the
-  last row shown, with what the session drew above it, and sideways only
+  that fits: the bottom of what the session has drawn, its last row with
+  anything on it or the cursor's row when that is lower, since Claude Code
+  draws its prompt at the bottom with a box under the cursor, moved up
+  further only as far as keeps the cursor's row in view, and sideways only
   as far as keeps its column in view. So a session that has just started,
   and drawn only its first rows, is shown those rows rather than the empty
-  ones below them. The window's last row is a note, *rota: Ctrl-\ z fits;
+  ones below them, and the crop moves down a row at a time as the session
+  draws lower. The window's last row is a note, *rota: Ctrl-\ z fits;
   api is 100x30, this window 40x12*, and a name too long for it is cut to
   end in `...`, so the sizes still show.
   Mouse reporting is off while the window is cropped, because its
@@ -4166,8 +4170,10 @@ chord is still read: `d`, `n`, `p` and `?` work, and `k` and `z` are
 answered with *rota: watching; this window cannot take the keyboard* and
 *rota: watching; this window cannot fit the session*. The first key that
 is dropped so, and only that one, is answered with *rota: you are watching
-api; keys are not sent*; a chord's key is read, not dropped, and a key
-that takes a card down is dropped for anybody, so neither says it. A
+api; keys are not sent*; a chord's key is read, not dropped, a key that
+takes a card down is dropped for anybody, and what the watcher's terminal
+sends by itself, a focus or mouse report or a reply to a query, is no key,
+so none of those says it. A
 watch whose input ends, as `ssh -tt host watch api </dev/null` ends it,
 leaves as `d` does, the session going on, and exits `0`; an attach whose
 input ends is lost. `rota run --attach`
@@ -4177,8 +4183,9 @@ socket](#the-control-socket)*): it shows the session, and the daemon
 refuses its typing in a note.
 
 **Switching.** `n` and `p` show the next session in the same window,
-cleared first, and keep the one shown when the next cannot be opened,
-saying why; with no other, *rota: no other live session*. What you type
+cleared first. One the daemon will not open is passed over for the one
+after it, and only when every other is refused is the one shown kept,
+saying why the last was; with no other, *rota: no other live session*. What you type
 between the chord and the next session's first frame is dropped, so no key
 meant for one session ever reaches another.
 
