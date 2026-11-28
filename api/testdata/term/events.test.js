@@ -125,7 +125,8 @@ const enc = new TextEncoder();
   assert(due(500) === 0, 'a frame that is no event object refreshes nothing');
 
   // An event split across chunks, in the middle of its JSON, of a
-  // character, of its CRLF and of its blank line, is read once.
+  // character, of its CRLF and of its blank line, is read once: the LF
+  // after a CR that ended a chunk is no line of its own.
   const heard = [];
   const realEvent = tp.termEvEvent;
   tp.termEvEvent = (e, run) => { heard.push(e); return realEvent(e, run); };
@@ -135,7 +136,8 @@ const enc = new TextEncoder();
   for (let i = 1; i < cuts.length; i++) {
     s.push(whole.slice(cuts[i - 1], cuts[i]));
     await settle();
-    if (i < cuts.length - 1) assert(heard.length === 0, 'half an event is not one yet (after chunk ' + i + ')');
+    if (i < cuts.length - 2) assert(heard.length === 0, 'half an event is not one yet (after chunk ' + i + ')');
+    if (i === cuts.length - 2) assert(heard.length === 1, 'the CR of its blank line ends it, before the LF comes: ' + heard.length);
   }
   assert(heard.length === 1, 'the event is read once: ' + heard.length);
   assert(heard[0].name === 'café' && heard[0].type === 'session.ended' && heard[0].exit === 0,
@@ -151,6 +153,28 @@ const enc = new TextEncoder();
   await settle();
   assert(JSON.stringify(heard.map(e => e.type)) === '["account.reset","viewer.left","session.quiet"]',
     'one chunk after a long one is every event in it, once: ' + JSON.stringify(heard.map(e => e.type)));
+  fire(500);
+  // A line ended by a lone CR, the CR at the end of one chunk and the next
+  // line's CR at the start of another, is a line end each.
+  heard.length = 0;
+  s.push('data: {"type":"session.ended"}\r');
+  await settle();
+  s.push('\rdata: {"type":"viewer.joined"}\r\r');
+  await settle();
+  assert(JSON.stringify(heard.map(e => e.type)) === '["session.ended","viewer.joined"]',
+    'lone CRs split across chunks end their lines: ' + JSON.stringify(heard.map(e => e.type)));
+  fire(500);
+  // A CRLF between two data lines of one event, split after its CR, with an
+  // empty chunk between, is one line end: one event, its data joined.
+  heard.length = 0;
+  s.push('data: {"type":\r');
+  await settle();
+  s.push(new Uint8Array(0));
+  await settle();
+  s.push('\ndata: "session.started"}\r\n\r\n');
+  await settle();
+  assert(JSON.stringify(heard.map(e => e.type)) === '["session.started"]',
+    'a CRLF split after its CR is one line end: ' + JSON.stringify(heard.map(e => e.type)));
   fire(500);
   tp.termEvEvent = realEvent;
 
@@ -373,7 +397,7 @@ const enc = new TextEncoder();
   // A 401 or a 403 is not retried for that credential: a revoked token is
   // not tried again, by a drop, a retry or being shown, until another
   // credential or another sign-in.
-  for (const status of [401, 403]) {
+  for (const status of [401, 403, 429]) {
     answer = { status, type: 'application/json' };
     page.nodes['#token'].value = TOKEN + status;
     await tp.connect();
@@ -383,12 +407,18 @@ const enc = new TextEncoder();
       'a ' + status + ' is not retried: ' + timers());
     answer = { status: 200, type: 'text/event-stream' };
     tp.termEvents();
+    const asked = lists();
     await show(true);
+    fire(30000);
+    await settle();
+    fire(30000);
+    await settle();
+    assert(lists() === asked && due(30000) === 0, 'hidden, the list is never asked for with a token the stream refused: ' + (lists() - asked) + ' ' + timers());
     await show(false);
     fire(500);
     page.fire();
     await settle();
-    assert(streams.length === k && open().length === 0, 'nor asked for again with that token: ' + (streams.length - k));
+    assert(streams.length === k && open().length === 0, 'nor the stream asked for again with that token: ' + (streams.length - k));
     page.nodes['#token'].value = TOKEN;
     await tp.connect();
     await settle();
@@ -409,6 +439,46 @@ const enc = new TextEncoder();
   await tp.signIn('driver', 'right', () => {});
   await settle();
   assert(streams.length === k401 + 1 && open().length === 1, 'and another sign-in opens one stream');
+
+  // The hidden page's own poll refused: it stops, and neither it nor the
+  // stream asks with that credential again until another sign-in.
+  let listRefuse = 0;
+  page.route('GET', '/v1/terminals', path => (listRefuse && path === '/v1/terminals'
+    ? { status: listRefuse, doc: { error: 'invalid or missing bearer token' } } : undefined));
+  for (const status of [401, 403, 429]) {
+    await tp.signOut();
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    assert(open().length === 1, 'signed in, the stream is open');
+    await show(true);
+    listRefuse = status;
+    before = lists();
+    fire(30000);
+    await settle();
+    assert(lists() === before + 1 && due(30000) === 0, 'a hidden page whose list is refused ' + status + ' stops asking: ' + timers());
+    fire(30000);
+    await settle();
+    assert(lists() === before + 1, 'and asks nothing more');
+    listRefuse = 0;
+    const k = streams.length;
+    await show(false);
+    fire(500);
+    await settle();
+    assert(streams.length === k && open().length === 0, 'shown, no stream is asked for with that credential: ' + (streams.length - k));
+  }
+  await tp.signOut();
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  assert(open().length === 1, 'another sign-in opens the stream');
+  await show(true);
+  before = lists();
+  fire(30000);
+  await settle();
+  assert(lists() === before + 1 && due(30000) === 1, 'and hidden, the list is polled again: ' + timers());
+  await show(false);
+  fire(500);
+  fire(30000);
+  await settle();
 
   // A 404 stops it for the page's life.
   await tp.signOut();

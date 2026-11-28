@@ -29,11 +29,14 @@ let termEvTries = 0;     // drops since the last stream that said anything
 let termEvMissed = false; // a stream dropped, so events may have gone unheard
 let termEvDue = 0;       // the run a refresh is already due for, 0 for none
 let termEvOff = false;   // the server has no stream: not asked again for this page's life
-let termEvRefused = null; // the token a 401 or 403 was for ("" the cookie), null for none
+let termEvRefused = null; // the token a 401, 403 or 429 was for ("" the cookie), null for none
 let termEvSlow = 0;      // the run a hidden page's slow poll is for, 0 for none
 let termEvHeard = false; // visibilitychange is listened for
 
 const termEvHidden = () => !!(typeof document !== "undefined" && document && document.hidden);
+// termEvRefusal is an answer saying the credential it was asked with is not
+// taken: a 401 or 403, or the 429 of an address blocked for wrong ones.
+const termEvRefusal = status => status === 401 || status === 403 || status === 429;
 
 // termEvents starts following the stream, unless it is followed already: a
 // second sign-in on one page opens no second stream, only a new one when the
@@ -90,14 +93,19 @@ function termEvShown() {
 }
 
 // termEvSlowPoll asks for the list every TERM_EVENTS_HIDDEN while the page
-// is hidden and this run is current, and never twice over.
+// is hidden and this run is current, and never twice over. Nobody is looking
+// to sign in again, so a credential refused, by the stream or by this poll,
+// is never asked with by it: each try would count against this address.
 function termEvSlowPoll() {
-  if (termEvSlow === termEvRun) return;
+  if (termEvSlow === termEvRun || termEvRefused === token) return;
   const run = termEvSlow = termEvRun;
-  const tick = () => termLater(() => {
+  const tick = () => termLater(async () => {
     if (run !== termEvRun || !schema || !termEvHidden()) return;
-    refreshTerminals().catch(() => {});
-    tick();
+    const used = token;
+    let r = null;
+    try { r = await refreshTerminals(); } catch {}
+    if (r && termEvRefusal(r.status)) { termEvRefused = used; return; }
+    if (run === termEvRun) tick();
   }, TERM_EVENTS_HIDDEN);
   tick();
 }
@@ -129,7 +137,7 @@ async function termEvOpen(run) {
   // A credential the server does not take will not be taken in a minute
   // either, and each try would be counted against this address: the
   // stream is left until another credential, or another sign-in.
-  if (r.status === 401 || r.status === 403) {
+  if (termEvRefusal(r.status)) {
     termEvRefused = termEvWith;
     termEvAbort = null;
     try { ctl.abort(); } catch {}
@@ -141,7 +149,7 @@ async function termEvOpen(run) {
   if (termEvMissed) { termEvMissed = false; termEvRefresh(run); }
   // buf is what has come since the last blank line, its line ends made \n;
   // only each new chunk is made so, and searched from where buf ended.
-  let buf = "", half = false;
+  let buf = "", cr = false;
   try {
     const reader = r.body.getReader();
     const dec = new TextDecoder();
@@ -149,10 +157,11 @@ async function termEvOpen(run) {
       const { done, value } = await reader.read();
       if (!live()) return;
       if (done) break;
-      let text = (half ? "\r" : "") + dec.decode(value, { stream: true });
-      // A carriage return at the end may be half of a CRLF.
-      half = text.endsWith("\r");
-      if (half) text = text.slice(0, -1);
+      let text = dec.decode(value, { stream: true });
+      // A carriage return ends its line at once, and the line feed of a CRLF
+      // split after it, at the start of the next chunk, is no line of its own.
+      if (cr && text.startsWith("\n")) text = text.slice(1);
+      if (text) cr = text.endsWith("\r");
       let from = Math.max(0, buf.length - 1);
       buf += text.replace(/\r\n?/g, "\n");
       let at;

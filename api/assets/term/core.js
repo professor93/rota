@@ -126,6 +126,7 @@ function termPoll() {
 }
 
 /* ========================================================= what there is == */
+// It returns the answer, so that a caller can tell a refusal from a list.
 async function refreshTerminals() {
   const r = await api("GET", "/v1/terminals");
   const list = (r.doc && r.doc.terminals) || [];
@@ -135,6 +136,7 @@ async function refreshTerminals() {
   // listing too, for the few things no frame carries.
   const mine = terms.find(t => t.id === termId);
   if (mine) { termInfo = mine; renderTermInfo(); }
+  return r;
 }
 
 /* =================================================== choosing and attaching == */

@@ -3430,14 +3430,17 @@ is shown it also follows `GET /v1/events`, its credential in a header and
 never in the address, and refreshes the list half a second after a
 `session.*` or `viewer.*` event, once for all that arrive in that time — a
 session starting, ending, wanting its person, going quiet, or gaining or
-losing a viewer — and once more as a dropped stream opens again, after 1, 2,
-4, 8 and then every 15 seconds. A hidden page holds no stream, so that tabs
-left open do not take the browser's few connections to the server, and asks
-for the list every 30 seconds instead, which keeps the count in its title
-true; shown again, it opens the stream and asks for the list once. A `401`
-or `403` on the stream is not tried again with that credential, and a server,
-or a proxy in front of it, that answers `404` or `405`, or anything but an
-event stream, is not asked again while the page is open.
+losing a viewer — and once more as a stream that dropped, or was answered
+with any other error, a `5xx` among them, opens again, after 1, 2, 4, 8 and
+then every 15 seconds. A hidden page holds no stream, so that tabs left open
+do not take the browser's few connections to the server, and asks for the
+list every 30 seconds instead, which keeps the count in its title true;
+shown again, it opens the stream and asks for the list once. A `401`, `403`
+or `429` refuses the credential: the stream is not tried again with it, and
+a hidden page asks nothing more with it, until another credential or another
+sign-in. A server, or a proxy in front of it, that answers the stream `404`
+or `405`, or a success that is not an event stream, is not asked again while
+the page is open.
 
 **A link to a session.** The open terminal is in the address, as
 `/terminal#<id>`, so the address is a link to it; choosing another replaces
