@@ -64,7 +64,7 @@ func (a *accountsTab) launchHeld(acct wire.Account) tea.Cmd {
 	// way, since ⏎ is not taken again meanwhile.
 	said := toast(levelInfo, "opening a session on account %d…", id)
 	return tea.Batch(said, func() tea.Msg {
-		x, err, failed := launchOpen(func() (Attached, error) { return open(ctx, id, size, resized) })
+		x, failed, err := launchOpen(func() (Attached, error) { return open(ctx, id, size, resized) })
 		switch {
 		case failed != nil:
 			release()
@@ -101,14 +101,14 @@ func (a *accountsTab) launchWaits() tea.Cmd {
 
 // launchOpen calls open, and says in failed what it panicked with, if it
 // did: an Attach that panics ends the launch with a toast, never the TUI.
-func launchOpen(open func() (Attached, error)) (x Attached, err error, failed any) {
+func launchOpen(open func() (Attached, error)) (x Attached, failed any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			x, err, failed = nil, nil, r
+			x, failed, err = nil, r, nil
 		}
 	}()
 	x, err = open()
-	return x, err, nil
+	return x, nil, err
 }
 
 // heldEnded is what the TUI does once an attach gives the terminal back: it
