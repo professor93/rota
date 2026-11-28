@@ -35,6 +35,9 @@ import (
 //
 //	FAKE_HOLDER_SLOW=<duration>   wait that long before anything else
 //	FAKE_HOLDER_FAIL=<kind>       answer Ready with that kind of failure
+//	FAKE_HOLDER_FAIL_IF=<path>    answer Ready with a failure of kind other
+//	                              once path exists, leaving the session's
+//	                              directory as it was
 //	FAKE_HOLDER_LOG=<path>        write the request and ROTA_HOME there
 //	FAKE_HOLDER_PRINT=<text>      print that before anything links
 //	FAKE_HOLDER_TITLE, _CONVERSATION, _WAITING   the State it reports
@@ -78,7 +81,12 @@ import (
 //	                              the credential inside lasts until t (RFC 3339)
 //
 // The conversation and its folder are written into meta.json as well, as a
-// real holder keeps them there for a session that has stopped.
+// real holder keeps them there for a session that has stopped; with none in
+// the environment, the request's, as a session taken up again starts on.
+// Its output goes on from the request's offset, and meta.json says where it
+// got to (end) once it exits. Its provider is the account's, as the store's
+// accounts.json names it, and its record keeps the arguments the request
+// says to keep (Keep), as a real holder's does.
 //
 // Three typed lines each report one State, the last one reported with one
 // thing changed, as a CLI's own signals would change it: "title <text>"
@@ -130,13 +138,19 @@ func fakeHolder() {
 		fakeReady(holdwire.Ready{Error: "the holder says " + kind, Kind: kind})
 		os.Exit(1)
 	}
+	if path := os.Getenv("FAKE_HOLDER_FAIL_IF"); path != "" {
+		if _, err := os.Stat(path); err == nil {
+			fakeReady(holdwire.Ready{Error: "the holder failed as it was told to", Kind: holdwire.KindOther})
+			os.Exit(1)
+		}
+	}
 	terminals := filepath.Join(os.Getenv("ROTA_HOME"), "terminals")
 	keep, err := strconv.Atoi(os.Getenv("FAKE_HOLDER_KEEP"))
 	if err != nil {
 		keep = 1 << 20
 	}
 	f := &fake{terminals: terminals, dir: holdwire.Dir(terminals, req.ID),
-		ring: ring.New(keep), cols: req.Cols, rows: req.Rows, kept: os.Getenv("FAKE_HOLDER_KEPT") == "yes"}
+		ring: ring.NewAt(keep, req.Offset), cols: req.Cols, rows: req.Rows, kept: os.Getenv("FAKE_HOLDER_KEPT") == "yes"}
 	if err := f.open(&req); err != nil {
 		fakeReady(holdwire.Ready{Error: err.Error(), Kind: holdwire.KindOther})
 		os.Exit(1)
@@ -242,6 +256,9 @@ func (f *fake) open(req *holdwire.Request) error {
 		return err
 	}
 	f.release = release
+	// A socket already there is a holder's that is gone: this one holds
+	// the lock.
+	_ = os.Remove(holdwire.SockPath(f.dir))
 	if f.ln, err = net.Listen("unix", holdwire.SockPath(f.dir)); err != nil {
 		return err
 	}
@@ -251,12 +268,48 @@ func (f *fake) open(req *holdwire.Request) error {
 	if version == "" {
 		version = "fake"
 	}
+	provider, args := "claude", req.Args
+	if req.Kind == holdwire.KindAccount {
+		provider = fakeProvider(req.Account)
+		if req.Keep != nil {
+			args = req.Keep
+		}
+		args = holdwire.StoredArgs(provider, args)
+	}
+	conv, convCwd := os.Getenv("FAKE_HOLDER_CONVERSATION"), os.Getenv("FAKE_HOLDER_CONVERSATION_CWD")
+	if conv == "" && convCwd == "" {
+		conv, convCwd = req.Conversation, req.ConversationCwd
+	}
 	f.meta = &holdwire.Meta{ID: req.ID, Name: req.Name, Kind: req.Kind, Account: req.Account,
-		Provider: "claude", HolderPID: os.Getpid(), HolderStart: start, BootID: boot,
-		Protocol: fakeMajor(), Version: version, Cwd: req.Cwd, Args: req.Args, Started: time.Now(),
-		Conversation: os.Getenv("FAKE_HOLDER_CONVERSATION"), ConversationCwd: os.Getenv("FAKE_HOLDER_CONVERSATION_CWD"),
+		Provider: provider, HolderPID: os.Getpid(), HolderStart: start, BootID: boot,
+		Protocol: fakeMajor(), Version: version, Cwd: req.Cwd, Args: args, Started: time.Now(),
+		Conversation: conv, ConversationCwd: convCwd, End: req.Offset,
 		ConversationName: os.Getenv("FAKE_HOLDER_CONVERSATION_NAME"), TokenUntil: fakeTokenUntil()}
 	return holdwire.WriteMeta(f.dir, f.meta)
+}
+
+// fakeProvider is account id's provider as the store's accounts.json names
+// it, read and never locked, or claude when it cannot be read.
+func fakeProvider(id int) string {
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("ROTA_HOME"), "accounts.json"))
+	if err != nil {
+		return "claude"
+	}
+	var doc struct {
+		Accounts []struct {
+			ID       int    `json:"id"`
+			Provider string `json:"provider"`
+		} `json:"accounts"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return "claude"
+	}
+	for _, a := range doc.Accounts {
+		if a.ID == id && a.Provider != "" {
+			return a.Provider
+		}
+	}
+	return "claude"
 }
 
 func (f *fake) logf(format string, args ...any) {
@@ -732,7 +785,7 @@ func (f *fake) exit(code int) {
 	if d, err := time.ParseDuration(os.Getenv("FAKE_HOLDER_RECORD_LATE")); err == nil {
 		time.Sleep(d)
 	}
-	f.meta.Ended, f.meta.Exit = time.Now(), &code
+	f.meta.Ended, f.meta.Exit, f.meta.End = time.Now(), &code, f.ring.End()
 	_ = holdwire.WriteMeta(f.dir, f.meta)
 	f.release()
 	_ = os.Remove(holdwire.SockPath(f.dir))

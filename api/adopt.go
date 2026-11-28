@@ -111,6 +111,12 @@ func (s *Server) sweepRecords() {
 		case holdwire.StateUnreadable:
 			// Another rota's, running: listed, and left alone.
 		default:
+			// A stopped session this server is taking up again (a resume
+			// on its way) is its own: a sweep never takes its lock, not even
+			// for a moment, which its new holder would find held.
+			if s.known(r.ID) {
+				continue
+			}
 			// A guard against Remote Control a holder that is gone did not
 			// take away with its CLI.
 			if !r.Locked {
@@ -218,7 +224,7 @@ func (s *Server) adopt(r *holdwire.Record, labels map[int]string, creds map[int]
 	m := r.Meta
 	h := &heldTerm{s: s, dir: r.Dir, pid: m.HolderPID, start: m.HolderStart, ticks: m.HolderStartTicks, boot: m.BootID,
 		conn: conn, features: w.Features, state: heldLive, lastOut: s.now(),
-		conv: m.Conversation, convName: m.ConversationName, convCwd: m.ConversationCwd,
+		conv: m.Conversation, convName: m.ConversationName, convCwd: m.ConversationCwd, args: m.Args,
 		reg:  holdwire.Registry{SessionID: m.Conversation, Name: m.ConversationName, Cwd: m.ConversationCwd},
 		asks: map[uint64]chan *heldScreen{}, left: make(chan struct{}),
 		// What it is doing already is where its attention starts from, and
@@ -345,6 +351,10 @@ func (s *Server) everySession() ([]*termSession, []holdwire.Record) {
 	}
 	var records []holdwire.Record
 	for _, r := range scanned {
+		if claimed, on := s.resumingRecords[r.ID]; on && s.terms[r.ID] == nil {
+			records = append(records, claimed) // on its way back
+			continue
+		}
 		if s.describedFrom(&r) {
 			records = append(records, r)
 		}
@@ -364,6 +374,9 @@ func (s *Server) lookup(id string) (*termSession, *holdwire.Record) {
 	defer s.termsMu.Unlock()
 	if ts := s.terms[id]; ts != nil {
 		return ts, nil // taken up while its record was being read
+	}
+	if claimed, on := s.resumingRecords[id]; on {
+		return nil, &claimed // on its way back
 	}
 	if !s.describedFrom(&r) {
 		return nil, nil
@@ -411,6 +424,10 @@ func recordRefusal(r *holdwire.Record) string {
 // pid is still the holder the record names. A stopped one has ended
 // already, and one a DELETE is stopping already is sent nothing more.
 func (s *Server) stopRecord(w http.ResponseWriter, r *http.Request, rec *holdwire.Record) {
+	if rec.State == heldChangeResuming {
+		heldChangeBeingResumed(w, rec.Name())
+		return
+	}
 	if !rec.Running() {
 		fail(w, http.StatusConflict, "terminal "+rec.ID+" has ended")
 		return

@@ -1602,7 +1602,9 @@ func (ts *termSession) finish(code int) {
 	for _, tc := range conns {
 		tc.settle()
 	}
-	time.AfterFunc(keep, func() { ts.s.dropTerminal(ts.id) })
+	// Only while it is still this one: a held session resumed in the
+	// meantime is listed under the same id, and stays.
+	time.AfterFunc(keep, func() { ts.s.dropTerminalIf(ts) })
 }
 
 // kill asks the terminal to end and makes sure it does: a hangup first,
@@ -1734,12 +1736,24 @@ func newRecorder(dir, id string, max int64, resume bool) (*recorder, error) {
 			f.Close()
 			return nil, err
 		}
-		r.n, r.full, r.end = fi.Size(), fi.Size() >= max, fi.Size()
-		if at, from, ok := lastGap(r.gaps); ok && at <= r.n {
-			r.end = from + r.n - at
-		}
+		r.n, r.full, r.end = fi.Size(), fi.Size() >= max, recordedEnd(dir, id)
 	}
 	return r, nil
+}
+
+// recordedEnd is where in a terminal's output its recording in dir has got
+// to: the file's size, from the place its <id>.gaps last says it skips to.
+// No recording is 0.
+func recordedEnd(dir, id string) int64 {
+	fi, err := os.Stat(filepath.Join(dir, id+".out"))
+	if err != nil {
+		return 0
+	}
+	n := fi.Size()
+	if at, from, ok := lastGap(filepath.Join(dir, id+".gaps")); ok && at <= n {
+		return from + n - at
+	}
+	return n
 }
 
 // lastGap is the last place a recording's <id>.gaps says its file skips
@@ -1848,6 +1862,19 @@ func (s *Server) dropTerminal(id string) {
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
 	delete(s.terms, id)
+}
+
+// dropTerminalIf is dropTerminal only while ts is the terminal listed under
+// its id, so the end of one life of a held session never unlists the next,
+// and not while that session is on its way back (heldChangeClaim): it stays
+// listed until its next life replaces it, or is listed a while longer again
+// if the resume does not start (heldChangeDone).
+func (s *Server) dropTerminalIf(ts *termSession) {
+	s.termsMu.Lock()
+	defer s.termsMu.Unlock()
+	if s.terms[ts.id] == ts && !s.pending[ts.id] {
+		delete(s.terms, ts.id)
+	}
 }
 
 func (s *Server) everyTerminal() []*termSession {
@@ -1991,5 +2018,14 @@ func short(d time.Duration) string {
 // termGone is the answer for a terminal that is over: the id is right, the
 // terminal is not there to take anything.
 func termGone(w http.ResponseWriter, ts *termSession) {
+	if h, ok := heldChangeBack(ts); ok {
+		h.mu.Lock()
+		resuming := h.resuming
+		h.mu.Unlock()
+		if resuming {
+			heldChangeBeingResumed(w, heldChangeName(ts))
+			return
+		}
+	}
 	fail(w, http.StatusConflict, "terminal "+ts.id+" has ended")
 }

@@ -66,15 +66,116 @@ func (s *Server) HoldsDaemon(terminals string) bool {
 // the pseudo-terminal, the CLI — is the holder's. list is the place
 // startTerminal took for it.
 func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd string, list func(*termSession) bool) (*termSession, error) {
-	hreq := holdwire.Request{ID: runID(), Kind: kind, Args: req.Args, Cwd: cwd, Env: req.Env,
+	return s.startHeldAs(r, kind, req, cwd, list, nil)
+}
+
+// startHeldAs is startHeld, or with as a stopped session started again in
+// its own directory (startStopped): on its conversation from the start,
+// its output going on from as.offset, and its recording taken up and added
+// to. A start a stop cancelled while its holder was on its way
+// (cancelPending) starts no holder, or hangs the new one up as soon as it
+// is ready, so that it records its own ending; either is answered 409
+// moving.
+func (s *Server) startHeldAs(r *http.Request, kind string, req *termRequest, cwd string, list func(*termSession) bool, as *heldAs) (*termSession, error) {
+	hreq, a, err := s.prepareHeld(r, kind, req, cwd, as)
+	if err != nil {
+		return nil, err
+	}
+	// On its way from here: a sweep finding its record before this has
+	// linked to it must not link to it as well. A stopped session taken up
+	// again was marked so already (heldChangeClaim), and that mark is
+	// heldChangeDone's alone to let go of.
+	if as == nil {
+		s.pend(hreq.ID, true)
+		defer s.unpend(hreq.ID)
+	}
+	if as != nil {
+		if err := s.heldChangeCancelled(hreq.ID, nil); err != nil {
+			return nil, err
+		}
+	}
+	h, w, ready, err := s.spawnLinked(hreq)
+	if err != nil {
+		return nil, err
+	}
+	if as != nil {
+		// On its conversation from the start, as adopt seeds a session
+		// from its record: a CLI slow to say so still says it.
+		h.mu.Lock()
+		h.conv, h.convCwd = as.conversation, as.convCwd
+		h.reg = holdwire.Registry{SessionID: as.conversation, Cwd: as.convCwd}
+		h.mu.Unlock()
+		if err := s.heldChangeCancelled(hreq.ID, h); err != nil {
+			return nil, err
+		}
+	}
+	if a != nil {
+		// What its record keeps of its arguments, as its holder keeps them,
+		// for whether it can be resumed once it stops.
+		kept := hreq.Keep
+		if kept == nil {
+			kept = hreq.Args
+		}
+		h.args = holdwire.StoredArgs(a.Provider, kept)
+	}
+	ts := s.heldSession(hreq, cwd, a, ready, w, h)
+	s.recordTerminalFrom(ts, as != nil)
+	if as != nil {
+		heldChangeListing(hreq.ID)
+	}
+	if !list(ts) {
+		// Stop has begun and let go of every held session it found. This
+		// one is let go of too, still running, as Stop would have: the next
+		// daemon takes it up.
+		h.detach()
+		if ts.rec != nil {
+			ts.rec.close(ts.view())
+		}
+		return nil, refuse(http.StatusServiceUnavailable,
+			"this server is stopping; session "+ts.id+" was started and goes on running, for the next rota daemon to take up")
+	}
+	if as != nil {
+		// A stop that came in after the last look and before the listing
+		// (cancelPending refuses once the session is listed): stopped by
+		// that person now, as listed, and said as nothing, since it was
+		// never said to have started.
+		if by, cancelled := s.heldChangeCancelledBy(hreq.ID); cancelled {
+			ts.mu.Lock()
+			ts.unsaid = true
+			ts.mu.Unlock()
+			go ts.run()
+			ts.kill(by)
+			return nil, heldChangeStopped(by)
+		}
+	}
+	if as == nil {
+		ts.audit("terminal created", "kind", kind, "account", hreq.Account, "by", who(r).Name, "pid", h.pid)
+	}
+	s.sessionStarted(ts, who(r).Name, req.why, "")
+	go ts.run()
+	return ts, nil
+}
+
+// prepareHeld is the request a holder is handed: the session's id (as.id,
+// or a new one), what it runs, where and at what size, and for an account
+// the one chooseTerminal chose and the arguments argsFor gave it, so
+// Remote Control and its guard are decided in that one place for the
+// account the session lands on. a is nil for a shell. The store is let go
+// of before this returns, since a holder opens it next.
+func (s *Server) prepareHeld(r *http.Request, kind string, req *termRequest, cwd string, as *heldAs) (hreq *holdwire.Request, a *rota.Account, err error) {
+	hreq = &holdwire.Request{ID: runID(), Kind: kind, Args: req.Args, Cwd: cwd, Env: req.Env,
 		Name: strings.TrimSpace(req.Label), Scrollback: s.opts.Terminal.Scrollback}
+	if as != nil {
+		hreq.ID = as.id
+		hreq.Conversation, hreq.ConversationCwd, hreq.Offset = as.conversation, as.convCwd, as.offset
+	}
 	if r.Header.Get(holdwire.CallerHeader) == holdwire.CallerDetach {
 		hreq.Caller = holdwire.CallerDetach
 	}
 	hreq.Cols, hreq.Rows = boundSize(req.Cols, req.Rows)
 	st, a, err := s.chooseTerminal(r, kind, req.Account)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if a != nil {
 		var guard []byte
@@ -83,20 +184,24 @@ func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd s
 		// The store is let go of before a holder opens it.
 		st.Close()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		hreq.Account = a.ID
 	}
-	// On its way from here: a sweep finding its record before this has
-	// linked to it must not link to it as well.
-	s.pend(hreq.ID, true)
-	defer s.unpend(hreq.ID)
-	cmd, ready, err := s.spawnHolder(&hreq)
+	return hreq, a, nil
+}
+
+// spawnLinked starts the holder of hreq and links to it: its far end, its
+// welcome and its ready line. A holder that answers with a failure is that
+// failure as a terminal this server ran itself would have answered it, and
+// one that cannot be linked to is told to stop.
+func (s *Server) spawnLinked(hreq *holdwire.Request) (*heldTerm, *holdwire.WelcomeMsg, *holdwire.Ready, error) {
+	cmd, ready, err := s.spawnHolder(hreq)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if !ready.OK {
-		return nil, s.heldRefusal(ready, hreq.Account)
+		return nil, nil, nil, s.heldRefusal(ready, hreq.Account)
 	}
 	h := &heldTerm{s: s, dir: holdwire.Dir(s.terminals, hreq.ID), pid: ready.PID,
 		state: heldLive, lastOut: s.now(), asks: map[uint64]chan *heldScreen{}, left: make(chan struct{})}
@@ -111,26 +216,10 @@ func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd s
 		// Nothing can be served from it, so it is told to stop rather than
 		// left holding the account for nobody.
 		h.signal(syscall.SIGTERM)
-		return nil, fmt.Errorf("linking to the holder of %s: %w", hreq.ID, err)
+		return nil, nil, nil, fmt.Errorf("linking to the holder of %s: %w", hreq.ID, err)
 	}
 	h.conn, h.features = conn, w.Features
-	ts := s.heldSession(&hreq, cwd, a, ready, w, h)
-	s.recordTerminal(ts)
-	if !list(ts) {
-		// Stop has begun and let go of every held session it found. This
-		// one is let go of too, still running, as Stop would have: the next
-		// daemon takes it up.
-		h.detach()
-		if ts.rec != nil {
-			ts.rec.close(ts.view())
-		}
-		return nil, refuse(http.StatusServiceUnavailable,
-			"this server is stopping; session "+ts.id+" was started and goes on running, for the next rota daemon to take up")
-	}
-	ts.audit("terminal created", "kind", kind, "account", hreq.Account, "by", who(r).Name, "pid", h.pid)
-	s.sessionStarted(ts, who(r).Name, req.why, "")
-	go ts.run()
-	return ts, nil
+	return h, w, ready, nil
 }
 
 // heldSession is the session for the holder h of hreq, once it has answered

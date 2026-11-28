@@ -249,13 +249,20 @@ type Server struct {
 	// names by id as the last sweep read them, for the sessions a record
 	// names by id alone, so describing one never waits on the store, and
 	// creds what their credentials were then, for the sessions it takes up.
+	// cancelled are the stopped sessions on their way back (takeStopped)
+	// that a stop cancelled meanwhile, by who stopped each (cancelPending).
+	// resumingRecords are the ones on their way back that were known only
+	// from their records, each record as it was claimed (heldChangeClaim),
+	// which describes them until their next life is listed.
 	// All of these are termsMu's.
-	pending   map[string]bool
-	unlinked  map[string]bool
-	signalled map[string]bool
-	labels    map[int]string
-	creds     map[int]accountCred
-	stopping  bool
+	pending         map[string]bool
+	cancelled       map[string]string
+	resumingRecords map[string]holdwire.Record
+	unlinked        map[string]bool
+	signalled       map[string]bool
+	labels          map[int]string
+	creds           map[int]accountCred
+	stopping        bool
 	// share is the socket a terminal somebody is sitting at is offered
 	// over, or nil where the file said not to hold one.
 	share *shareSocket
@@ -906,6 +913,7 @@ func (s *Server) guardedIn(terminal bool) map[string]http.HandlerFunc {
 		routes["GET /v1/terminals/{id}"] = s.describeTerminal
 		routes["POST /v1/terminals"] = s.createTerminal
 		routes["DELETE /v1/terminals/{id}"] = s.killTerminal
+		routes["PATCH /v1/terminals/{id}"] = s.changeTerminal
 		routes["POST /v1/terminals/{id}/messages"] = s.sendTerminal
 	}
 	return routes
