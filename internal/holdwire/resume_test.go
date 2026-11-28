@@ -387,7 +387,8 @@ func TestPicksConversationReadsFlagsAsClaudeCodeDoes(t *testing.T) {
 
 // The conversation arguments name by its id is read where PicksConversation
 // finds the flag, in lower case; arguments that pick one without naming it,
-// a fork, or a value that is not a session id name none.
+// a fork with no --session-id of its own, or a value that is not a session
+// id name none.
 func TestNamedConversationReadsTheIdTheArgumentsGive(t *testing.T) {
 	const id = "0b5c7f1e-6a2d-4e8b-9c3f-2d1a7e6b5c4d"
 	for _, c := range []struct {
@@ -422,8 +423,9 @@ func TestNamedConversationReadsTheIdTheArgumentsGive(t *testing.T) {
 }
 
 // Arguments that name two different conversations say both, in the order
-// given, however each is written; the same id twice, in any case, is one,
-// and a fork names none.
+// given, however each is written; the same id twice, in any case, is one.
+// A fork names only its own --session-id, the new conversation it writes,
+// never the one it resumes.
 func TestNamedConversationSaysASecondOne(t *testing.T) {
 	const a, b = "0b5c7f1e-6a2d-4e8b-9c3f-2d1a7e6b5c4d", "c0ffee11-6a2d-4e8b-9c3f-2d1a7e6b5c4d"
 	for _, c := range []struct {
@@ -437,7 +439,10 @@ func TestNamedConversationSaysASecondOne(t *testing.T) {
 		{[]string{"-r", a, "-pr", b, "--session-id", a}, a, b},
 		{[]string{"--resume", a, "--resume", a}, a, ""},
 		{[]string{"--resume", a, "--session-id", strings.ToUpper(a)}, a, ""},
-		{[]string{"--resume", a, "--fork-session", "--session-id", b}, "", ""},
+		{[]string{"--resume", a, "--fork-session", "--session-id", b}, b, ""},
+		{[]string{"--session-id=" + b, "-r", a, "--fork-session"}, b, ""},
+		{[]string{"--fork-session", "--session-id", b, "--session-id", a}, b, a},
+		{[]string{"--fork-session", "--session-id", b, "--resume", a, "--session-id", strings.ToUpper(b)}, b, ""},
 		{[]string{"--resume", a, "--", "--resume", b}, a, ""},
 	} {
 		if conv, other := NamedConversation(c.args); conv != c.conv || other != c.other {

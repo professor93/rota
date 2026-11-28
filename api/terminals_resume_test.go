@@ -514,6 +514,21 @@ func TestArgumentsThatNameTwoConversationsAreRefused(t *testing.T) {
 	if want := "session twice is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
 		t.Fatalf("a resume of the conversation named twice: %d %v, want 409 %q", status, doc, want)
 	}
+	// A fork of c1 into c2 writes c2 and leaves c1 alone: it starts beside
+	// the session on c1, and holds c2.
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 3, "label": "fork",
+		"args": []string{"--resume", "c1", "--fork-session", "--session-id", "c2"}})
+	if status != http.StatusCreated {
+		t.Fatalf("a fork of c1 into c2: %d %v", status, doc)
+	}
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": "c2"})
+	if want := "session fork is on conversation c2; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+		t.Fatalf("a resume of the fork's conversation: %d %v, want 409 %q", status, doc, want)
+	}
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "args": []string{"--resume", "c3", "--fork-session", "--session-id", "c1"}})
+	if want := "session twice is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+		t.Fatalf("a fork into c1 while a session is on it: %d %v, want 409 %q", status, doc, want)
+	}
 }
 
 // resume is for a claude account's CLI: a shell has no conversation, another

@@ -156,16 +156,17 @@ func PicksConversation(args []string) (flag string) {
 // of Claude Code's session ids. A session started with them runs on that
 // conversation, so it is claimed as a resume's is. Arguments that pick one
 // without naming it (--continue, -c, a bare --resume) cannot be known
-// before the CLI says so, and --fork-session writes a new conversation,
-// leaving the one named alone: either names none.
+// before the CLI says so. --fork-session writes a new conversation and
+// leaves the one it resumes alone: the conversation named is then the
+// fork's own --session-id, the new one it writes, or none without one.
 //
 // other is a second, different conversation they name, or "": arguments
-// that name two (--resume a --resume b, --resume a --session-id b) cannot
-// be claimed as one, and are refused. The same id twice is one. With
-// --fork-session there is none, since the fork's own --session-id is how
-// Claude Code names the conversation it writes, and that one is new.
+// that name two (--resume a --resume b, --resume a --session-id b, or a
+// fork given two --session-id) cannot be claimed as one, and are refused.
+// The same id twice is one.
 func NamedConversation(args []string) (conv, other string) {
 	fork := false
+	var named, ids []string // every id named; the --session-id ones
 	resumePickWalk(args, func(name, value string) bool {
 		switch name {
 		case "--fork-session":
@@ -174,17 +175,24 @@ func NamedConversation(args []string) (conv, other string) {
 			if !conversationID(value) {
 				break
 			}
-			switch id := strings.ToLower(value); {
-			case conv == "":
-				conv = id
-			case other == "" && id != conv:
-				other = id
+			id := strings.ToLower(value)
+			named = append(named, id)
+			if name == "--session-id" {
+				ids = append(ids, id)
 			}
 		}
 		return true
 	})
 	if fork {
-		return "", ""
+		named = ids
+	}
+	for _, id := range named {
+		switch {
+		case conv == "":
+			conv = id
+		case other == "" && id != conv:
+			other = id
+		}
 	}
 	return conv, other
 }

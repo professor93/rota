@@ -3264,11 +3264,13 @@ in a moment*. A new terminal is on a conversation when `resume` names it,
 or when a claude account's arguments name it by its id, `--resume <id>`,
 `-r <id>`, `--resume=<id>` or `--session-id <id>`, as `rota run --detach --
 --resume <id>` hands them; arguments that pick one without naming it,
-`--continue` or `-c`, cannot be known before the CLI says which, and
-`--fork-session` writes a new conversation, so neither is refused.
-Arguments that name two different conversations, `--resume <id> --resume
-<other>` or `--resume <id> --session-id <other>`, are refused `400` before
-anything starts, *the arguments name two conversations, c0ffee11 and
+`--continue` or `-c`, cannot be known before the CLI says which, so they
+are not refused. `--fork-session` writes a new conversation and leaves the
+one it resumes alone: a fork is on the conversation its own `--session-id
+<id>` names, the new one, and with none on no conversation known. Arguments
+that name two different conversations, `--resume <id> --resume <other>` or
+`--resume <id> --session-id <other>` without a fork, are refused `400`
+before anything starts, *the arguments name two conversations, c0ffee11 and
 0b5c7f1e; give one*; the same id twice is one.
 `rota run --resume <id> --fork` is how to fork one. A resume need not
 name an account to stay where it is: a stopped session's resume is on the
