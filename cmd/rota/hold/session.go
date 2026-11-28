@@ -56,7 +56,12 @@ type Config struct {
 	ID, Terminals string
 	Cols, Rows    uint16
 	Scrollback    int
-	Log           func(msg string, args ...any)
+	// Offset is where the session's output goes on from: the end a session
+	// taken up again had reached. Every offset the session says counts from
+	// it, the ring's, the screen's and a link's, so that offsets for one id
+	// never go backwards. It is never negative.
+	Offset int64
+	Log    func(msg string, args ...any)
 	// OnExit is how the CLI ended, told as soon as it has: before its last
 	// output is read and before the daemon is told, so that a holder killed
 	// while it finishes leaves the ending recorded.
@@ -195,7 +200,9 @@ func newSession(cfg Config, c Child) *Session {
 		cfg:      cfg,
 		child:    c,
 		scan:     vtscan.NewScanner(),
-		ring:     ring.New(cfg.Scrollback),
+		ring:     ring.NewAt(cfg.Scrollback, cfg.Offset),
+		ground:   cfg.Offset,
+		drawn:    cfg.Offset,
 		cols:     cols,
 		rows:     rows,
 		lastOut:  time.Now(),
@@ -210,6 +217,9 @@ func newSession(cfg Config, c Child) *Session {
 		done:     make(chan struct{}),
 	}
 	s.em.lock, s.em.cols, s.em.rows = make(waitLock, 1), cols, rows
+	// The screen has drawn nothing yet, and the terminal took its size where
+	// this CLI's output begins.
+	s.em.off, s.em.sizedAt = cfg.Offset, cfg.Offset
 	s.wait, s.renewAfter = repaintWait, renewAfter
 	if holdwire.ScreenFits(cols, rows) {
 		s.screen, s.kept = NewScreen(int(cols), int(rows)), true
