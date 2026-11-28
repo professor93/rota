@@ -1,4 +1,4 @@
- rota   Accounts  Sessions  Ask  Services                           ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                      ● daemon  2 live
 Daemon
   ● running · pid 4123 · rota 1.4.0-beta.11 · since 18:14 (2h 3m)
   store           /home/me/.rota

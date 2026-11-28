@@ -1,4 +1,4 @@
- rota   Accounts  Sessions  Ask  Services                                                                   ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                                                              ● daemon  2 live
 Live · 2 · 1 need you                         refactor
 >  refactor   needs you   #12 work@example.…  needs you: waiting for permission
    audit      running     #3 cdx@example.com  Refactoring the parser

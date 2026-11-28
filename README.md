@@ -77,11 +77,11 @@ usage against its own threshold, the queue and every `rota set` setting,
 adding an account or signing a dead one in again without another terminal,
 Enter to open an account's CLI, an Ask tab, a Sessions tab that previews,
 attaches to, resumes and moves the daemon's held sessions, and a Services
-tab over the daemon itself. It is answered by rota's own
-API inside the same process, which opens no port: only a one-time login
-page, when asked for, listens on the address you pick. `ssh` to the daemon
-opens the same TUI, allowed what the key's user may do. Anywhere else, bare
-`rota` prints the usage, as it always has.
+tab over the daemon itself. It is answered by rota's own API inside the
+same process, which opens no port: only a one-time login page, when asked
+for, listens on the address you pick. `ssh` to the daemon opens the same
+TUI, allowed what the key's user may do. Anywhere else, bare `rota` prints
+the usage, as it always has.
 
 A Claude account runs on a login of its own, kept in Claude Code's own
 credential store inside the account's private home: Claude Code refreshes it

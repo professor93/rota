@@ -455,7 +455,8 @@ the one-time page (`w`), when asked, listens, on the address the person
 picks, until it ends. A daemon, when one runs, is asked which held sessions
 it has, for the header and for Sessions, holds the session `⏎` opens, and
 is what Services shows; only a new session from Sessions starts one, and
-says so. An Ask the TUI starts here, one kept open included, is cut only
+says so, or Services' `s` and `i`, which run `rota serve start` and `rota
+serve install`. An Ask the TUI starts here, one kept open included, is cut only
 after 24 hours, rather than at the API's ten minutes, or an hour for one
 kept open; `rota run <id>`, which `⏎` runs, is never cut.
 
@@ -674,7 +675,7 @@ daemon's machine.
 Live · 2 · 1 need you                         refactor
 >  refactor   needs you   #12 work@example.…  needs you: waiting for permission
    audit      running     #3 cdx@example.com  Refactoring the parser
-Stopped · 2                                   #12 work@example.com · claude · login
+Stopped · 2                                   #12 work@example.com · claude
    fix-tests  interrupted #12 work@example.…  folder /home/me/api
    old        ended 0     #3 cdx@example.com  worktree /home/me/api/.claude/worktrees/refactor · c copies it
 Conversations · 2                             conversation c0ffee11
@@ -684,14 +685,15 @@ Conversations · 2                             conversation c0ffee11
 ```
 
 Sessions lists every held session this store's daemon holds, running and
-stopped, and the conversations that could be resumed, in an order that
-never moves a row: the live ones first, the newest started first; then the
+stopped, and the conversations that could be resumed, in an order a
+status change never moves: the live ones first, the newest started first; then the
 stopped ones, the newest stopped first; then the conversations, the newest
 written first, each account's ten most recent, as `rota list --sessions`
 reads them, less any a listed session is on. Each group has a line, `Live
 · 2 · 1 need you`, `Stopped · 2` and `Conversations · 2`, counting what
-needs you. A session that starts, ends or needs you changes its row in
-place, and the selection follows the session, not the place. A row is the
+needs you. A session that needs you or goes quiet keeps its row; one that
+ends goes to Stopped, and the selection follows the session, not the
+place. A row is the
 session's name — its name, else its label, else its folder's, else the
 start of its id — its state, the account it runs on, `#12 work@…`, or
 `shared` for a conversation in the shared home, and how long ago it started,
@@ -762,9 +764,9 @@ seconds of starting is said, *api ended right after it started (exit 1);
 its conversation may not be in this account's home*.
 
 **`s`** asks *Stop api? Its CLI is sent a hangup. A worktree it used is left
-as it is.*, and **`x`** asks *Forget old? Its record goes; the conversation
-stays in the account's home, and rota run 12 --resume <id> still resumes
-it.* Neither touches a worktree, or anything but the CLI and the session's
+as it is.*, and **`x`** asks *Forget fix-tests? Its record goes; the
+conversation stays in the account's home, and rota run 12 --resume <id>
+still resumes it.* Neither touches a worktree, or anything but the CLI and the session's
 record. A session being resumed is not forgotten: *api is being resumed; it
 was not forgotten*. **`c`** copies the folder through the terminal, as the
 login's `c` does, *copied /home/me/api/.claude/worktrees/refactor*, and
@@ -772,8 +774,9 @@ copies no path holding a control character or a bidirectional control,
 which a shell it is pasted into would act on: *the folder's path holds
 characters a terminal acts on; it was not copied*.
 
-**Starting a daemon.** Nothing in the TUI starts a daemon but a new session:
-`n`, and `r` or `m` on a conversation. With none running, one is started on
+**Starting a daemon.** Nothing in Sessions starts a daemon but a new session:
+`n`, and `r` or `m` on a conversation; in Services, `s` and `i` run `rota
+serve start` and `rota serve install`. With none running, one is started on
 its control socket alone, as `rota run --detach` starts one, and said, *started
 the rota daemon for /home/me/.rota (control socket only; rota serve stop
 ends it)*; it runs on after the TUI, a session that then failed to start
@@ -837,7 +840,8 @@ to the organization it was written in with Sonnet 5.5, Haiku 5.5 and Fable
 there, and Claude Code says the next responses may be slower and use more
 tokens.*, and `⏎` moves it only once that is drawn whole. A move ends *moved
 api to #13 home@example.com*, or *api was not moved: …* in the daemon's
-words; one the TUI stopped waiting for, after 100 seconds, *the move of api
+words; one the TUI stopped waiting for, after 100 seconds, or a minute for
+a conversation, *the move of api
 is still running on the server; it shows in the list when done*. A session
 that goes while the picker is open is said, *session api is gone
 (forgotten, or moved elsewhere)*, and `⏎` closes it; one that changes under
@@ -887,7 +891,7 @@ which the watch role may not do*.
 
 ```
 Daemon
-  ● running · pid 4123 · rota 1.4.0-beta.12 · since 18:14 (2h 3m)
+  ● running · pid 4123 · rota 1.4.0-beta.11 · since 18:14 (2h 3m)
   store           /home/me/.rota
   control socket  /home/me/.rota/terminals/ctl.sock
   log             /home/me/.rota/daemon.log
@@ -898,8 +902,8 @@ Addresses
   web             http://box:8787
   ssh             box:2222 · SHA256:Xq3o0Yd1Jz8PcVwL2mN5bR7tK9sF4hG6aE1uI0yT3wQ
 Viewers
-  refactor: ana (control), has the keyboard
-  refactor: bo (watch)
+  refactor: local (control), has the keyboard
+  refactor: w (watch)
 Sinks
   telegram  telegram  ok       sent 12 · last 20:01
   webhook   webhook   failing  sent 3 · last 19:17
@@ -929,7 +933,8 @@ error with when, or *none: [[events.sink]] in server.toml adds one*.
 KiB of its log whose message starts with `terminal `, `keyboard `,
 `invite `, `signed ` or `remote control`, each as `HH:MM message
 key=value…`, cleaned; the older ones are not shown. On a short terminal the
-files go first, then the lines that wrap.
+files go first, then the viewers become a count, then the lines that
+wrap.
 
 | | |
 |---|---|
@@ -1005,7 +1010,7 @@ person the key signs in, so it may do what that person's role allows and
 no more. The header names them, `me · control`. A terminal whose `TERM`
 is `dumb` cannot draw it, and gets what no terminal gets, the list and the
 commands. A watch key is offered nothing that changes or runs anything,
-`⏎` among them, and nothing it types reaches a session. `⏎` opens a held
+Accounts' `⏎` among them, and nothing it types reaches a session. `⏎` opens a held
 session for the person, as `ssh host new` does, and attaches it on the
 channel with the SSH server's chord, the way back saying
 `attach <session>`. The Remote Control row of `e` is read-only there by
@@ -2259,7 +2264,8 @@ another account's copy is newer and goes on from it, what was said there is
 added to the target's own file, so a chat taken to another account and back
 loses nothing; a copy that forked from the target's, taken on separately on
 two accounts, leaves the target's as it is, and rota says where the rest was
-said.
+said. What comes with a claude transcript is in *[Moving a
+chat](#moving-a-chat)*.
 
 A claude conversation that moves to an account in another organization can
 lose its earlier thinking on the way. This is read from Claude Code
@@ -2287,7 +2293,8 @@ it. To keep one where it was written, name that account: `rota run 2 "..."
 --resume <id>`, or `POST /v1/accounts/2/run`. The account is the one `-v`
 names after a run, in the very command it suggests, and the one a reply's
 `account` carries. rota does not yet remember which account wrote a
-conversation, nor keep a resume there by itself.
+conversation, nor keep a run's resume there by itself; a held session's
+does (*[Moving a chat](#moving-a-chat)*).
 
 `resume: "last"` means the most recent session on every provider — it used
 to be codex's word and a literal session id to everyone else. On the command
@@ -3086,12 +3093,13 @@ on, a `reason`:
 | `400` | the body; a move to the account it is on, *session api is on account 13 already*; a folder that is gone, *the folder session api's conversation was in, /home/me/wt, is gone; rota run 12 --resume <id> resumes it from another* |
 | `403` | `env` over TCP; arguments that ask for Remote Control, over TCP: *session api was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach* |
 | `409 running` | resume or forget of a session that is running, *session api is running; only a stopped session is resumed or forgotten*, or that started again meanwhile, *session api started again while the resume was asked for; stop it first* |
-| `409 moving` | a resume, a move or a forget of a session already being resumed or moved, *session api is being resumed or moved already; wait for that to finish*; one that moved or changed conversation meanwhile, *session api moved to account 13 while the move was asked for; ask again* and *session api is on another conversation now; ask again*; and one a stop ended, *a stop by alice ended the resume; the session is stopped* |
-| `409 conversation` | a shell, *a shell has no conversation to resume*; another CLI, *only a Claude Code session resumes: rota knows its conversation from Claude Code's own registry*; a conversation rota never learned, *rota never learned which conversation session api was in; rota run 12 --resume <id> resumes one by its id*; one started `--cloud`, `--remote` or `--teleport`; and a conversation another live or starting session is on, *session docs is on conversation c0ffee11; attach to it, or m moves it* |
+| `409 moving` | a resume, a move or a forget of a session already being resumed or moved, *session api is being resumed or moved already; wait for that to finish*, or being forgotten, *session api is being forgotten*; a live move of a session that ended or is being stopped as it was asked for, *session api ended while the move was asked for; ask again* and *session api is being stopped, so it is not moved*, or asked as the daemon stops, *this server is stopping; session api goes on running as it was, for the next rota daemon*; one that moved or changed conversation meanwhile, *session api moved to account 13 while the move was asked for; ask again* and *session api is on another conversation now; ask again*; and one a stop ended, *a stop by alice ended the resume; the session is stopped* |
+| `409 conversation` | a shell, *a shell has no conversation to resume*; another CLI, *only a Claude Code session resumes: rota knows its conversation from Claude Code's own registry*; a conversation rota never learned, *rota never learned which conversation session api was in; rota run 12 --resume <id> resumes one by its id*; one that is no session id, *session api's conversation, "…", is not a Claude Code session id, so rota does not hand it to --resume*; one started `--cloud`, `--remote` or `--teleport`, *session api was started with --cloud, --remote or --teleport, so its conversation is not on this machine to resume*; and a conversation another live or starting session is on, *session docs is on conversation c0ffee11; attach to it, or m moves it* |
 | `409 provider` | a move to another kind of account, *session api is a claude session and account 3 is a codex account; no CLI can read another's conversation* |
 | `409 confirm` | a move that costs something, asked without `"confirm":true` — see below |
-| `409 not_held` | a server that runs its terminals itself, or a terminal that is not a held session |
-| `409 foreign` | a session whose record this rota cannot read, or one made by a rota it cannot speak to, *session api was made by rota 1.5.0, which this rota can neither resume nor forget; that version can*; and one whose record became unreadable once claimed, *session api's record cannot be read any more, so the resume is not made* |
+| `500` | a transcript that could not be brought to the target, *the conversation c0ffee11 could not be copied to account 13*, or a store that cannot be opened, *the account store could not be opened*; the session is left as it was |
+| `409 not_held` | a server that runs its terminals itself, *this server runs its terminals itself, so it holds no session to resume, move or forget; the rota daemon does that*, or a terminal that is not a held session, *terminal 9a4c1e77b2d05f31 is not a held session; only a held session is resumed, moved or forgotten* |
+| `409 foreign` | a session whose record this rota cannot read, *session api has a record this rota cannot read, so it can neither resume nor forget it; the rota that made it can*, or by its id alone, *session 9a4c1e77b2d05f31's record cannot be read, so this rota can neither resume nor forget it*, or one made by a rota it cannot speak to, *session api was made by rota 1.5.0, which this rota can neither resume nor forget; that version can*; and one whose record became unreadable once claimed, *session api's record cannot be read any more, so the resume is not made* |
 | `409`, `502`, `503` | as `POST /v1/terminals` answers them: a busy or dead account, `max_sessions`, a holder that failed, a server that is stopping |
 
 **Resume** rebuilds the session's arguments rather than replaying them, and
@@ -3140,32 +3148,37 @@ A live session's move is made in place: the CLI is hung up, the session
 stays listed, `resuming` and not `ended`, and every viewer stays attached.
 Typing into it meanwhile, a resize or a send is refused, *session api is
 moving to #13 home@example.com; typing goes on once it has* (`409 moving`
-for a send). Then a holder on the target takes the same id, its output going
+for a send), and a send asked of the old CLI as it was swapped goes into
+neither, *session api moved to another account as the send was asked for;
+send it again*, `409 moving` too. Then a holder on the target takes the same id, its output going
 on from the same offset at the same size, and every viewer is sent `moved`,
 then repainted. The `PATCH` waits for it, and one that does not end in
 about 45 seconds answers `504` *the move is still under way; the session list
 shows how it ends*. A move whose target cannot start leaves the session
 stopped and resumable where it was, `502` *session api was stopped, but
 could not be started on #13 home@example.com: …; r resumes it where it
-was*; a stop meanwhile wins, *a stop by alice ended the move; the session is
+was*, such as *its CLI did not let go of the session in time*; a stop meanwhile wins, *a stop by alice ended the move; the session is
 stopped*; and a daemon that begins to stop meanwhile answers `503` *this
 server is stopping; session api was stopped for its move to #13
-home@example.com and is not started there; r resumes it where it was*, or,
-once the target started, *this server is stopping; session api moved and
-goes on running, for the next rota daemon*.
+home@example.com and is not started there; r resumes it where it was*;
+one that stops as the target starts, *this server is stopping; session api
+was stopped as it started on #13 home@example.com; r resumes it there*;
+or, once the target started, *this server is stopping; session api moved
+and goes on running, for the next rota daemon*.
 
 **A new terminal on a conversation.** `POST /v1/terminals` takes
 `"resume":"<conversation id>"`, a Claude Code session id, the field
 `POST /v1/run` has: the conversation's transcript is brought to the
 account's home first, and `--resume <id>` goes first among the arguments,
 after the guard against Remote Control on an account whose setting is off.
-With no `account`, it goes to the claude account whose own home holds the
-newest copy of it, while that account can be launched and is under its
-limit, and otherwise to the rotation's first claude account that can take
-it; the description says which. It is refused `400` for a shell, *a shell
+With no `account`, it goes to a claude account whose own home holds a copy
+of it, the newest copy first, that can take it now — under its limit, not
+out of credit, not running already and launchable — and otherwise to the
+rotation's first claude account that can; the description says which. It is refused `400` for a shell, *a shell
 has no conversation to resume*, for another CLI's account, *resume names a
 Claude Code conversation; a codex account resumes with its own CLI's
-arguments*, for an id that is none, and beside arguments that pick a
+arguments*, for an id that is none, *resume is a Claude Code session id, and
+"…" is not one*, and beside arguments that pick a
 conversation themselves, *resume picks the conversation; its arguments may
 not pick another (--continue)*, naming the flag. A conversation another live
 or starting session is on is `409 conversation`, *session docs is on
@@ -3192,11 +3205,12 @@ there from the folder the registry reported its conversation in,
 `conversation_cwd`, else `cwd`, so a worktree session resumes where its
 conversation lives; a folder that is gone is refused, naming it, and
 `rota run <account> --resume <id>` resumes it from another. A claude
-conversation's resume or move onto another account copies its transcript
-and the folder Claude Code keeps beside it, `<conversation>/` with its
-subagents' transcripts and stored tool results, adding only files the
-target lacks and never following a link; a grok conversation's folder is
-copied whole.
+conversation's resume or move onto another account, when it brings or
+extends the transcript, also brings the folder Claude Code keeps beside
+it, `<conversation>/` with its subagents' transcripts and stored tool
+results, adding only files the target lacks and never following a link; a
+file that cannot be brought is said, and the resume goes on. A grok
+conversation's folder is copied whole.
 
 The session keeps its id, its name and its arguments as they were stored,
 but they are never replayed as they are. They are rebuilt: `--resume` and
@@ -3217,16 +3231,16 @@ setting is off gets the guard, never one carried over from the old launch.
 A live session keeps its viewers, its size and its id; what its CLI was
 doing in that turn is lost, which is why a live move asks first. A move to
 an account of another organization, or one rota cannot tell, costs Claude's
-earlier thinking with some models, and asks too: *[One vocabulary for four
-CLIs](#one-vocabulary-for-four-clis)* says what Claude Code does. A move that
+earlier thinking with some models, and asks too: *[One field per
+thing](#one-field-per-thing)* says what Claude Code does. A move that
 cannot start on the target leaves the session stopped and resumable where it
 was, and the viewers are given its exit; `r` resumes it there.
 
 A conversation runs in one session at a time: a resume, a move and a new
 terminal on a conversation a live or starting held session is on are each
 refused, *session docs is on conversation c0ffee11; attach to it, or m moves
-it*; `rota run --resume <id> --fork` is how to fork one. A resume names no
-account to stay where it is: a stopped session's resume is on the account it
+it*; `rota run --resume <id> --fork` is how to fork one. A resume need not
+name an account to stay where it is: a stopped session's resume is on the account it
 ran on, and a conversation's on the account whose home holds it while that
 account can take it. And a newer copy wins over an older one: when the
 target's home already holds the conversation and another account's copy is
@@ -3453,10 +3467,14 @@ output: `terminal created` (id, kind, account, by), `terminal attached` and
 (id, by) and `terminal ended` (id, exit); for a held session, `terminal
 adopted` (id, kind, account, pid) when a daemon takes it up, `terminal
 relinked` (id, pid) when its link comes back, `keyboard moved` (id, from,
-to) when it follows its person to another connection, and `terminal sent`
-(id, by, force, answer) for a send, without its text — and, for one that was offered from
-a local terminal, `terminal shared` (id, account, label, pid, mode) and
-`terminal unshared` (id, exit) beside the last of those.
+to) when it follows its person to another connection, `terminal sent`
+(id, by, force, answer) for a send, without its text, `terminal resumed`
+(id, account, by, dropped) and `terminal moved` (id, account, from, by, and
+dropped for a stopped one), with `terminal moving` (id, account, by) before
+a live one — `dropped` counting the saved words a resume left out — and, for
+one that was offered from a local terminal, `terminal shared` (id, account,
+label, pid, mode) and `terminal unshared` (id, exit) beside the last of
+those.
 
 With `record = true`, what each terminal **printed** is appended to
 `<store>/terminals/<id>.out`, up to `record_max_bytes`, with the description
@@ -3634,14 +3652,14 @@ The daemon's own log is `<store>/daemon.log`, or `[server] log_file`. A
 recording, where `[terminal] record` asks for one, is `<id>.out` beside the
 sessions' directories, as for any terminal.
 
-**Four states.** A session is `live` while its holder holds its lock,
+**Five states.** A session is `live` while its holder holds its lock,
 `ended` once the holder recorded how its CLI exited, `interrupted` when the
-holder went without recording it, and `broken` when its record cannot be
-read, and `resuming` for the moments one is started again or moved; a
-stopped claude one can be resumed under its id, moved, or forgotten
-(*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*),
-and it stays listed for `[terminal] keep_stopped`, a week by default, and a holder this rota cannot speak to is listed `live` and not
-attachable. *[A terminal on the server](#a-terminal-on-the-server)* has
+holder went without recording it, `broken` when its record cannot be read,
+and `resuming` for the moments one is started again or moved. A stopped
+claude one can be resumed under its id, moved or forgotten (*[Resuming,
+moving and forgetting](#resuming-moving-and-forgetting)*). A stopped one
+stays listed for `[terminal] keep_stopped`, a week by default, and a holder
+this rota cannot speak to is listed `live` and not attachable. *[A terminal on the server](#a-terminal-on-the-server)* has
 every field and rule. Besides those, a directory a holder never wrote a
 record in goes after an hour, and `keep_stopped` has to be longer than
 nothing: *terminal.keep_stopped must be longer than nothing*.
@@ -4217,7 +4235,10 @@ account (*[Resuming, moving and
 forgetting](#resuming-moving-and-forgetting)*): a resumed one says `was
 resumed on work@x.com (claude) in app`, and a live move ends `is moving to
 home@x.com` on the account it leaves, then starts `moved to home@x.com
-(claude)`.
+(claude)`. A live move that does not get there ends `stopped`, `was stopped
+to move to home@x.com, but could not be started there: ` and why, or `was
+stopped to move to home@x.com, and this server stopped before it started
+there`.
 
 #### The words
 
