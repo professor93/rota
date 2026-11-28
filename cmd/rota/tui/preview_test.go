@@ -269,7 +269,9 @@ func TestThePreviewSaysWhenItsSessionEnds(t *testing.T) {
 		st.output("working")
 		st.doc(client.Doc{Type: "exit", Code: 3})
 		r.follow(t, previewSession("s1", "refactor"))
-		v := r.until(t, "the end", func(v string) bool { return strings.Contains(v, "refactor ended, exit 3") })
+		v := r.until(t, "the end", func(v string) bool {
+			return strings.Contains(v, "refactor ended, exit 3") && strings.Contains(v, "working")
+		})
 		if !strings.Contains(v, "working") {
 			t.Errorf("the ended preview no longer shows the screen:\n%s", v)
 		}
@@ -306,7 +308,7 @@ func TestThePreviewSaysWhenItsSessionEnds(t *testing.T) {
 		if strings.Contains(v, previewLost) || strings.Contains(v, "before") {
 			t.Errorf("the redialled preview still shows the lost link:\n%s", v)
 		}
-		if first.Closes() == 0 {
+		if !previewClosed(first) {
 			t.Error("the lost stream was never closed")
 		}
 	})
@@ -343,6 +345,16 @@ func TestATooLargeSessionIsNotPreviewed(t *testing.T) {
 	}
 }
 
+// A session wider than rota makes one is too large even with few cells.
+func TestAWiderSessionThanAnyIsNotPreviewed(t *testing.T) {
+	st := &fakeStream{T: t, Hi: client.Hello{ID: "s1", Cols: 1001, Rows: 10}}
+	r := previewOn(t, Options{}, st)
+	r.h.w = 60
+	st.output("x")
+	r.follow(t, previewSession("s1", "wide"))
+	r.until(t, "the size", func(v string) bool { return strings.Contains(v, "too large to preview: 1001×10") })
+}
+
 func TestThePreviewClosesWhenTheTabIsHidden(t *testing.T) {
 	st := &fakeStream{T: t, Hi: client.Hello{ID: "s1", Cols: 100, Rows: 30}}
 	r := previewOn(t, Options{}, st)
@@ -350,7 +362,7 @@ func TestThePreviewClosesWhenTheTabIsHidden(t *testing.T) {
 	r.follow(t, previewSession("s1", "api"))
 	r.until(t, "the session", func(v string) bool { return strings.Contains(v, "shown") })
 	run(t, r.h, shownMsg{Place: 10})
-	if st.Closes() == 0 {
+	if !previewClosed(st) {
 		t.Fatal("the stream is still open with the tab hidden")
 	}
 	if v := r.h.p.View(40, 10); v != "" {
@@ -371,7 +383,7 @@ func TestNoColorStripsThePreview(t *testing.T) {
 	st.output("\x1b[1;31mred\x1b[0m \x1b[44mblue\x1b[0m")
 	st.doc(client.Doc{Type: "exit", Code: 1})
 	r.follow(t, previewSession("s1", "api"))
-	v := r.until(t, "the end", func(v string) bool { return strings.Contains(v, "api ended, exit 1") })
+	v := r.until(t, "the end", func(v string) bool { return strings.Contains(v, "api ended, exit 1") && strings.Contains(v, "blue") })
 	if strings.Contains(v, "\x1b") {
 		t.Errorf("an escape is drawn with no colour: %q", v)
 	}
@@ -391,7 +403,7 @@ func TestThePreviewCleansWhatItDraws(t *testing.T) {
 	st.output("\x1b[32mkey " + key + "\x1b[0m")
 	st.doc(client.Doc{Type: "exit", Code: 0})
 	r.follow(t, previewSession("s1", "api"))
-	v := r.until(t, "the end", func(v string) bool { return strings.Contains(v, "api ended") })
+	v := r.until(t, "the end", func(v string) bool { return strings.Contains(v, "api ended") && strings.Contains(v, "key") })
 	if strings.Contains(v, key) {
 		t.Errorf("the key is drawn: %q", v)
 	}

@@ -3,20 +3,15 @@ package tui
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"strings"
-	"sync"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/professor93/rota/cmd/rota/client"
-	"github.com/professor93/rota/cmd/rota/hold"
-	"github.com/professor93/rota/internal/holdwire"
-	"github.com/professor93/rota/internal/vtscan"
 )
 
 // The preview's timings (R13, M8): how long the selection rests before a
@@ -34,13 +29,17 @@ const (
 	previewPendMax = 64 << 10
 )
 
-// previewLost is what the preview says when its link fails other than by
-// the session's end.
-const previewLost = "the preview lost its link; it tries again"
+// What the preview says in its last row: its link failed other than by
+// the session's end, so it dials again; and its screen gave up on what
+// the session printed (hold.Screen's emulator panicked).
+const (
+	previewLost    = "the preview lost its link; it tries again"
+	previewRetired = "the preview cannot draw this session; ⏎ attaches"
+)
 
-// previewMsg says the preview of generation gen has read something to draw,
-// or ended: ended is the line saying its session ended, lost that its link
-// failed. A message of an older generation is let go.
+// previewMsg says the preview of generation gen has a new crop to draw, or
+// ended: ended is the line saying its session ended, lost the line saying
+// its link failed. A message of an older generation is let go.
 type previewMsg struct {
 	gen         int
 	ended, lost string
@@ -56,9 +55,11 @@ type previewRestMsg struct{ gen int }
 // it calls nothing on its stream but Hello, Next and Close: it never types,
 // never resizes and never takes the keyboard.
 //
-// Update and View run on the program's goroutine. The stream is read by a
-// goroutine of its own, started by the command that opens it, which feeds
-// the link's screen; View crops that screen, which has a lock of its own.
+// Update and View run on the program's goroutine and never touch the
+// screen, whose writes can hold its lock for seconds: a reader goroutine
+// writes it, a command crops it into rows, and View draws the last rows
+// cropped. Closing the stream, which may write to its socket, and the
+// screen run on a goroutine of their own.
 type preview struct {
 	e *env
 	// gen is bumped by every follow, close and open, so only what the
@@ -117,13 +118,18 @@ func (p *preview) Update(msg tea.Msg) tea.Cmd {
 		switch {
 		case msg.ended != "":
 			p.ended, p.lost = msg.ended, ""
-		case msg.lost != "":
+		case msg.lost == previewLost:
 			p.lost = msg.lost
 			return p.restIn(previewRedial)
+		case msg.lost != "":
+			// A refusal: dialling again gets the same answer.
+			p.lost = msg.lost
+			return nil
 		default:
 			p.lost = ""
-			return p.link.wait(p.gen)
 		}
+		// An ended link still crops again for a pane of another size.
+		return p.link.wait(p.gen)
 	}
 	return nil
 }
@@ -143,7 +149,7 @@ func (p *preview) open() tea.Cmd {
 	if parent == nil {
 		parent = context.Background()
 	}
-	l := newPreviewLink(parent)
+	l := newPreviewLink(parent, p.e.th.Profile < colorprofile.ANSI)
 	p.link, p.ended = l, ""
 	gen, id, name := p.gen, p.s.ID, p.name
 	return func() (msg tea.Msg) {
@@ -156,7 +162,7 @@ func (p *preview) open() tea.Cmd {
 		st, err := b.Watch(ctx, id)
 		cancel()
 		if err != nil || st == nil {
-			return previewMsg{gen: gen, lost: previewLost}
+			return previewMsg{gen: gen, lost: previewDialFailed(err)}
 		}
 		if !l.start(st, name) {
 			// Closed while it dialled: nobody hears this generation now.
@@ -164,6 +170,19 @@ func (p *preview) open() tea.Cmd {
 		}
 		return l.wait(gen)()
 	}
+}
+
+// previewDialFailed is what a failed watch says: a refusal, a 4xx, in its
+// own words, since dialling again gets it again; anything else is a lost
+// link, dialled again.
+func previewDialFailed(err error) string {
+	var ref *client.Refusal
+	if errors.As(err, &ref) && ref.Status >= 400 && ref.Status < 500 {
+		if say := strings.TrimSpace(clean(ref.Message)); say != "" {
+			return "the preview: " + say
+		}
+	}
+	return previewLost
 }
 
 // close ends the preview's stream, if one is open, and forgets the
@@ -178,292 +197,99 @@ func (p *preview) close() {
 	}
 }
 
-// View draws the preview in width×height: the bottom of the session's
-// screen, moved up only as far as its cursor needs, at the session's own
-// size and cropped, never resized. A line saying the session ended, the
-// link was lost, or the session is too large to keep a screen for takes the
-// last row. Before the rest it draws nothing.
+// View draws the preview in width×height: the last crop of the session's
+// screen, its bottom rows moved up only as far as its cursor needs, at the
+// session's own size, never resized. A line saying the session ended, the
+// link was lost, or no screen is kept takes the last row. Before the rest
+// it draws nothing.
+//
+// It reads only what the link's crop left, under a lock held for nothing
+// else. A pane of another size than that crop's asks for a new one, and is
+// drawn from the old cut or padded until it comes.
 func (p *preview) View(width, height int) string {
 	if width <= 0 || height <= 0 || p.link == nil && p.lost == "" {
 		return ""
 	}
-	var scr *hold.Screen
-	var note string
+	note := p.ended
+	if note == "" {
+		note = p.lost
+	}
+	var rows []string
 	if p.link != nil {
-		var cols, rows int
-		var big bool
-		scr, cols, rows, big = p.link.state()
-		if big {
-			note = fmt.Sprintf("too large to preview: %d×%d; ⏎ attaches", cols, rows)
-		}
-	}
-	switch {
-	case p.ended != "":
-		note = p.ended
-	case p.lost != "":
-		note = previewLost
-	}
-	var lines []string
-	if h := height - min(len(note), 1); scr != nil && h > 0 {
-		lines = p.crop(scr, width, h)
+		var snap previewSnap
+		note, snap = p.link.look(note, width, height)
+		rows = snap.fitted(width, height-min(len(note), 1))
 	}
 	if note != "" {
-		lines = append(lines, p.e.th.Muted.Render(fit(clean(note), width)))
+		rows = append(rows, p.e.th.Muted.Render(fit(clean(note), width)))
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(rows, "\n")
 }
 
-// crop is the window of width×height of scr the preview shows: its bottom
-// rows, moved up only as far as the cursor's row needs, each row padded to
-// width.
-func (p *preview) crop(scr *hold.Screen, width, height int) []string {
-	_, rows := scr.Size()
-	y := max(0, rows-height)
-	if row, _ := scr.Cursor(); row-1 < y {
-		y = max(row-1, 0)
-	}
-	w, ok := scr.Crop(0, y, width, height)
-	if !ok {
+// previewSnap is one crop's rows, each drawn as previewRow gives it, for a
+// pane of width×height.
+type previewSnap struct {
+	rows          []string
+	width, height int
+}
+
+// fitted is the snap's rows for a pane of width×height: as cropped when
+// the sizes agree, else its last height rows, each cut or padded to width.
+func (s previewSnap) fitted(width, height int) []string {
+	if height <= 0 || len(s.rows) == 0 {
 		return nil
 	}
-	out := make([]string, len(w.Rows))
-	for i, r := range w.Rows {
-		out[i] = p.row(string(r), width)
+	rows := s.rows[max(len(s.rows)-height, 0):]
+	if s.width == width {
+		return rows
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = fit(ansi.TruncateWc(r, width, ""), width)
 	}
 	return out
 }
 
-// row is one cropped row, safe to draw and exactly width columns. Its text
-// is what clean gives: a row whose text clean leaves as it is keeps its
-// colours, and any other row is drawn as clean's text, plain, so a key or a
-// character the measures disagree on is never drawn as the session wrote
-// it. With no colour (colorprofile.Ascii) every row is plain.
-func (p *preview) row(r string, width int) string {
-	plain := ansi.Strip(r)
-	c := clean(plain)
-	if p.e.th.Profile < colorprofile.ANSI || c != plain || !previewSGROnly(r) {
+// previewRow is one cropped row, safe to draw and exactly width columns.
+// Its text is what clean gives: a row whose text clean leaves as it is, and
+// whose only escapes set the pen, keeps its colours, and any other row is
+// drawn as clean's text, plain, so a key or a character the measures
+// disagree on is never drawn as the session wrote it. With plain set (no
+// colour, colorprofile.Ascii) every row is plain.
+func previewRow(r string, width int, plain bool) string {
+	text := ansi.Strip(r)
+	c := clean(text)
+	if plain || c != text || !previewSGROnly(r) {
 		return fit(c, width)
 	}
 	return fit(ansi.TruncateWc(r, width, ""), width)
 }
 
-// previewSGROnly says every escape in r is a CSI that sets the pen, as
-// Crop writes them: ESC [ parameters m.
+// previewSGROnly says r is UTF-8 whose only controls are CSIs that set the
+// pen, as Crop writes them: ESC [ parameters m. Any other escape, C0 or C1
+// control, DEL or byte that is not UTF-8 says false.
 func previewSGROnly(r string) bool {
-	for i := 0; i < len(r); i++ {
-		if r[i] != 0x1b {
-			continue
-		}
-		if i+1 >= len(r) || r[i+1] != '[' {
-			return false
-		}
-		j := i + 2
-		for j < len(r) && (r[j] >= '0' && r[j] <= '9' || r[j] == ';' || r[j] == ':') {
-			j++
-		}
-		if j >= len(r) || r[j] != 'm' {
-			return false
-		}
-		i = j
-	}
-	return true
-}
-
-// previewLink is one stream of the preview and the screen it feeds. Its
-// reader goroutine writes the screen and says, through notify, that there
-// is something to draw; done closes when the reader has ended, after ended
-// or lost says how.
-type previewLink struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	notify chan struct{}
-	done   chan struct{}
-
-	mu     sync.Mutex
-	stream termStream
-	screen *hold.Screen // nil before hello, and with none kept
-	// cols and rows are the session's size as last said; big says no
-	// screen is kept for it.
-	cols, rows int
-	big        bool
-	// gone says the preview let the link go: nothing it ends with is said.
-	gone        bool
-	ended, lost string
-	// sent is when a wait last answered.
-	sent time.Time
-}
-
-func newPreviewLink(parent context.Context) *previewLink {
-	ctx, cancel := context.WithCancel(parent)
-	return &previewLink{ctx: ctx, cancel: cancel, notify: make(chan struct{}, 1), done: make(chan struct{})}
-}
-
-// start takes the stream the watch opened, keeps a screen at its hello's
-// size when one fits, and starts reading. It says false, having closed the
-// stream, when the link was let go meanwhile.
-func (l *previewLink) start(st termStream, name string) bool {
-	hi := st.Hello()
-	l.mu.Lock()
-	if l.gone {
-		l.mu.Unlock()
-		_ = st.Close()
-		close(l.done)
-		return false
-	}
-	l.stream = st
-	l.sized(int(hi.Cols), int(hi.Rows))
-	l.mu.Unlock()
-	go l.read(name)
-	return true
-}
-
-// sized follows the session to cols×rows: its screen with it, or none
-// once a screen is no longer kept for it, and a new one once it is again.
-// The caller holds l.mu.
-func (l *previewLink) sized(cols, rows int) {
-	cols, rows = max(cols, 1), max(rows, 1)
-	l.cols, l.rows = cols, rows
-	fits := cols <= holdwire.MaxCols && rows <= holdwire.MaxRows && holdwire.ScreenFits(uint16(cols), uint16(rows))
-	switch {
-	case !fits:
-		if l.screen != nil {
-			l.screen.Close()
-			l.screen = nil
-		}
-		l.big = true
-	case l.screen != nil:
-		l.screen.Resize(cols, rows)
-	default:
-		l.screen, l.big = hold.NewScreen(cols, rows), false
-	}
-}
-
-// state is the screen to crop, the session's size, and whether it is too
-// large for a screen.
-func (l *previewLink) state() (scr *hold.Screen, cols, rows int, big bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.screen, l.cols, l.rows, l.big
-}
-
-// read reads the stream until it ends, feeding the screen as phase 2's
-// attach view feeds its own: each burst cut at the scanner's last ground
-// point, what follows kept for the next, with one budget of repeats per
-// burst. An exit document ends it; so does io.EOF.
-func (l *previewLink) read(name string) {
-	defer close(l.done)
-	defer func() { _ = l.stream.Close() }()
-	scan := vtscan.NewScanner()
-	var pend []byte
-	flush := func() {
-		if scr, _, _, _ := l.state(); scr != nil && len(pend) > 0 {
-			scr.Write(pend)
-		}
-		pend = pend[:0]
-	}
-	for {
-		f, err := l.stream.Next()
+	for i := 0; i < len(r); {
+		c, n := utf8.DecodeRuneInString(r[i:])
 		switch {
-		case errors.Is(err, io.EOF):
-			l.finish(name+" ended", "")
-			return
-		case err != nil:
-			l.finish("", previewLost)
-			return
-		case f.Doc != nil:
-			switch f.Doc.Type {
-			case "resized", "repaint":
-				if f.Doc.Cols > 0 && f.Doc.Rows > 0 {
-					// What came before the new size is drawn at the old.
-					flush()
-					l.mu.Lock()
-					l.sized(int(f.Doc.Cols), int(f.Doc.Rows))
-					l.mu.Unlock()
-				}
-			case "exit":
-				l.finish(fmt.Sprintf("%s ended, exit %d", name, f.Doc.Code), "")
-				return
+		case c == 0x1b:
+			j := i + 1
+			if j >= len(r) || r[j] != '[' {
+				return false
 			}
-		case len(f.Output) > 0:
-			res := scan.Feed(f.Output)
-			if scr, _, _, _ := l.state(); scr != nil {
-				scr.Refill()
-				if res.Ground >= 0 {
-					scr.Write(pend)
-					scr.Write(f.Output[:res.Ground])
-					pend = append(pend[:0], f.Output[res.Ground:]...)
-				} else {
-					pend = append(pend, f.Output...)
-				}
-				if len(pend) > previewPendMax {
-					flush()
-				}
+			j++
+			for j < len(r) && (r[j] >= '0' && r[j] <= '9' || r[j] == ';' || r[j] == ':') {
+				j++
 			}
-		}
-		l.poke()
-	}
-}
-
-// finish keeps how the reader ended, unless the preview let the link go.
-func (l *previewLink) finish(ended, lost string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.gone {
-		l.ended, l.lost = ended, lost
-	}
-}
-
-// poke says there is something to draw; one waiting is enough.
-func (l *previewLink) poke() {
-	select {
-	case l.notify <- struct{}{}:
-	default:
-	}
-}
-
-// wait is a command that answers once the reader has something to draw,
-// at most every previewEvery, or has ended.
-func (l *previewLink) wait(gen int) tea.Cmd {
-	return func() tea.Msg {
-		select {
-		case <-l.notify:
-		case <-l.done:
-		}
-		l.mu.Lock()
-		next := l.sent.Add(previewEvery)
-		l.mu.Unlock()
-		if d := time.Until(next); d > 0 {
-			t := time.NewTimer(d)
-			select {
-			case <-t.C:
-			case <-l.done:
+			if j >= len(r) || r[j] != 'm' {
+				return false
 			}
-			t.Stop()
+			i = j + 1
+			continue
+		case c == utf8.RuneError && n == 1, c < 0x20, c >= 0x7f && c < 0xa0:
+			return false
 		}
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.sent = time.Now()
-		select {
-		case <-l.done:
-			return previewMsg{gen: gen, ended: l.ended, lost: l.lost}
-		default:
-			return previewMsg{gen: gen}
-		}
+		i += n
 	}
-}
-
-// shut lets the link go: its stream is closed, which ends the reader, and
-// its screen with it.
-func (l *previewLink) shut() {
-	l.mu.Lock()
-	l.gone = true
-	st, scr := l.stream, l.screen
-	l.mu.Unlock()
-	l.cancel()
-	if st != nil {
-		_ = st.Close()
-	}
-	if scr != nil {
-		scr.Close()
-	}
+	return true
 }
