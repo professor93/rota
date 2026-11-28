@@ -156,9 +156,11 @@ func (ts *termSession) takeOver(code int) (next bool) {
 	// which every later resume, move and forget reads.
 	var follow *rota.Account
 	var followCwd string
-	// halt answers a move a stop or this server's stopping ended. A stop is
-	// said as that person's, by finish; a session this server let go of is
-	// said here, since nothing after this does.
+	// halt answers a move a stop or this server's stopping ended, and says
+	// the life that ended here, once: a stop as that person's, and this
+	// server's stopping as a move it stopped before the target started. A
+	// target holder that got as far as writing the session's record put it
+	// there, and the answer says so.
 	halt := func(err error) bool {
 		ts.mu.Lock()
 		left, cancel := ts.left, hand.cancel
@@ -166,6 +168,10 @@ func (ts *termSession) takeOver(code int) (next bool) {
 		if left && cancel == "" {
 			ts.heldHandoverSay(code, interrupted, whyStopped, "was stopped to move to "+p.to.Label()+
 				", and this server stopped before it started there", follow, followCwd)
+			if follow != nil {
+				err = refuse(http.StatusServiceUnavailable, "this server is stopping; session "+p.name+
+					" was stopped as it started on "+heldMoveWho(follow)+"; r resumes it there")
+			}
 		} else {
 			ts.heldHandoverSay(code, interrupted, "", "", follow, followCwd) // stopped by that person
 		}
