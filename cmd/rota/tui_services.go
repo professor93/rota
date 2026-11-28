@@ -481,19 +481,31 @@ var tuiServicesQuote = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 // The shapes tuiServicesUnsecret takes out, wherever they start: wire's
 // credential (sk-ant- and 16 key characters) with nothing asked of what
 // comes before it, and what is left of one whose first letters something
-// took, ant- and 20 key characters.
+// took, ant- and 20 key characters among which a digit, _ or a capital
+// stands, as in every key and in no run of plain words. Besides, the other
+// providers' keys as the API's events take them out (api's otherSecret):
+// an OpenAI key (sk-, sk-proj-…) or an xAI key (xai-…) standing as a word
+// of its own.
 var (
-	tuiServicesKey     = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)
-	tuiServicesKeyTail = regexp.MustCompile(`ant-[A-Za-z0-9_-]{20,}`)
+	tuiServicesKey      = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)
+	tuiServicesKeyTail  = regexp.MustCompile(`ant-[A-Za-z0-9_-]{20,}`)
+	tuiServicesKeyOther = regexp.MustCompile(`(^|[^A-Za-z0-9])(sk|xai)-[A-Za-z0-9_-]{16,}`)
 )
 
 // tuiServicesUnsecret is s with every credential taken out, in
 // wire.Unsecret's words, whatever character stands before it: a letter a
 // joiner or an escape left there does not make one a word of something
-// else's. A long run after ant- is taken for one too.
+// else's. A long run after ant- with a digit, _ or a capital in it is taken
+// for one too, and so are an OpenAI and an xAI key.
 func tuiServicesUnsecret(s string) string {
 	s = tuiServicesKey.ReplaceAllString(s, "sk-ant-[not repeated]")
-	return tuiServicesKeyTail.ReplaceAllString(s, "ant-[not repeated]")
+	s = tuiServicesKeyTail.ReplaceAllStringFunc(s, func(run string) string {
+		if strings.ContainsFunc(run[len("ant-"):], func(r rune) bool { return r == '_' || unicode.IsDigit(r) || unicode.IsUpper(r) }) {
+			return "ant-[not repeated]"
+		}
+		return run
+	})
+	return tuiServicesKeyOther.ReplaceAllString(s, "${1}${2}-[not repeated]")
 }
 
 // tuiServicesClean is s on one line with nothing a terminal would act on: a

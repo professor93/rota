@@ -537,6 +537,55 @@ func TestEveryShapeBeforeAKeyIsTakenOut(t *testing.T) {
 	if s := tuiServicesUnsecret("task-ant-colony sk-ant-short"); s != "task-ant-colony sk-ant-short" {
 		t.Fatalf("what is no key was taken out: %q", s)
 	}
+	// A key too short for the ant- pass, right after a letter: only the
+	// first pass, which asks nothing of what stands before, takes it out.
+	if s := tuiServicesUnsecret("xsk-ant-AAAAAAAAAAAAAAAA"); s != "xsk-ant-[not repeated]" {
+		t.Fatalf("a short key after a letter: %q", s)
+	}
+	// Words are words: a run after ant- of lower-case letters and dashes
+	// alone is kept, one with a digit, _ or a capital is not.
+	for _, words := range []string{"assistant-for-the-frontend-team", "distant-early-warning-system-now"} {
+		if s := tuiServicesUnsecret(words); s != words {
+			t.Fatalf("%q was taken for a key: %q", words, s)
+		}
+	}
+	for _, run := range []string{"ant-abcdefghijklmnopqrs1", "ant-abcdefghijklmnopqrs_", "ant-abcdefghijklmnopqrsT"} {
+		if s := tuiServicesUnsecret(run); s != "ant-[not repeated]" {
+			t.Fatalf("%q was kept: %q", run, s)
+		}
+	}
+}
+
+// The other providers' keys are taken out of the audit too, as the API's
+// events take them out: an OpenAI key, a project one, and an xAI key, each
+// as a word of its own, and nothing that only contains the letters.
+func TestTheAuditTailTakesOutTheOtherProvidersKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(f, nil)).With("pid", 1)
+	log.Info("terminal shared", "label", "sk-ABCDEFGHIJKLMNOPQRST1234")
+	log.Info("terminal shared", "label", "my sk-proj-ABCDEFGHIJKLMNOP_1234 key")
+	log.Info("terminal shared", "label", "\x1b[1mxai-ABCDEFGHIJKLMNOPQRST")
+	log.Info("terminal shared", "label", "risk-free-and-tasks-are-fine")
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, l := range auditTail(path, 20) {
+		texts = append(texts, l.Text)
+	}
+	want := []string{
+		"terminal shared label=sk-[not repeated]",
+		`terminal shared label="my sk-[not repeated] key"`,
+		`terminal shared label=" xai-[not repeated]"`,
+		"terminal shared label=risk-free-and-tasks-are-fine",
+	}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("got %q\nwant %q", texts, want)
+	}
 }
 
 // The outcome of a sink test is the tab's own type, one for one.
