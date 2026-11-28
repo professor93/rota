@@ -564,7 +564,7 @@ func TestCopyGivesTheWorktree(t *testing.T) {
 		ok         bool
 	}{
 		{"emoji", "/home/me/🚀 launch", true},
-		{"zwj", "/home/me/👨‍👩‍👧 notes", true},
+		{"zwj", "/home/me/👨\u200d👩\u200d👧 notes", true},
 		{"scripts", "/home/me/日本語/हिन्दी/عربي", true},
 		{"newline", "/home/me/x\nrm -rf ~", false},
 		{"escape", "/home/me/\x1b]52;c;aGk=\x07y", false},

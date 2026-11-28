@@ -290,8 +290,8 @@ func TestTextKeysInEveryArrangement(t *testing.T) {
 		{"the key as an OSC 8 link's text", "\x1b]8;;https://e.com\x1b\\" + key + "\x1b]8;;\x1b\\"},
 		{"the key in an OSC 8 link's URL", "\x1b]8;;https://e.com/?k=" + key + "\x1b\\link\x1b]8;;\x1b\\"},
 		{"DCS holding the key, ST as C1", "\u0090q" + key + "\u009cafter"},
-		{"ZWSP inside the prefix", "refused sk-​ant-api03-" + textBody},
-		{"VS16 inside the prefix", "refused sk-️ant-api03-" + textBody},
+		{"ZWSP inside the prefix", "refused sk-\u200bant-api03-" + textBody},
+		{"VS16 inside the prefix", "refused sk-\ufe0fant-api03-" + textBody},
 	} {
 		if out := clean(c.in); textLeaks(out) {
 			t.Errorf("%s: clean(%q) = %q shows the key", c.name, c.in, out)
@@ -421,7 +421,7 @@ func TestTextRedactIsWireUnsecret(t *testing.T) {
 func TestTextEscapesNeverLeaveAControl(t *testing.T) {
 	alpha := []string{"\x1b", "[", "]", "P", "X", "^", "_", "\\", "\x07", "\u009b", "\x9b", "\u009d", "\u009c", "\x9c", "\u0090",
 		"0", "1", ";", "?", " ", "-", "m", "s", "k", "a", "n", "t", "A", "sk-ant-", "api03-", "AAAAAAAA", "AAAAAAAAAAAAAAAA",
-		"é", "日", "‍", "️", "\xff", "\x00", "\n", "(", "B", "7", "ൎ", "ᄀ", "ᅡ", "👨"}
+		"é", "日", "\u200d", "\ufe0f", "\xff", "\x00", "\n", "(", "B", "7", "ൎ", "ᄀ", "ᅡ", "👨"}
 	r := rand.New(rand.NewPCG(3, 4))
 	for range 50000 {
 		var b strings.Builder

@@ -204,7 +204,7 @@ func accountsCut(s string, at int) (head, rest string, ok bool) {
 
 func TestALabelNeverEscapesItsCell(t *testing.T) {
 	const key = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	labels := []string{"\x1b[2Jevil", "日本語のアカウント", "👨‍👩‍👧 family",
+	labels := []string{"\x1b[2Jevil", "日本語のアカウント", "👨\u200d👩\u200d👧 family",
 		"\u009b31m" + strings.Repeat("a label far too long for any cell ", 4), "p"}
 	rows := accountsThree()
 	rows = append(rows, wire.Account{ID: 4, Provider: "claude\x1b[31m", Status: "reauth", Order: 4, Metered: true,

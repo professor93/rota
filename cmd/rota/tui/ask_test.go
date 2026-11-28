@@ -678,7 +678,7 @@ func TestAskDrawsNoCommandsAndNoKeys(t *testing.T) {
 			return Listing{Default: 1, Accounts: []wire.Account{{ID: 1, Provider: "claude", Email: "\x1b[2Jevil@x"}}}, nil
 		},
 		AskFn: func(_ context.Context, _ Question, each func(message.Event)) (wire.End, error) {
-			each(message.Event{Type: "text", Text: "a\x1b]0;title\x07b and " + key + " 日本語のアカウント 👨‍👩‍👧 family"})
+			each(message.Event{Type: "text", Text: "a\x1b]0;title\x07b and " + key + " 日本語のアカウント 👨\u200d👩\u200d👧 family"})
 			each(message.Event{Type: "text", Text: "\nglued\x1b[2J" + key})
 			each(message.Event{Type: "tool", Tool: "\x1b[31mBash"})
 			return wire.End{Type: "done", Error: "\x1b[2J bad key " + key}, nil

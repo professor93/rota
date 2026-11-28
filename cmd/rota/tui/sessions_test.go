@@ -335,7 +335,7 @@ func TestTheDaemonStoppingSaysSo(t *testing.T) {
 }
 
 func TestANameNeverEscapesItsCell(t *testing.T) {
-	names := []string{"\x1b[2Jevil", "日本語のセッション", "👨‍👩‍👧 x", "\u009b31m" + strings.Repeat("a name far too long ", 4)}
+	names := []string{"\x1b[2Jevil", "日本語のセッション", "👨\u200d👩\u200d👧 x", "\u009b31m" + strings.Repeat("a name far too long ", 4)}
 	list := sessionsFixture()
 	for i := range list {
 		list[i].Name = names[i]
