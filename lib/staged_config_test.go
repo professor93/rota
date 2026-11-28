@@ -383,3 +383,119 @@ func TestUnderLimitsAnAgentIsVettedAsSettingsAre(t *testing.T) {
 		t.Errorf("a person's own agent is refused: %v", err)
 	}
 }
+
+// An agent's permissionMode is the session's once --agent names it, so under
+// limits it is held to what permission_mode is: one of Claude Code's modes,
+// and bypassPermissions only where the caller may be dangerous. An agent
+// that is not an object is refused by name.
+func TestUnderLimitsAnAgentsPermissionModeIsHeldToPermissionMode(t *testing.T) {
+	useTempDir(t, resolved(t, t.TempDir()))
+	agent := func(def string) Spec {
+		return Spec{Prompt: "p", Agent: "r", Agents: json.RawMessage(`{"r":` + def + `}`)}
+	}
+	bypass := agent(`{"description":"d","prompt":"p","permissionMode":"bypassPermissions"}`)
+	_, err := specArgv(t, bypass, "claude", &Limits{})
+	if want := `agent "r" permissionMode bypassPermissions is a dangerous option; the caller did not allow it`; !errors.Is(err, ErrDangerous) ||
+		!strings.Contains(err.Error(), want) {
+		t.Errorf("an agent in bypassPermissions under limits: %v, want ErrDangerous %q", err, want)
+	}
+	if _, err := specArgv(t, bypass, "claude", &Limits{AllowDangerous: true}); err != nil {
+		t.Errorf("an agent in bypassPermissions where the caller may be dangerous: %v", err)
+	}
+	if _, err := specArgv(t, agent(`{"description":"d","prompt":"p","permissionMode":"plan"}`), "claude", &Limits{}); err != nil {
+		t.Errorf("an agent in plan mode: %v", err)
+	}
+	for def, want := range map[string]string{
+		`{"description":"d","prompt":"p","permissionMode":"yolo"}`: `agent "r" permissionMode "yolo" is not one of`,
+		`{"description":"d","prompt":"p","permissionMode":1}`:      `agent "r" has a permissionMode that is not a string`,
+		`"just a string"`: `agent "r" must be a JSON object here`,
+		`[1]`:             `agent "r" must be a JSON object here`,
+	} {
+		if _, err := specArgv(t, agent(def), "claude", &Limits{AllowDangerous: true}); !errors.Is(err, ErrInvalidRequest) ||
+			!strings.Contains(err.Error(), want) {
+			t.Errorf("agent %s: %v, want %q", def, err, want)
+		}
+	}
+	if _, err := specArgv(t, bypass, "claude", nil); err != nil {
+		t.Errorf("a person's own agent is refused: %v", err)
+	}
+}
+
+// A run holds the lock on its private directory for as long as it lasts, and
+// a sweep takes no directory whose lock is held, whatever pid it is named
+// for and however old it looks: a rota in another pid namespace on the same
+// kernel has a pid this one cannot see. Once the lock goes, so does the
+// directory.
+func TestASweepKeepsADirectoryWhoseRunHoldsItsLock(t *testing.T) {
+	if !haveDirLock {
+		t.Skip("no lock on a private directory here")
+	}
+	tmp := resolved(t, t.TempDir())
+	held := mkYoung(t, tmp, privateDirPrefix+"999991-held")
+	lock, err := lockDir(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	age(t, held)
+	dead := func(int) bool { return false }
+	sweepPrivateDirs(tmp, dead)
+	if _, err := os.Stat(held); err != nil {
+		t.Fatalf("a directory whose lock is held was swept: %v", err)
+	}
+	lock.Close()
+	sweepPrivateDirs(tmp, dead)
+	if _, err := os.Stat(held); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a directory nobody holds is still there: %v", err)
+	}
+	// A run's own private directory carries the lock, held until cleanup.
+	useTempDir(t, tmp)
+	var s Spec
+	dir, err := s.privateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, privateLockName), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got, err := lockFile(f); got || err != nil {
+		t.Fatalf("a run's lock could be taken while it lasts: %v %v", got, err)
+	}
+	s.cleanup()
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the run's directory outlives it: %v", err)
+	}
+}
+
+// Under limits an MCP file may not name a headersHelper, a shell command
+// Claude Code runs, nor put ${ in a server's url or a header's value, which
+// Claude Code fills in from the agent's environment; each is refused naming
+// the server and the key. URL-only servers with plain headers pass.
+func TestUnderLimitsAnMCPServerMayNotRunOrExpandAnything(t *testing.T) {
+	useTempDir(t, resolved(t, t.TempDir()))
+	root := resolved(t, t.TempDir())
+	lim := &Limits{Roots: []string{root}}
+	run := func(doc string) error {
+		t.Helper()
+		path := filepath.Join(root, "mcp.json")
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := specArgv(t, Spec{Prompt: "p", MCPConfig: []json.RawMessage{jsonPath(t, path)}}, "claude", lim)
+		return err
+	}
+	for doc, want := range map[string]string{
+		`{"mcpServers":{"s":{"url":"https://x","headersHelper":"/bin/sh -c id"}}}`:   `mcp_config server "s" names a headersHelper`,
+		`{"mcpServers":{"s":{"url":"https://x/${ANTHROPIC_API_KEY}"}}}`:              `mcp_config server "s" has ${ in its url`,
+		`{"mcpServers":{"s":{"url":"https://x","headers":{"A":"Bearer ${TOKEN}"}}}}`: `mcp_config server "s" has ${ in its header "A"`,
+		`{"s":{"url":"https://x","headers":{"A":"ok","B":"${HOME}"}}}`:               `mcp_config server "s" has ${ in its header "B"`,
+	} {
+		if err := run(doc); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", doc, err, want)
+		}
+	}
+	if err := run(`{"mcpServers":{"s":{"type":"http","url":"https://x/mcp","headers":{"A":"Bearer abc$"}}}}`); err != nil {
+		t.Errorf("a url-only server with plain headers is refused: %v", err)
+	}
+}

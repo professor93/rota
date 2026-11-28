@@ -5053,8 +5053,8 @@ it, and keeping a deny-list current across vendor releases is a game rota
 loses. **An inline MCP document, and settings carrying those keys** —
 Claude Code's settings may carry an `env` block and an MCP server is a
 command line with an environment, either of which sends the OAuth token
-wherever the request likes; a *path* to an MCP file of URL-only servers is
-still accepted. **Plugin URLs** — a plugin is code fetched from
+wherever the request likes; a *path* to an MCP file of URL-only servers,
+with nothing in them to run or expand, is still accepted. **Plugin URLs** — a plugin is code fetched from
 wherever the URL points, and a plugin carries hooks, which are the commands
 the settings gate above exists to refuse; `plugin_dirs` inside a `--root`
 stays, because that is content the operator chose. **Config overrides**
@@ -5093,9 +5093,12 @@ it. The directory is made in the system's temporary directory, named for the
 process that made it, and never under `scratch_dir`, a request's own field
 that another user might be able to write in. It goes when the run ends,
 however it ends, and one a killed rota left is swept by the next run that
-makes one, once it is more than an hour old: a rota in another pid namespace
-that shares the temporary directory has a pid this one cannot see. Handed
-the caller's path, Claude Code would read the file again
+makes one, once it is more than an hour old and nobody holds its lock. A run
+holds a lock on a file in its directory for as long as it lasts, which the
+kernel lets go when the process ends however it ends, so a rota in another
+pid namespace on the same kernel, whose pid this one cannot see, keeps its
+directory; on Windows, which has no such lock here, the pid and the age
+decide. Handed the caller's path, Claude Code would read the file again
 later, after it could have been rewritten with the keys the vet refuses;
 handed the document on its command line, it would be in the process table
 for every user on the machine to read, and a large one could pass the limit
@@ -5104,19 +5107,34 @@ on a command line's length.
 Under limits, `settings` is a JSON object or the path to a settings file,
 `agents` a JSON object, and each `mcp_config` the path to a file; anything
 else, `true` or `123` or an empty string, is `400`, since Claude Code would
-read it as the path of a file nobody checked: *settings must be a JSON object
-or the path to a settings file here: Claude Code would read anything else as
-a path nothing has checked*, *agents must be a JSON object here: Claude Code
-would read anything else as a path nothing has checked* and *mcp_config must
-be a path here: Claude Code would read anything else as a path nothing has
-checked*. A `null` `settings` or `agents` is the field not given. An agent
-definition is vetted as settings are: one that carries a key the settings
-gate refuses, or `hooks` or `mcpServers` of its own, which Claude Code runs
-as commands and servers with the agent's environment, is `400` *agent "name"
-may not carry "hooks" here: it would give the agent an environment, a program
-or a server rota did not choose*, with the agent's name and the key. An
-operator's own settings keys replace the refused ones for agents too, but
-never `hooks` or `mcpServers`. Without limits, at a person's own terminal,
+read it as the path of a file nobody checked, or refuse it: *settings must be
+a JSON object or the path to a settings file here: Claude Code would read
+anything else as a path nothing has checked*, *agents must be a JSON object
+here: Claude Code would read anything else as a path nothing has checked, or
+refuse it* and *mcp_config must be a path here: Claude Code would read
+anything else as a path nothing has checked, or refuse it*. A `null`
+`settings` or `agents` is the field not given. An agent definition is vetted
+as settings are. One that is not a JSON object is `400` *agent "name" must
+be a JSON object here: an agent definition is one, and anything else is not
+vetted*. One that carries a key the settings gate refuses, or `hooks` or
+`mcpServers` of its own, which Claude Code runs as commands and servers with
+the agent's environment, is `400` *agent "name" may not carry "hooks" here:
+it would give the agent an environment, a program or a server rota did not
+choose*, with the agent's name and the key. An operator's own settings keys
+replace the refused ones for agents too, but never `hooks` or `mcpServers`.
+An agent's `permissionMode` becomes the whole session's once `agent` names
+it, so it is held to what `permission_mode` is: one of Claude Code's modes,
+or `400`, and `bypassPermissions` only with `--allow-dangerous`, otherwise
+`403` *agent "name" permissionMode bypassPermissions is a dangerous option;
+the caller did not allow it*. An MCP file's server may not name a
+`headersHelper`, a shell command Claude Code runs for its headers, nor put
+`${` in its `url` or a header's value, which Claude Code fills in from the
+agent's environment, the token's included: `400` *mcp_config server "name"
+names a headersHelper: it is a shell command Claude Code runs with the
+agent's environment, which is not available here*, *mcp_config server "name"
+has ${ in its url: Claude Code fills it in from the agent's environment,
+which is not available here*, or the same *in its header "name"*. Without
+limits, at a person's own terminal,
 every value reaches Claude Code as it was given.
 
 rota's own secrets never reach the agent: `ROTA_TOKEN` and `ROTA_HOME` are

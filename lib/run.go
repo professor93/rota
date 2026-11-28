@@ -198,6 +198,9 @@ type Spec struct {
 	// private is the directory, one of scratch, that a run under limits
 	// hands the CLI its vetted config documents in (privateDir).
 	private string
+	// privateLock holds the lock on private for as long as the run lasts,
+	// so that no sweep takes it away (sweepPrivateDirs).
+	privateLock *os.File
 }
 
 // Limits is what a caller allows a Spec to ask for. A nil Limits allows
@@ -748,7 +751,7 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 		// Neither a document nor a path: Claude Code would take it for a
 		// path nothing has checked, as it would such settings.
 		return failf(ErrInvalidRequest,
-			"mcp_config must be a path here: Claude Code would read anything else as a path nothing has checked")
+			"mcp_config must be a path here: Claude Code would read anything else as a path nothing has checked, or refuse it")
 	}
 	// Which settings files on the machine a run may read is the operator's
 	// call, not the caller's: nil and the explicit empty list pass, anything
@@ -814,12 +817,27 @@ func vetAgents(doc map[string]json.RawMessage, lim *Limits) error {
 	for _, name := range slices.Sorted(maps.Keys(doc)) {
 		def := inlineObject(doc[name])
 		if def == nil {
-			continue
+			return failf(ErrInvalidRequest,
+				"agent %q must be a JSON object here: an agent definition is one, and anything else is not vetted", name)
 		}
 		for _, key := range slices.Concat(agentDenyKeys, lim.settingsDeny()) {
 			if _, found := def[key]; found {
 				return failf(ErrInvalidRequest,
 					"agent %q may not carry %q here: it would give the agent an environment, a program or a server rota did not choose", name, key)
+			}
+		}
+		// An agent's permissionMode is the whole session's once --agent
+		// names it, so it is held to what permission_mode is.
+		if raw, found := def["permissionMode"]; found {
+			var mode string
+			if decodeLenient(raw, &mode) != nil {
+				return failf(ErrInvalidRequest, "agent %q has a permissionMode that is not a string", name)
+			}
+			if !slices.Contains(permModes, mode) {
+				return failf(ErrInvalidRequest, "agent %q permissionMode %q is not one of: %s", name, mode, strings.Join(permModes, ", "))
+			}
+			if mode == "bypassPermissions" && !lim.AllowDangerous {
+				return failf(ErrDangerous, "agent %q permissionMode bypassPermissions is a dangerous option; the caller did not allow it", name)
 			}
 		}
 	}
@@ -948,9 +966,32 @@ func (s *Spec) privateDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.private = dir
+	lock, err := lockDir(dir)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	s.private, s.privateLock = dir, lock
 	s.scratch = append(s.scratch, dir)
 	return dir, nil
+}
+
+// privateLockName is the file in a private directory its run holds a lock
+// on for as long as it lasts (lockDir).
+const privateLockName = ".lock"
+
+// lockDir creates the lock file in a new private directory and takes the
+// lock, which the returned file holds until it is closed.
+func lockDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, privateLockName), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if got, err := lockFile(f); !got {
+		f.Close()
+		return nil, errors.Join(errors.New("the lock on a new private directory is taken"), err)
+	}
+	return f, nil
 }
 
 // privateDirsSwept is the temporary directories swept already by this
@@ -960,8 +1001,9 @@ var privateDirsSwept sync.Map
 // sweepPrivateDirs takes away the private directories that processes which
 // have ended left in tmp, a rota killed before its run could clean up: a
 // directory of this user's, named for a pid that is not alive and not this
-// process's, and older than privateDirAge. Anything else, another user's, a
-// link or a young one, is left alone.
+// process's, older than privateDirAge, and whose lock no run holds
+// (sweepUnlocked). Anything else, another user's, a link, a young one or a
+// locked one, is left alone.
 func sweepPrivateDirs(tmp string, alive func(int) bool) {
 	entries, _ := os.ReadDir(tmp)
 	for _, e := range entries {
@@ -978,29 +1020,56 @@ func sweepPrivateDirs(tmp string, alive func(int) bool) {
 		if fi, err := os.Lstat(path); err != nil || !fi.IsDir() || !ownedByMe(fi) || time.Since(fi.ModTime()) < privateDirAge {
 			continue
 		}
+		sweepUnlocked(path)
+	}
+}
+
+// sweepUnlocked removes a private directory unless a run still holds the
+// lock on it: the lock is taken first, without waiting, and held while the
+// directory goes. A directory with no lock file in it has no run left to
+// hold one.
+func sweepUnlocked(path string) {
+	if !haveDirLock {
+		os.RemoveAll(path)
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(path, privateLockName), os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			os.RemoveAll(path)
+		}
+		return
+	}
+	defer f.Close()
+	if got, _ := lockFile(f); got {
 		os.RemoveAll(path)
 	}
 }
 
 // privateDirAge is how old a private directory of a dead pid must be before
 // it is swept. A run writes its files there as it starts and touches nothing
-// after, so the directory's own time is when it was made; and a rota in
-// another pid namespace that shares the temporary directory has a pid this
-// process cannot see, which only the age keeps its live run's files from.
+// after, so the directory's own time is when it was made. A rota in another
+// pid namespace that shares the temporary directory has a pid this process
+// cannot see: the lock keeps its live run's files where there is one, and
+// the age where there is none, Windows.
 const privateDirAge = time.Hour
 
 // isNull reports whether a JSON value is null.
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
 
 // vetMCPServers refuses any server entry that names a command or an
-// environment, wherever the document keeps its servers.
+// environment, wherever the document keeps its servers: a command, its args
+// or env, a headersHelper, which is a shell command Claude Code runs for the
+// server's headers, and a ${ in its url or a header's value, which Claude
+// Code expands from the agent's environment, the token's included, and
+// sends to the server.
 func vetMCPServers(doc map[string]json.RawMessage) error {
 	servers := doc
 	if raw, ok := doc["mcpServers"]; ok {
 		servers = inlineObject(raw)
 	}
-	for name, raw := range servers {
-		entry := inlineObject(raw)
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		entry := inlineObject(servers[name])
 		if entry == nil {
 			continue
 		}
@@ -1008,6 +1077,28 @@ func vetMCPServers(doc map[string]json.RawMessage) error {
 			if _, found := entry[banned]; found {
 				return failf(ErrInvalidRequest,
 					"mcp_config server %q names a %s: a server that runs a program is a command line with an environment of its own, which is not available here", name, banned)
+			}
+		}
+		if _, found := entry["headersHelper"]; found {
+			return failf(ErrInvalidRequest,
+				"mcp_config server %q names a headersHelper: it is a shell command Claude Code runs with the agent's environment, which is not available here", name)
+		}
+		expands := func(raw json.RawMessage) bool {
+			var v string
+			if decodeLenient(raw, &v) != nil {
+				v = string(raw)
+			}
+			return strings.Contains(v, "${")
+		}
+		if raw, found := entry["url"]; found && expands(raw) {
+			return failf(ErrInvalidRequest,
+				"mcp_config server %q has ${ in its url: Claude Code fills it in from the agent's environment, which is not available here", name)
+		}
+		headers := inlineObject(entry["headers"])
+		for _, h := range slices.Sorted(maps.Keys(headers)) {
+			if expands(headers[h]) {
+				return failf(ErrInvalidRequest,
+					"mcp_config server %q has ${ in its header %q: Claude Code fills it in from the agent's environment, which is not available here", name, h)
 			}
 		}
 	}
@@ -1200,7 +1291,7 @@ func (s *Spec) claudeArgv(model, effort string, lim *Limits, mediated bool) ([]s
 		doc := inlineObject(s.Agents)
 		if doc == nil {
 			return nil, failf(ErrInvalidRequest,
-				"agents must be a JSON object here: Claude Code would read anything else as a path nothing has checked")
+				"agents must be a JSON object here: Claude Code would read anything else as a path nothing has checked, or refuse it")
 		}
 		if err := vetAgents(doc, lim); err != nil {
 			return nil, err
@@ -1594,10 +1685,14 @@ func (s *Spec) temp(pattern string, data []byte) (string, error) {
 // cleanup removes whatever Argv staged, the private directory with what is
 // in it included.
 func (s *Spec) cleanup() {
+	// The lock goes first: on Windows an open file cannot be removed.
+	if s.privateLock != nil {
+		s.privateLock.Close()
+	}
 	for _, p := range s.scratch {
 		os.RemoveAll(p)
 	}
-	s.scratch, s.private = nil, ""
+	s.scratch, s.private, s.privateLock = nil, "", nil
 }
 
 // Run starts an account's CLI with this spec and waits for it to finish.
