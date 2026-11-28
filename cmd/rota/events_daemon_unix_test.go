@@ -520,3 +520,25 @@ func TestNoSinksMeansNothingNew(t *testing.T) {
 		t.Fatalf("sinks.json is there after the stop: %v", err)
 	}
 }
+
+// The daemon starts its sinks with hiddenEnv: a command sink's program sees
+// neither ROTA_TOKEN nor the variable auth.token_env names, though the
+// daemon itself has both, and was given its token by the second.
+func TestTheDaemonsCommandSeesNoTokenVariable(t *testing.T) {
+	r := newDaemonRig(t)
+	r.env = append(r.env, "ROTA_TOKEN=p5f-rota-token", "ROTA_P5F_TOKEN=p5f-named-token")
+	prog := fakecli.Install(t, t.TempDir(), "rota-notify-env",
+		fakecli.Spec{Stderr: []string{"saw {{env:ROTA_P5F_TOKEN|none}} {{env:ROTA_TOKEN|none}}"}, Exit: 3})
+	body := fmt.Sprintf("[auth]\ntoken_env = \"ROTA_P5F_TOKEN\"\n\n[[events.sink]]\ntype = \"command\"\ncommand = [%q]\n", prog)
+	if err := os.WriteFile(filepath.Join(r.home, "server.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	out, errb, code := r.rota("serve", "status", "--test", "command")
+	if code != 1 || out != "command: failed: command exited 3: saw none none\n" {
+		t.Fatalf("--test command: exit %d %q %q\nlog:\n%s", code, out, errb, r.log())
+	}
+	if _, _, code := r.rota("serve", "stop"); code != 0 {
+		t.Fatal("serve stop failed")
+	}
+}
