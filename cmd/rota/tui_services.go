@@ -19,12 +19,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/professor93/rota/api"
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/notify"
 	"github.com/professor93/rota/cmd/rota/tui"
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/wire"
 )
 
 // tuiServicesOptions is what the Services tab's backend reads and runs:
@@ -59,6 +62,10 @@ var tuiServicesActs = []string{"start", "stop", "install", "uninstall"}
 // that did would otherwise keep Act waiting for ever.
 const tuiServicesActWait = 2 * time.Second
 
+// tuiServicesTestWait is the longest a sink test waits for the sinks to
+// answer.
+const tuiServicesTestWait = 15 * time.Second
+
 // tuiServicesAuditBytes is how much of the end of the daemon's log the
 // audit tail reads (R20), and tuiServicesAuditLines how many lines it gives.
 const (
@@ -87,13 +94,20 @@ func (s *tuiServices) Act(ctx context.Context, act string) (string, error) {
 		return "", fmt.Errorf("rota serve %q is not something the TUI runs", act)
 	}
 	if !s.o.Local {
-		return "", fmt.Errorf("on %s: rota serve %s", oneLine(s.o.Host), act)
+		host := tuiServicesClean(s.o.Host)
+		if strings.TrimSpace(host) == "" {
+			host = "the daemon's machine"
+		}
+		return "", fmt.Errorf("on %s: rota serve %s", host, act)
 	}
 	if s.o.Run == nil {
 		return "", errors.New("rota cannot run itself here")
 	}
 	cmd := s.o.Run("serve", act)
 	out := &tuiServicesTail{}
+	// Whatever input Run gave it is taken away: nil is /dev/null, so a
+	// question the command asks is answered by its end, never by the TUI's
+	// terminal.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, out, out
 	cmd.WaitDelay = tuiServicesActWait
 	if err := cmd.Start(); err != nil {
@@ -110,9 +124,14 @@ func (s *tuiServices) Act(ctx context.Context, act string) (string, error) {
 		return out.last(), fmt.Errorf("rota serve %s: %w", act, ctx.Err())
 	}
 	said := out.last()
+	// A child that exited 0 but left its output held open (WaitDelay cut the
+	// wait for it) did what it was asked.
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
 	if err != nil {
 		if said == "" {
-			said = oneLine(err.Error())
+			said = tuiServicesClean(err.Error())
 		}
 		return "", errors.New(said)
 	}
@@ -138,7 +157,7 @@ func (s *tuiServices) Edit() *exec.Cmd {
 func (s *tuiServices) Invite(ctx context.Context, ttl time.Duration) (tui.Invite, error) {
 	cfg, err := tuiServicesLoad(filepath.Join(s.o.Home, api.ConfigName))
 	if err != nil {
-		return tui.Invite{}, errors.New(oneLine(err.Error()))
+		return tui.Invite{}, errors.New(tuiServicesClean(err.Error()))
 	}
 	d, _ := holdwire.RunningDaemon(s.o.Terminals)
 	base, ok := inviteBase(cfg, d, s.o.Host)
@@ -182,9 +201,9 @@ func (s *tuiServices) Invite(ctx context.Context, ttl time.Duration) (tui.Invite
 	jerr := json.Unmarshal(raw, &out)
 	if resp.StatusCode != http.StatusOK {
 		if jerr == nil && strings.TrimSpace(out.Error) != "" {
-			return tui.Invite{}, errors.New(oneLine(out.Error))
+			return tui.Invite{}, errors.New(tuiServicesClean(out.Error))
 		}
-		return tui.Invite{}, fmt.Errorf("the rota daemon answered %s", oneLine(resp.Status))
+		return tui.Invite{}, fmt.Errorf("the rota daemon answered %s", tuiServicesClean(resp.Status))
 	}
 	if jerr != nil {
 		return tui.Invite{}, fmt.Errorf("the rota daemon's invite could not be read: %w", jerr)
@@ -197,10 +216,24 @@ func (s *tuiServices) Invite(ctx context.Context, ttl time.Duration) (tui.Invite
 }
 
 // TestSink sends a test event to sink, or every sink for "", and waits up
-// to 15 seconds for each to answer in sinks.json (notify.Test).
+// to 15 seconds for each to answer in sinks.json (notify.Test). The wait
+// ends a second before ctx does (R27: each layer outwaits the one inside
+// it), so a sink that has not answered is said as no answer, beside the
+// answers of those that did, rather than lost with them to ctx. With no
+// daemon running nothing is dialled.
 func (s *tuiServices) TestSink(ctx context.Context, sink string) ([]tui.SinkOutcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	within := tuiServicesTestWait
+	if dl, ok := ctx.Deadline(); ok {
+		within = min(within, time.Until(dl)-time.Second)
+	}
+	if within <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	if _, running := holdwire.RunningDaemon(s.o.Terminals); !running {
+		return nil, rotaclient.ErrNoDaemon
 	}
 	c, err := s.dial()
 	if err != nil {
@@ -212,13 +245,13 @@ func (s *tuiServices) TestSink(ctx context.Context, sink string) ([]tui.SinkOutc
 	}
 	done := make(chan answer, 1)
 	go func() {
-		outs, err := notify.Test(c, s.o.Terminals, sink, 15*time.Second)
+		outs, err := notify.Test(c, s.o.Terminals, sink, within)
 		done <- answer{outs, err}
 	}()
 	select {
 	case a := <-done:
 		if a.err != nil {
-			return nil, errors.New(oneLine(a.err.Error()))
+			return nil, errors.New(tuiServicesClean(a.err.Error()))
 		}
 		return tuiServicesOutcomes(a.outs), nil
 	case <-ctx.Done():
@@ -250,7 +283,7 @@ func serviceState(o tuiServicesOptions) tui.Service {
 	}
 	cfg, err := tuiServicesLoad(config)
 	if err != nil {
-		s.Err = oneLine(err.Error())
+		s.Err = tuiServicesClean(err.Error())
 		cfg = nil
 	}
 	s.Log = daemonLog(o.Home, cfg)
@@ -260,8 +293,8 @@ func serviceState(o tuiServicesOptions) tui.Service {
 	}
 	d, running := holdwire.RunningDaemon(o.Terminals)
 	if running {
-		s.Running, s.PID, s.Version, s.Started = true, d.PID, oneLine(d.Version), d.Started
-		s.HTTP, s.SSH, s.SSHKey = oneLine(d.HTTP), oneLine(d.SSH), oneLine(d.SSHHostKey)
+		s.Running, s.PID, s.Version, s.Started = true, d.PID, tuiServicesClean(d.Version), d.Started
+		s.HTTP, s.SSH, s.SSHKey = tuiServicesClean(d.HTTP), tuiServicesClean(d.SSH), tuiServicesClean(d.SSHHostKey)
 	}
 	for _, r := range holdwire.Scan(o.Terminals) {
 		switch {
@@ -298,14 +331,17 @@ func tuiServicesLoad(path string) (*api.Config, error) {
 // tuiServicesSink is one sink as the tab shows it, each word on one line.
 func tuiServicesSink(k notify.Status) tui.Sink {
 	out := tui.Sink{
-		Name: oneLine(k.Name), Type: oneLine(k.Type), Target: oneLine(k.Target), State: oneLine(k.State),
-		LastError: oneLine(k.LastError), Sent: k.Sent, Dropped: k.Dropped,
+		Name: tuiServicesClean(k.Name), Type: tuiServicesClean(k.Type), Target: tuiServicesClean(k.Target), State: tuiServicesClean(k.State),
+		LastError: tuiServicesClean(k.LastError), Sent: k.Sent, Dropped: k.Dropped,
 		LastSent: k.LastSent, LastErrorAt: k.LastErrorAt,
 	}
 	if t := k.LastTest; t != nil {
 		out.LastTest = "delivered"
 		if !t.OK {
-			out.LastTest = "failed: " + oneLine(t.Error)
+			out.LastTest = "failed"
+			if why := strings.TrimSpace(tuiServicesClean(t.Error)); why != "" {
+				out.LastTest += ": " + why
+			}
 		}
 	}
 	return out
@@ -315,7 +351,7 @@ func tuiServicesSink(k notify.Status) tui.Sink {
 func tuiServicesOutcomes(outs []notify.Outcome) []tui.SinkOutcome {
 	res := make([]tui.SinkOutcome, 0, len(outs))
 	for _, o := range outs {
-		res = append(res, tui.SinkOutcome{Sink: oneLine(o.Sink), Answered: o.Answered, OK: o.OK, Error: oneLine(o.Error)})
+		res = append(res, tui.SinkOutcome{Sink: tuiServicesClean(o.Sink), Answered: o.Answered, OK: o.OK, Error: tuiServicesClean(o.Error)})
 	}
 	return res
 }
@@ -324,8 +360,13 @@ func tuiServicesOutcomes(outs []notify.Outcome) []tui.SinkOutcome {
 // did what (R20): a message starting with one of tuiServicesAuditKinds,
 // oldest first, each as its time and its message followed by its own
 // keys, on one line. Only the last 64 KiB of the log is read, so a long log
-// costs no more than a short one. A log that cannot be read has none.
+// costs no more than a short one. A log that cannot be read has none, and
+// neither has one that is not a plain file: it is looked at before it is
+// opened, since opening a FIFO would wait for a writer.
 func auditTail(path string, n int) []tui.AuditLine {
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -366,6 +407,14 @@ func auditTail(path string, n int) []tui.AuditLine {
 // writes it, as an audit line: its time, and its message with the keys
 // after it, less the daemon's own pid that every line of its carries. A
 // line that is not about one of the audit's kinds is not one.
+//
+// slog writes a control character in a value as letters (\n, \t, \x1b[1m),
+// and a credential right after them would then follow a letter, where
+// nothing takes it for one. So each value is read back to what was logged,
+// its control sequences each made a space (tuiServicesClean), and only then
+// written again, quoted where slog quoted it; what is shaped like a
+// credential is taken out of the line as a whole (wire.Unsecret), and the
+// tab's clean takes out the rest.
 func tuiServicesAudit(line string) (tui.AuditLine, bool) {
 	var (
 		at     time.Time
@@ -395,12 +444,18 @@ func tuiServicesAudit(line string) (tui.AuditLine, bool) {
 		if strings.HasPrefix(token, `"`) {
 			plain, _ = strconv.Unquote(token)
 		}
+		plain = tuiServicesClean(plain)
+		if strings.HasPrefix(token, `"`) {
+			token = strconv.Quote(plain)
+		} else {
+			token = plain
+		}
 		switch {
 		case key == "time" && at.IsZero() && !hasMsg:
 			at, _ = time.Parse(time.RFC3339Nano, plain)
 		case key == "level" && !hasMsg:
 		case key == "msg" && !hasMsg:
-			msg, hasMsg = plain, true
+			msg, hasMsg = strings.Join(strings.Fields(plain), " "), true
 		case key == "pid" && hasMsg && !gotPID && len(rest) == 0:
 			gotPID = true // the daemon's own, which slog's With put first
 		default:
@@ -413,13 +468,76 @@ func tuiServicesAudit(line string) (tui.AuditLine, bool) {
 		return tui.AuditLine{}, false
 	}
 	text := strings.Join(append([]string{msg}, rest...), " ")
-	return tui.AuditLine{At: at, Text: oneLine(text)}, true
+	return tui.AuditLine{At: at, Text: wire.Unsecret(tuiServicesClean(text))}, true
+}
+
+// tuiServicesClean is s on one line with nothing a terminal would act on: a
+// control sequence (after ESC, or CSI's 0x9b, its parameters and final
+// byte, or a string up to its terminator) is one space, and so is every
+// other control or unprintable character and every byte that is not UTF-8.
+// Taking a sequence out whole, rather than its ESC alone, leaves no [1m to
+// stand before a word, so a credential after one is still a word of its own.
+func tuiServicesClean(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == 0x1b:
+			i += size + tuiServicesEscape(s[i+size:])
+			b.WriteByte(' ')
+			continue
+		case r == 0x9b:
+			i += size + tuiServicesEscape("["+s[i+size:]) - 1
+			b.WriteByte(' ')
+			continue
+		case r == utf8.RuneError && size == 1, r != ' ' && !unicode.IsPrint(r):
+			b.WriteByte(' ')
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// tuiServicesEscape is how many bytes of rest, what follows an ESC, belong
+// to its sequence: a CSI's parameters, intermediates and final byte; an
+// OSC, DCS, SOS, PM or APC string up to BEL or ESC \; or the one character
+// of a two-character escape.
+func tuiServicesEscape(rest string) int {
+	if rest == "" {
+		return 0
+	}
+	switch rest[0] {
+	case '[':
+		i := 1
+		for i < len(rest) && rest[i] >= 0x20 && rest[i] <= 0x3f {
+			i++
+		}
+		if i < len(rest) && rest[i] >= 0x40 && rest[i] <= 0x7e {
+			i++
+		}
+		return i
+	case ']', 'P', 'X', '^', '_':
+		for i := 1; i < len(rest); i++ {
+			if rest[i] == 0x07 {
+				return i + 1
+			}
+			if rest[i] == 0x1b && i+1 < len(rest) && rest[i+1] == '\\' {
+				return i + 2
+			}
+		}
+		return len(rest)
+	}
+	_, size := utf8.DecodeRuneInString(rest)
+	return size
 }
 
 // editorCmd is the editor on path (R24): $VISUAL, else $EDITOR, else vi,
 // as env has them, split on spaces, with path as one more argument. No
 // shell is between: a word of either variable is an argument, never a
-// command. Its environment is env.
+// command. Its environment is env; the editor's name is looked up on this
+// process's PATH, which is env's own wherever env is this process's.
 func editorCmd(path string, env []string) *exec.Cmd {
 	words := strings.Fields(tuiServicesEnv(env, "VISUAL"))
 	if len(words) == 0 {
@@ -448,6 +566,8 @@ func tuiServicesEnv(env []string, name string) string {
 // is set, else the daemon's own HTTP address, with host, this machine's
 // name, for an address on every interface, and https where [tls] is set.
 // There is none while the daemon serves no HTTP, so no page to invite to.
+// cfg is server.toml as it is now, which an edit since the daemon started
+// may have changed; R24's line after an edit says to restart it.
 func inviteBase(cfg *api.Config, d *holdwire.Daemon, host string) (string, bool) {
 	if d == nil || d.HTTP == "" {
 		return "", false
@@ -517,7 +637,7 @@ func (t *tuiServicesTail) Write(p []byte) (int, error) {
 func (t *tuiServicesTail) last() string {
 	lines := strings.Split(string(t.b), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(oneLine(lines[i])); l != "" {
+		if l := strings.TrimSpace(tuiServicesClean(lines[i])); l != "" {
 			return l
 		}
 	}

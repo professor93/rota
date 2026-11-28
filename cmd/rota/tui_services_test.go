@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,6 +143,45 @@ func TestTheAuditTailReadsOnlyTheEnd(t *testing.T) {
 	}
 }
 
+// The line the read begins inside is dropped, even when what is left of it
+// would read as an audit line of its own: here the read begins at "me=" of
+// an audit line's "time=", and every line given has its time.
+func TestTheAuditTailDropsTheLineItBeginsInside(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	at := time.Date(2026, 11, 10, 20, 17, 0, 0, time.UTC)
+	line := tuiServicesLogLine(at, "terminal killed", "terminal", "t01", "by", "owner")
+	var body string
+	for pad := 0; pad < 2*len(line); pad++ {
+		var b strings.Builder
+		b.WriteString(tuiServicesLogLine(at, "refreshed", "account", "1"))
+		for b.Len() < tuiServicesAuditBytes+4*len(line) {
+			b.WriteString(line)
+		}
+		b.WriteString(tuiServicesLogLine(at, "terminal killed", "terminal", "last", "pad", strings.Repeat("x", pad+1)))
+		s := b.String()
+		cut := len(s) - tuiServicesAuditBytes
+		if s[cut-3] == '\n' && strings.HasPrefix(s[cut-2:], "time=") {
+			body = s
+			break
+		}
+	}
+	if body == "" {
+		t.Fatal("no padding put the read at a line's \"me=\"")
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := auditTail(path, 10000)
+	if len(got) == 0 {
+		t.Fatal("no lines")
+	}
+	for _, l := range got {
+		if l.At.IsZero() {
+			t.Fatalf("a line read from its middle was given: %q", l.Text)
+		}
+	}
+}
+
 // Each audit line is cleaned: a quoted value keeps its quotes, a control
 // character in a message is a space, and only the five kinds are kept.
 func TestTheAuditTailKeepsTheFiveKindsCleaned(t *testing.T) {
@@ -162,7 +203,7 @@ func TestTheAuditTailKeepsTheFiveKindsCleaned(t *testing.T) {
 	}
 	want := []string{
 		`signed in name="a b" role=control`,
-		"keyboard taken [2J terminal=t1",
+		"keyboard taken terminal=t1",
 		"remote control turned on account=2",
 		"invite used name=invite-abcdef",
 	}
@@ -199,8 +240,14 @@ func TestActRunsServeWithNoStdin(t *testing.T) {
 	})
 	var argv []string
 	home, terminals := tuiServicesStore(t)
+	// Run hands it an answer on its input, which Act must take away.
 	svc := newTUIServices(tuiServicesOptions{Home: home, Terminals: terminals, Local: true,
-		Run: func(args ...string) *exec.Cmd { argv = args; return exec.Command(fake, args...) }})
+		Run: func(args ...string) *exec.Cmd {
+			argv = args
+			cmd := exec.Command(fake, args...)
+			cmd.Stdin = strings.NewReader("y\n")
+			return cmd
+		}})
 	said, err := svc.Act(context.Background(), "stop")
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +255,7 @@ func TestActRunsServeWithNoStdin(t *testing.T) {
 	if !slices.Equal(argv, []string{"serve", "stop"}) {
 		t.Fatalf("argv %q", argv)
 	}
-	if said != "rota daemon stopped (pid 4123) [2J" {
+	if said != "rota daemon stopped (pid 4123)" {
 		t.Fatalf("said %q", said)
 	}
 	raw, err := os.ReadFile(stdin)
@@ -262,6 +309,10 @@ func TestOverSSHThereIsNoActEditOrAudit(t *testing.T) {
 	}
 	if ran {
 		t.Fatal("a command was run over SSH")
+	}
+	nameless := newTUIServices(tuiServicesOptions{Home: home, Terminals: terminals, Local: false})
+	if _, err := nameless.Act(context.Background(), "stop"); err == nil || err.Error() != "on the daemon's machine: rota serve stop" {
+		t.Fatalf("with no host name: %v", err)
 	}
 	if svc.Edit() != nil {
 		t.Fatal("an editor was offered over SSH")
@@ -354,8 +405,69 @@ func TestNoDaemonNoInviteOrTest(t *testing.T) {
 	if dialled {
 		t.Fatal("an invite with no web page dialled the daemon")
 	}
-	if _, err := svc.TestSink(context.Background(), ""); err == nil {
-		t.Fatal("a sink test with no daemon was not refused")
+	if _, err := svc.TestSink(context.Background(), ""); !errors.Is(err, rotaclient.ErrNoDaemon) {
+		t.Fatalf("a sink test with no daemon: %v", err)
+	}
+	if dialled {
+		t.Fatal("a sink test with no daemon dialled the daemon")
+	}
+}
+
+// What the backend says is cleaned whole: a control sequence goes with its
+// parameters, so nothing of it stands before a word that follows.
+func TestCleaningTakesASequenceOutWhole(t *testing.T) {
+	cases := map[string]string{
+		"a\x1b[1mb":            "a b",
+		"a\x1b[38;5;196mb":     "a b",
+		"a\x1b]0;title\x07b":   "a b",
+		"a\x1b]8;;u\x1b\\b":    "a b",
+		"a\x1bcb":              "a b",
+		"a\u009b2Jb":           "a b",
+		"a\nb\tc\rd":           "a b c d",
+		"a\xffb":               "a b",
+		"a​b":                  "a b",
+		"plain words, é and ü": "plain words, é and ü",
+		"ends\x1b":             "ends ",
+	}
+	for in, want := range cases {
+		if got := tuiServicesClean(in); got != want {
+			t.Errorf("%q cleaned to %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A key slog wrote right after a control character in a value is a word of
+// its own once read, and is taken out: in none of the shapes a value can
+// carry one does any of the key survive.
+func TestTheAuditTailLeavesNoKey(t *testing.T) {
+	const key = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(f, nil)).With("pid", os.Getpid())
+	log.Info("signed in", "name", key, "role", "control")
+	log.Info("terminal shared", "label", "my "+key+" label")
+	log.Info("terminal shared", "label", "line1\n"+key)
+	log.Info("terminal shared", "label", "x\t"+key)
+	log.Info("terminal attached", "name", "\x1b[1m"+key, "role", "watch")
+	log.Info("terminal attached", "name", "\x1b[2J "+key, "role", "watch")
+	log.Info("terminal attached", "name", "a\r"+key+" b", "role", "watch")
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := auditTail(path, 20)
+	if len(got) != 7 {
+		t.Fatalf("%d lines: %+v", len(got), got)
+	}
+	for _, l := range got {
+		if strings.Contains(l.Text, "AAAAAAAAAAAAAAAA") || !strings.Contains(l.Text, "sk-ant-[not repeated]") {
+			t.Errorf("the key survived: %q", l.Text)
+		}
+		if strings.ContainsAny(l.Text, "\x1b\n\t\r") || strings.Contains(l.Text, `\`) {
+			t.Errorf("a control character or an escape is left: %q", l.Text)
+		}
 	}
 }
 

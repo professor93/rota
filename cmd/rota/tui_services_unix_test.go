@@ -5,15 +5,22 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/notify"
+	"github.com/professor93/rota/cmd/rota/tui"
+	"github.com/professor93/rota/internal/fakecli"
 	"github.com/professor93/rota/internal/holdwire"
 )
 
@@ -231,5 +238,122 @@ func TestASinkTestIsAnsweredFromTheStatusFile(t *testing.T) {
 	cancel()
 	if _, err := svc.TestSink(ctx, "webhook"); err == nil {
 		t.Fatal("a test past its context went on")
+	}
+}
+
+// A sink's last test is said as the CLI says one: delivered, or failed with
+// its reason when it has one.
+func TestASinksLastTestIsWorded(t *testing.T) {
+	home, terminals := tuiServicesStore(t)
+	tuiServicesClaim(t, terminals, "")
+	tuiServicesStatus(t, terminals, os.Getpid(),
+		notify.Status{Name: "a", State: "ok", LastTest: &notify.TestResult{ID: 1, OK: true}},
+		notify.Status{Name: "b", State: "failing", LastTest: &notify.TestResult{ID: 1, OK: false}},
+		notify.Status{Name: "c", State: "failing", LastTest: &notify.TestResult{ID: 1, OK: false, Error: "502\x1b[2J\nbad"}},
+		notify.Status{Name: "d", State: "waiting"})
+	s := serviceState(tuiServicesOptions{Home: home, Terminals: terminals, Local: true})
+	var got []string
+	for _, k := range s.Sinks {
+		got = append(got, k.Name+"="+k.LastTest)
+	}
+	want := []string{"a=delivered", "b=failed", "c=failed: 502  bad", "d="}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A server.toml whose error names a folder with control characters in it is
+// said with none of them, nor what they would have done.
+func TestABrokenServerTomlsErrorIsCleaned(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s\x1b[2J\nx")
+	terminals := filepath.Join(home, "terminals")
+	if err := os.MkdirAll(terminals, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tuiServicesConfig(t, home, "[server\n")
+	s := serviceState(tuiServicesOptions{Home: home, Terminals: terminals, Local: true})
+	if s.Err == "" || strings.ContainsAny(s.Err, "\x1b\n") || strings.Contains(s.Err, "[2J") || !strings.Contains(s.Err, "s  x") {
+		t.Fatalf("err %q", s.Err)
+	}
+}
+
+// A log_file that is a FIFO is no log to read: the audit tail does not wait
+// on it for a writer.
+func TestAFIFOLogIsNotWaitedOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fifo.log")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []tui.AuditLine, 1)
+	go func() { done <- auditTail(path, 20) }()
+	select {
+	case got := <-done:
+		if got != nil {
+			t.Fatalf("a FIFO gave %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		w, _ := os.OpenFile(path, os.O_WRONLY, 0)
+		if w != nil {
+			w.Close()
+		}
+		<-done
+		t.Fatal("the audit tail waited on a FIFO")
+	}
+}
+
+// A run that exits 0 but leaves a helper holding its output open is done
+// within a moment of its exit, and done well: WaitDelay ends the wait.
+func TestActIsNotHeldByWhatTheRunLeftBehind(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "helper.pid")
+	helper := fakecli.Install(t, dir, "helper", fakecli.Spec{Sleep: "60s", Ready: ready})
+	fake := fakecli.Install(t, dir, "rota-fake", fakecli.Spec{Detach: helper, Stdout: []string{"rota daemon started (pid 1)"}})
+	home, terminals := tuiServicesStore(t)
+	svc := newTUIServices(tuiServicesOptions{Home: home, Terminals: terminals, Local: true,
+		Run: func(args ...string) *exec.Cmd { return exec.Command(fake, args...) }})
+	began := time.Now()
+	said, err := svc.Act(context.Background(), "start")
+	took := time.Since(began)
+	if pid := fakecli.WaitReady(t, ready); pid > 0 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if err != nil || said != "rota daemon started (pid 1)" {
+		t.Fatalf("said %q, %v", said, err)
+	}
+	if took > tuiServicesActWait+5*time.Second {
+		t.Fatalf("Act waited %v on the helper", took)
+	}
+}
+
+// A sink that does not answer is said as no answer, beside the answer of
+// one that did, before the caller's own deadline: the tab's 15 seconds.
+func TestASilentSinkIsNoAnswerWithinTheCallersDeadline(t *testing.T) {
+	home, terminals := tuiServicesStore(t)
+	tuiServicesClaim(t, terminals, "")
+	tuiServicesStatus(t, terminals, os.Getpid(),
+		notify.Status{Name: "telegram", State: "ok", LastTest: &notify.TestResult{ID: 7, OK: true}},
+		notify.Status{Name: "webhook", State: "ok"})
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"id":7}`) })
+	cl, stop := rotaclient.InProcess(h)
+	defer stop()
+	svc := newTUIServices(tuiServicesOptions{Home: home, Terminals: terminals, Local: true,
+		Dial: func() (*rotaclient.Client, error) { return cl, nil }})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	got, err := svc.TestSink(ctx, "")
+	if err != nil {
+		t.Fatalf("err %v, outcomes %+v", err, got)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the answer came after the caller's deadline")
+	}
+	want := []tui.SinkOutcome{{Sink: "telegram", Answered: true, OK: true}, {Sink: "webhook"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	short, cancel2 := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel2()
+	if _, err := svc.TestSink(short, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a deadline too short to wait in: %v", err)
 	}
 }
