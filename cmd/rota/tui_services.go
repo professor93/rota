@@ -226,6 +226,8 @@ func (s *tuiServices) TestSink(ctx context.Context, sink string) ([]tui.SinkOutc
 		return nil, err
 	}
 	within := tuiServicesTestWait
+	// The second's slack covers the daemon check, the dial and the request
+	// too, which the daemon answers in process or over loopback.
 	if dl, ok := ctx.Deadline(); ok {
 		within = min(within, time.Until(dl)-time.Second)
 	}
@@ -486,10 +488,15 @@ func tuiServicesClean(s string) string {
 			i += size + tuiServicesEscape(s[i+size:])
 			b.WriteByte(' ')
 			continue
-		case r == 0x9b:
+		case r == 0x9b, r == utf8.RuneError && size == 1 && s[i] == 0x9b:
+			// CSI as one character, U+009B or the lone byte 0x9b.
 			i += size + tuiServicesEscape("["+s[i+size:]) - 1
 			b.WriteByte(' ')
 			continue
+		case r == 0x200c, r == 0x200d:
+			// The joiners, which join an emoji or a word: the tab's clean
+			// keeps them too.
+			b.WriteString(s[i : i+size])
 		case r == utf8.RuneError && size == 1, r != ' ' && !unicode.IsPrint(r):
 			b.WriteByte(' ')
 		default:
@@ -502,8 +509,8 @@ func tuiServicesClean(s string) string {
 
 // tuiServicesEscape is how many bytes of rest, what follows an ESC, belong
 // to its sequence: a CSI's parameters, intermediates and final byte; an
-// OSC, DCS, SOS, PM or APC string up to BEL or ESC \; or the one character
-// of a two-character escape.
+// OSC, DCS, SOS, PM or APC string up to BEL or ESC \; or any intermediate
+// bytes and the final byte of any other escape.
 func tuiServicesEscape(rest string) int {
 	if rest == "" {
 		return 0
@@ -528,6 +535,18 @@ func tuiServicesEscape(rest string) int {
 			}
 		}
 		return len(rest)
+	}
+	// nF and Fp/Fe/Fs escapes: intermediates 0x20–0x2F, then one final
+	// byte, as ESC ( B and ESC % G.
+	i := 0
+	for i < len(rest) && rest[i] >= 0x20 && rest[i] <= 0x2f {
+		i++
+	}
+	if i < len(rest) && rest[i] >= 0x30 && rest[i] <= 0x7e {
+		return i + 1
+	}
+	if i > 0 {
+		return i
 	}
 	_, size := utf8.DecodeRuneInString(rest)
 	return size

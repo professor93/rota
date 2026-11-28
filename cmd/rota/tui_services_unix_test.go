@@ -326,7 +326,8 @@ func TestActIsNotHeldByWhatTheRunLeftBehind(t *testing.T) {
 }
 
 // A sink that does not answer is said as no answer, beside the answer of
-// one that did, before the caller's own deadline: the tab's 15 seconds.
+// one that did, before the caller's own deadline. The tab gives 15
+// seconds; 3 asks the same of the rule, a second's slack before it.
 func TestASilentSinkIsNoAnswerWithinTheCallersDeadline(t *testing.T) {
 	home, terminals := tuiServicesStore(t)
 	tuiServicesClaim(t, terminals, "")
@@ -338,7 +339,7 @@ func TestASilentSinkIsNoAnswerWithinTheCallersDeadline(t *testing.T) {
 	defer stop()
 	svc := newTUIServices(tuiServicesOptions{Home: home, Terminals: terminals, Local: true,
 		Dial: func() (*rotaclient.Client, error) { return cl, nil }})
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	got, err := svc.TestSink(ctx, "")
 	if err != nil {

@@ -428,6 +428,10 @@ func TestCleaningTakesASequenceOutWhole(t *testing.T) {
 		"a​b":                  "a b",
 		"plain words, é and ü": "plain words, é and ü",
 		"ends\x1b":             "ends ",
+		"a\x1b(Bb":             "a b",
+		"a\x1b%Gb":             "a b",
+		"a\x9b1mb":             "a b",
+		"a‍b‌c":                "a‍b‌c",
 	}
 	for in, want := range cases {
 		if got := tuiServicesClean(in); got != want {
@@ -454,11 +458,14 @@ func TestTheAuditTailLeavesNoKey(t *testing.T) {
 	log.Info("terminal attached", "name", "\x1b[1m"+key, "role", "watch")
 	log.Info("terminal attached", "name", "\x1b[2J "+key, "role", "watch")
 	log.Info("terminal attached", "name", "a\r"+key+" b", "role", "watch")
+	log.Info("terminal shared", "label", "\x1b(B"+key)
+	log.Info("terminal shared", "label", "\x9b1m"+key)
+	log.Info("terminal shared", "label", "\x1b%G"+key)
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	got := auditTail(path, 20)
-	if len(got) != 7 {
+	if len(got) != 10 {
 		t.Fatalf("%d lines: %+v", len(got), got)
 	}
 	for _, l := range got {
