@@ -44,7 +44,7 @@ func writeHomeLogin(t *testing.T, p *terms, id int, access, refresh string, expi
 		t.Fatal(err)
 	}
 	login, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": access, "refreshToken": refresh,
-		"expiresAt": expires.UnixMilli(), "refreshTokenExpiresAt": 1999999999000, "scopes": []string{"user:inference"}}})
+		"expiresAt": expires.UnixMilli(), "refreshTokenExpiresAt": int64(1999999999000), "scopes": []string{"user:inference"}}})
 	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), login, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -69,7 +69,7 @@ func expiredAccount(t *testing.T) (dir string, st *store.Store) {
 		t.Fatal(err)
 	}
 	login, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": "A0", "refreshToken": "R0",
-		"expiresAt": expired, "refreshTokenExpiresAt": 1999999999000, "scopes": []string{"user:inference"}}})
+		"expiresAt": expired, "refreshTokenExpiresAt": int64(1999999999000), "scopes": []string{"user:inference"}}})
 	acct := filepath.Join(dir, "homes", "claude-1")
 	if err := os.MkdirAll(acct, 0o700); err != nil {
 		t.Fatal(err)

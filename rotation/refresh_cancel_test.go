@@ -78,7 +78,7 @@ func TestChooseKeepsTheRefreshItsCallerGaveUpOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	login, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": "A0", "refreshToken": "R0",
-		"expiresAt": expired, "refreshTokenExpiresAt": 1999999999000, "scopes": []string{"user:inference"}}})
+		"expiresAt": expired, "refreshTokenExpiresAt": int64(1999999999000), "scopes": []string{"user:inference"}}})
 	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), login, 0o600); err != nil {
 		t.Fatal(err)
 	}
