@@ -16,6 +16,10 @@ var anthropicSecret = regexp.MustCompile(`(^|[^A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{1
 // repeat in a message, that is really a credential typed in the wrong place.
 func HoldsSecret(s string) bool { return anthropicSecret.MatchString(s) }
 
+// openAIMarker stands in every OpenAI API key, legacy and project alike:
+// "openai" in base64.
+const openAIMarker = "T3BlbkFJ"
+
 // Unsecret is s with everything shaped like a credential of a provider rota
 // knows taken out, for a message somebody wrote without thinking of keys.
 // Each is replaced by its prefix and "[not repeated]".
@@ -26,13 +30,16 @@ func HoldsSecret(s string) bool { return anthropicSecret.MatchString(s) }
 // character that is not a letter or digit, and also where it is glued to a
 // letter or digit (tokensk-ant-api03-…) when a capital or an _ stands among
 // its key characters, as in every key and in no run of plain words, hex id
-// or UUID: task-ant-colony-0f3a… stays. An OpenAI key (sk-…, sk-proj-…,
-// sk-svcacct-…) and an xAI key (xai-…) are taken out only where they stand
-// as a word, and only with a capital or an _ among their key characters, so
-// risk-free, --disk-cache and sk-learn-notes-for-the-team stay.
+// or UUID: task-ant-colony-0f3a… stays. Any other sk-… (OpenAI's sk-proj-…
+// and sk-svcacct-…, and the keys of services that copy its shape) and an xAI
+// key (xai-…) are taken out where they stand as a word with a digit, a
+// capital or an _ among their key characters, so risk-free, --disk-cache
+// and sk-learn-notes-for-the-team stay; and an sk-… glued to a letter or
+// digit, as after \n in quoted text or %20 in a URL, when its key
+// characters hold OpenAI's own marker, T3BlbkFJ.
 //
-// The text is read once: a run of key characters is measured once however
-// many prefixes stand in it.
+// The text is read once: a run of key characters is measured at most twice
+// however many prefixes stand in it.
 func Unsecret(s string) string {
 	out, _ := unsecret(s)
 	return out
@@ -90,43 +97,55 @@ func unsecret(s string) (string, int) {
 // shapes are credentials.
 func secretAt(s string, start int, word bool, r *keyRun) (end int, prefix string) {
 	if strings.HasPrefix(s[start:], "sk-ant-") {
-		if end, marked := r.body(s, start+len("sk-ant-")); end-start-len("sk-ant-") >= 16 && (word || marked) {
+		q := start + len("sk-ant-")
+		if end := r.body(s, q); end-q >= 16 && (word || r.upper >= q) {
 			return end, "sk-ant-"
 		}
 	}
-	if !word {
-		return 0, ""
-	}
 	for _, p := range [2]string{"sk-", "xai-"} {
-		if strings.HasPrefix(s[start:], p) {
-			if end, marked := r.body(s, start+len(p)); end-start-len(p) >= 16 && marked {
-				return end, p
-			}
+		if !strings.HasPrefix(s[start:], p) {
+			continue
+		}
+		q := start + len(p)
+		end := r.body(s, q)
+		if end-q < 16 {
+			return 0, ""
+		}
+		if word && (r.upper >= q || r.digit >= q) || !word && p == "sk-" && r.marker >= q {
+			return end, p
 		}
 	}
 	return 0, ""
 }
 
-// keyRun is the run of key characters measured last: s[from:end], with its
-// last capital or _ at mark, -1 when it has none. A body that starts inside
-// it ends where it does. read is how many bytes all runs measured took.
-type keyRun struct{ from, end, mark, read int }
+// keyRun is the run of key characters measured last, s[from:end]: where its
+// last capital or _ stands (upper), its last digit, and the last
+// openAIMarker in it starts (marker), each -1 when it has none. A body that
+// starts inside it ends where it does, and holds one of them when it starts
+// at or before it. read is how many bytes all runs measured took.
+type keyRun struct{ from, end, upper, digit, marker, read int }
 
-// body is where the key characters starting at s[q:] end, and whether a
-// capital or an _ stands among them; the run is measured only when q is not
-// inside the one measured last.
-func (r *keyRun) body(s string, q int) (end int, marked bool) {
+// body is where the key characters starting at s[q:] end, measuring the run
+// only when q is not inside the one measured last.
+func (r *keyRun) body(s string, q int) int {
 	if r.from < 0 || q < r.from || q > r.end {
-		r.from, r.end, r.mark = q, q, -1
+		r.from, r.end, r.upper, r.digit = q, q, -1, -1
 		for r.end < len(s) && keyByte(s[r.end]) {
-			if c := s[r.end]; c == '_' || c >= 'A' && c <= 'Z' {
-				r.mark = r.end
+			switch c := s[r.end]; {
+			case c == '_' || c >= 'A' && c <= 'Z':
+				r.upper = r.end
+			case c >= '0' && c <= '9':
+				r.digit = r.end
 			}
 			r.end++
 		}
 		r.read += r.end - q
+		r.marker = strings.LastIndex(s[q:r.end], openAIMarker)
+		if r.marker >= 0 {
+			r.marker += q
+		}
 	}
-	return r.end, r.mark >= q
+	return r.end
 }
 
 // keyByte is a character a credential is made of after its prefix.

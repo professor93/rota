@@ -325,6 +325,25 @@ func TestTextTakesOutEveryProvidersKey(t *testing.T) {
 	if out := clean("token" + "sk-ant-api03-" + textBody); out != "tokensk-ant-[not repeated]" {
 		t.Errorf("a key glued to a letter: %q", out)
 	}
+	// A key of a service that copies OpenAI's shape, or one in lower case,
+	// is marked by a digit; an sk-… glued to a letter by OpenAI's marker.
+	// Built from pieces, so that no whole fake key stands in the source for
+	// a secret scanner to take for a real one.
+	hex, marker := "0f3a9c2d"+"4e5b6a7f"+"8091", "T3Blbk"+"FJ"
+	project := "sk-" + "proj-TESTONLY_abc123" + marker + "xyz789-not-a-real-key"
+	for in, want := range map[string]string{
+		"key sk-" + hex + hex[:12] + " refused":                                                           "key sk-[not repeated] refused",
+		"sk-" + "or-v1-" + hex + hex + hex + "aabbccdd":                                                   "sk-[not repeated]",
+		"OPENAI_API_KEY=sk-" + "proj-testonly-abc123" + strings.ToLower(marker) + "xyz789-not-a-real-key": "OPENAI_API_KEY=sk-[not repeated]",
+		`"line\n` + project + `"`:                                                                         `"line\nsk-[not repeated]"`,
+		"Bearer%20" + project:                                                                             "Bearer%20sk-[not repeated]",
+		"token" + project:                                                                                 "tokensk-[not repeated]",
+		"x%0Axai-TESTONLYabcdefghijklmnop0123":                                                            "x%0Axai-TESTONLYabcdefghijklmnop0123",
+	} {
+		if out := clean(in); out != want {
+			t.Errorf("clean(%q) = %q, want %q", in, out, want)
+		}
+	}
 	for _, s := range []string{
 		"risk-free", "task-ant-colony-with-a-long-enough-tail", "--disk-cache-size-limit-in-bytes",
 		"desk-550e8400-e29b-41d4-a716-446655440000", "task-ant-0f3a9c2d4e5b6a7f80910f3a9c2d4e5b",
@@ -439,7 +458,7 @@ func TestTextKeyResidue(t *testing.T) {
 // wire.Unsecret's, on labels built at random with a fixed seed from what a
 // key and its edges are made of. Should wire's shape change, this fails.
 func TestTextRedactIsWireUnsecret(t *testing.T) {
-	alpha := []string{"s", "k", "-", "a", "n", "t", "x", "i", "_", "A", "z", "9", " ", ".", "é", "sk-", "sk-ant-", "sk-ant-api03-", "sk-proj-", "xai-", "AAAAAAAA", "abcdefgh", "/", "\t"}
+	alpha := []string{"s", "k", "-", "a", "n", "t", "x", "i", "_", "A", "z", "9", " ", ".", "é", "sk-", "sk-ant-", "sk-ant-api03-", "sk-proj-", "xai-", "AAAAAAAA", "abcdefgh", "/", "\t", "0", "T3BlbkFJ", "%20"}
 	r := rand.New(rand.NewPCG(7, 9))
 	for range 50000 {
 		var b strings.Builder

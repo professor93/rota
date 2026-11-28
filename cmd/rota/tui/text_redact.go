@@ -22,8 +22,9 @@ var textRedactPrefixes = [2]string{"sk-", "xai-"}
 // put back, so a key whose "s" or "-a" a sequence took is found too.
 //
 // A key's shapes are wire.Unsecret's: an Anthropic key, an OpenAI key and
-// an xAI key standing as a word of its own, and an Anthropic key glued to a
-// letter or digit with a capital or an _ in what follows its prefix. A key
+// an xAI key standing as a word of its own, an Anthropic key glued to a
+// letter or digit with a capital or an _ in what follows its prefix, and an
+// OpenAI key glued so that holds OpenAI's marker (textSecretAt). A key
 // stands as a word where s starts, after a character that is not a letter
 // or digit, as wire.Unsecret has it, and at any seam, spaced or not, or
 // inside or right after what a sequence took: a sequence stands between
@@ -31,7 +32,8 @@ var textRedactPrefixes = [2]string{"sk-", "xai-"}
 // is taken out too.
 // Its replacement is wire.Unsecret's, its prefix and "[not repeated]". The
 // second result is how many bytes of key bodies it read: each run of key
-// characters once in each reading, however many prefixes stand in it.
+// characters at most twice in each reading, however many prefixes stand in
+// it.
 func textRedact(s string, seams []textSeam) (string, int) {
 	if len(seams) == 0 {
 		return s, 0
@@ -144,47 +146,64 @@ func textRedact(s string, seams []textSeam) (string, int) {
 // At least 16 key characters (textKeyByte) follow the prefix: after sk-ant-
 // any, standing as a word, or with a capital or an _ among them when glued
 // to a letter or digit; after any other sk- or xai-, standing as a word,
-// with a capital or an _ among them.
+// with a digit, a capital or an _ among them; and after an sk- glued to a
+// letter or digit, holding OpenAI's marker (textOpenAIMarker).
 func textSecretAt(s string, start int, word bool, r *textRun) (end int, prefix string) {
 	const anthropic = "sk-ant-"
 	if strings.HasPrefix(s[start:], anthropic) {
-		if end, marked := r.body(s, start+len(anthropic)); end-start-len(anthropic) >= 16 && (word || marked) {
+		q := start + len(anthropic)
+		if end := r.body(s, q); end-q >= 16 && (word || r.upper >= q) {
 			return end, anthropic
 		}
 	}
-	if !word {
-		return 0, ""
-	}
 	for _, p := range textRedactPrefixes {
-		if strings.HasPrefix(s[start:], p) {
-			if end, marked := r.body(s, start+len(p)); end-start-len(p) >= 16 && marked {
-				return end, p
-			}
+		if !strings.HasPrefix(s[start:], p) {
+			continue
+		}
+		q := start + len(p)
+		end := r.body(s, q)
+		if end-q < 16 {
+			return 0, ""
+		}
+		if word && (r.upper >= q || r.digit >= q) || !word && p == "sk-" && r.marker >= q {
+			return end, p
 		}
 	}
 	return 0, ""
 }
 
-// textRun is the run of key characters measured last: s[from:end], its last
-// capital or _ at mark, -1 when it has none, and every run's bytes so far in
-// read. A body that starts inside it ends where it does.
-type textRun struct{ from, end, mark, read int }
+// textOpenAIMarker stands in every OpenAI API key, "openai" in base64, as
+// wire.Unsecret has it.
+const textOpenAIMarker = "T3BlbkFJ"
 
-// body is where the key characters starting at s[q:] end, and whether a
-// capital or an _ stands among them, measuring the run only when q is not
-// inside the one measured last.
-func (r *textRun) body(s string, q int) (end int, marked bool) {
+// textRun is the run of key characters measured last, s[from:end]: where
+// its last capital or _ stands (upper), its last digit, and the last
+// textOpenAIMarker in it starts (marker), each -1 when it has none, and
+// every run's bytes so far in read. A body that starts inside it ends where
+// it does, and holds one of them when it starts at or before it.
+type textRun struct{ from, end, upper, digit, marker, read int }
+
+// body is where the key characters starting at s[q:] end, measuring the
+// run only when q is not inside the one measured last.
+func (r *textRun) body(s string, q int) int {
 	if r.from < 0 || q < r.from || q > r.end {
-		r.from, r.end, r.mark = q, q, -1
+		r.from, r.end, r.upper, r.digit = q, q, -1, -1
 		for r.end < len(s) && textKeyByte(s[r.end]) {
-			if c := s[r.end]; c == '_' || c >= 'A' && c <= 'Z' {
-				r.mark = r.end
+			switch c := s[r.end]; {
+			case c == '_' || c >= 'A' && c <= 'Z':
+				r.upper = r.end
+			case c >= '0' && c <= '9':
+				r.digit = r.end
 			}
 			r.end++
 		}
 		r.read += r.end - q
+		r.marker = strings.LastIndex(s[q:r.end], textOpenAIMarker)
+		if r.marker >= 0 {
+			r.marker += q
+		}
 	}
-	return r.end, r.mark >= q
+	return r.end
 }
 
 // textAlnum is a letter or digit, which a key glued to it follows without

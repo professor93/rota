@@ -24,8 +24,9 @@ import (
 //     were glued to then stands as a word, a key a sequence split is read
 //     whole, and a key whose characters a sequence took is read with them
 //     put back (textRedact); each is taken out. What is not: a key with two
-//     sequences inside its "sk-ant-", one taking a character of it and the
-//     other putting characters of its own in, as x ESC s ESC [0m k-ant-….
+//     sequences inside its "sk-", before the first dash, one taking a
+//     character of it and the other putting characters of its own in, as
+//     x ESC s ESC [0m k-ant-….
 //     Whoever can place those can as well print the key without its
 //     prefix, which no redaction by shape stops; redaction is for a key
 //     echoed by accident, and no accident puts sequences inside a prefix.
