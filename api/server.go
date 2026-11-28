@@ -249,15 +249,18 @@ type Server struct {
 	// names by id as the last sweep read them, for the sessions a record
 	// names by id alone, so describing one never waits on the store, and
 	// creds what their credentials were then, for the sessions it takes up.
-	// cancelled are the stopped sessions on their way back (takeStopped)
+	// cancelled are the stopped sessions on their way back (heldChangeClaim)
 	// that a stop cancelled meanwhile, by who stopped each (cancelPending).
 	// resumingRecords are the ones on their way back that were known only
 	// from their records, each record as it was claimed (heldChangeClaim),
-	// which describes them until their next life is listed.
+	// which describes them until their next life is listed. resumeClaims
+	// are the conversations a new terminal's resume has claimed while it
+	// starts, by the name of the session starting on each (terminalsClaim).
 	// All of these are termsMu's.
 	pending         map[string]bool
 	cancelled       map[string]string
 	resumingRecords map[string]holdwire.Record
+	resumeClaims    map[string]string
 	unlinked        map[string]bool
 	signalled       map[string]bool
 	labels          map[int]string

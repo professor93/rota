@@ -424,10 +424,6 @@ func recordRefusal(r *holdwire.Record) string {
 // pid is still the holder the record names. A stopped one has ended
 // already, and one a DELETE is stopping already is sent nothing more.
 func (s *Server) stopRecord(w http.ResponseWriter, r *http.Request, rec *holdwire.Record) {
-	if rec.State == heldChangeResuming {
-		heldChangeBeingResumed(w, rec.Name())
-		return
-	}
 	if !rec.Running() {
 		fail(w, http.StatusConflict, "terminal "+rec.ID+" has ended")
 		return

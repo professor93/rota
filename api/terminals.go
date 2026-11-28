@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"github.com/professor93/rota/internal/termenv"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/rotation"
+	"github.com/professor93/rota/sessions"
 	"github.com/professor93/rota/store"
 )
 
@@ -64,6 +66,13 @@ type termRequest struct {
 	// same way, and a change to an account's remote_control setting
 	// (patchAccount).
 	RemoteControl remoteControl `json:"remote_control"`
+	// Resume is a Claude Code conversation, by its session id, that the
+	// session takes up: its transcript brought to the account's home first
+	// (sessions.CopyForResume), and --resume <id> put first among the
+	// arguments (argsFor). Left out of account, the claude account whose
+	// home holds it is chosen while it can run (terminalsHolder). One
+	// conversation runs in one held session at a time.
+	Resume string `json:"resume,omitempty"`
 
 	// why is why this session starts, which its session.started says:
 	// whyResumed or whyMoved, set by the path that resumes or moves one, and
@@ -127,6 +136,9 @@ const (
 	// Control whose own last --settings cannot be folded into it.
 	guardUnread = "--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; " +
 		"name a settings file rota can read, or give the settings inline"
+	// resumeTwice is resume beside arguments that pick a conversation
+	// themselves.
+	resumeTwice = "resume picks the conversation, so args may not pick one too (--resume, --continue, --session-id, --fork-session or --from-pr)"
 )
 
 // localPrincipal reports whether a request is this machine's own user's:
@@ -236,7 +248,13 @@ func (s *Server) createTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ts, err := s.startTerminal(r, &req)
-	if err != nil {
+	var no *changeRefusal
+	switch {
+	case errors.As(err, &no):
+		// A conversation another session is on: 409 with its reason.
+		heldChangeWrite(w, no)
+		return
+	case err != nil:
 		s.report(w, r, err)
 		return
 	}
@@ -245,8 +263,26 @@ func (s *Server) createTerminal(w http.ResponseWriter, r *http.Request) {
 
 // killTerminal ends one: a hangup, which is what closing a terminal window
 // sends, and the signal nothing survives three seconds later.
+//
+// A stopped session on its way back (a resume, or a stopped session's move)
+// is stopped by cancelling that: its start then starts no holder, or hangs
+// the one it started up as soon as it is ready (cancelPending), so the stop
+// wins and the session stays stopped. One whose resume got there first is
+// stopped as the live session it now is.
 func (s *Server) killTerminal(w http.ResponseWriter, r *http.Request) {
 	ts, rec := s.terminalOf(w, r)
+	if _, resuming := terminalsResuming(ts, rec); resuming {
+		id, by := r.PathValue("id"), who(r).Name
+		if s.cancelPending(id, by) {
+			s.log.Info("terminal resume cancelled", "terminal", id, "by", by)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		if ts, rec = s.lookup(id); ts == nil && rec == nil {
+			fail(w, http.StatusNotFound, "no terminal "+id)
+			return
+		}
+	}
 	if rec != nil {
 		s.stopRecord(w, r, rec)
 		return
@@ -297,6 +333,10 @@ func (s *Server) sendTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Text == "" {
 		fail(w, http.StatusBadRequest, "text is empty; a send types a message and then Enter")
+		return
+	}
+	if name, resuming := terminalsResuming(ts, rec); resuming {
+		sendRefused(w, http.StatusConflict, "moving", terminalsBeingResumed(name), "")
 		return
 	}
 	if rec != nil {
@@ -396,6 +436,11 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	if kind == termKindShell && req.RemoteControl.on {
 		return nil, refuse(http.StatusBadRequest, remoteShell)
 	}
+	if req.Resume != "" {
+		if err := terminalsResumeCheck(kind, req); err != nil {
+			return nil, err
+		}
+	}
 	list, err := s.reserveTerminal()
 	if err != nil {
 		return nil, err
@@ -407,8 +452,26 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	if err != nil {
 		return nil, err
 	}
+	if req.Resume != "" {
+		// The conversation is this request's from here until its session
+		// is listed on it, so no other session starts on it meanwhile.
+		release, err := s.terminalsClaim(req.Resume, terminalsName(req, cwd))
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if req.Account == 0 {
+			if req.Account, err = s.terminalsHolder(r, req.Resume); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if s.opts.HoldCommand != nil {
-		return s.startHeld(r, kind, req, cwd, list)
+		ts, err := s.startHeld(r, kind, req, cwd, list)
+		if err == nil && req.Resume != "" {
+			terminalsOnConversation(ts, req.Resume)
+		}
+		return ts, err
 	}
 	plan, err := s.planTerminal(r, kind, req, cwd)
 	if err != nil {
@@ -699,11 +762,26 @@ func (s *Server) chooseTerminal(r *http.Request, kind string, id int) (*store.St
 // (holdwire.Request.Keep): the arguments before the guard, rota's own
 // --remote-control included, as every launch decides the guard afresh.
 func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req *termRequest, cwd, guardPath string) (args, keep []string, guard []byte, err error) {
+	if req.Resume != "" && rota.Flavor(a.Provider) != "claude" {
+		return nil, nil, nil, refuse(http.StatusBadRequest, fmt.Sprintf(
+			"resume names a Claude Code conversation; a %s account resumes with its own CLI's arguments", a.Provider))
+	}
 	args = slices.Clone(req.Args)
 	rc := req.RemoteControl
+	// Read before anything changes, so a refusal here copies nothing.
 	asks, err := remoteArgs(r, a, args, cwd)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if req.Resume != "" {
+		// The conversation may be in a sibling account's home: brought to
+		// this one's first, where its CLI looks for it.
+		if err := sessions.CopyForResume(st, a, req.Resume); err != nil {
+			s.log.Error("a conversation could not be copied for a terminal", "conversation", req.Resume, "account", a.ID, "err", err)
+			return nil, nil, nil, refuse(http.StatusInternalServerError, fmt.Sprintf(
+				"the conversation %s could not be copied to account %d", req.Resume[:min(len(req.Resume), 8)], a.ID))
+		}
+		args = append([]string{"--resume", req.Resume}, args...)
 	}
 	if rc.on || asks {
 		if err := s.readyRemoteControl(r, st, a); err != nil {
@@ -842,6 +920,225 @@ func (s *Server) recorderFor(id string, resume bool) (*recorder, error) {
 	return newRecorder(dir, id, s.opts.Terminal.RecordMax, resume)
 }
 
+/* ------------------------------------------------- resuming a conversation --- */
+
+// terminalsResumeCheck is what a request's resume is refused for before
+// anything is chosen: a shell, which has no conversation; an id that is not
+// one of Claude Code's session ids, which would land on the command line as
+// a word of its own; and arguments that pick a conversation themselves. The
+// id is taken in lower case, as Claude Code writes its ids. Whether the
+// account is a claude one is argsFor's to say, once it is chosen.
+func terminalsResumeCheck(kind string, req *termRequest) error {
+	if kind == termKindShell {
+		return refuse(http.StatusBadRequest, heldChangeShell)
+	}
+	req.Resume = strings.ToLower(req.Resume)
+	if heldChangeNoID(req.Resume) {
+		return refuse(http.StatusBadRequest, fmt.Sprintf(
+			"resume is a Claude Code session id, and %q is not one", req.Resume))
+	}
+	if terminalsPicksConversation(req.Args) {
+		return refuse(http.StatusBadRequest, resumeTwice)
+	}
+	return nil
+}
+
+// terminalsConversationFlags are Claude Code's flags that pick, continue or
+// fork a conversation.
+var terminalsConversationFlags = []string{"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr"}
+
+// terminalsPicksConversation reports whether arguments pick a conversation
+// themselves, before the "--" that ends the options: one of
+// terminalsConversationFlags, alone or as flag=value, or -r or -c with its
+// value or the rest of a bundle written onto it.
+func terminalsPicksConversation(args []string) bool {
+	for _, w := range args {
+		if w == "--" {
+			return false
+		}
+		for _, f := range terminalsConversationFlags {
+			if w == f || strings.HasPrefix(w, f+"=") {
+				return true
+			}
+		}
+		if len(w) > 2 && w[0] == '-' && (w[1] == 'r' || w[1] == 'c') {
+			return true
+		}
+	}
+	return false
+}
+
+// terminalsName is what a session that is starting is called while it is
+// not listed yet, as heldTerm.name will call it: its label, else its folder.
+func terminalsName(req *termRequest, cwd string) string {
+	switch {
+	case strings.TrimSpace(req.Label) != "":
+		return strings.TrimSpace(req.Label)
+	case cwd != "":
+		return filepath.Base(cwd)
+	}
+	return "new"
+}
+
+// terminalsClaim makes the conversation conv this request's while its
+// session starts, in the one step heldChangeClaim takes a resume's in: it is
+// refused while a live or pending held session is on it, or another request
+// has claimed it (409 conversation, I6), and is otherwise claimed under the
+// name the new session goes by. release lets go of it, once the session is
+// listed on its conversation or has not started.
+func (s *Server) terminalsClaim(conv, name string) (release func(), err error) {
+	var records []holdwire.Record
+	if s.terminals != "" {
+		records = holdwire.Scan(s.terminals)
+	}
+	s.termsMu.Lock()
+	defer s.termsMu.Unlock()
+	if other, on := s.heldChangeOnLocked(records, conv, ""); on {
+		return nil, heldChangeOnConversation(other, conv)
+	}
+	if s.resumeClaims == nil {
+		s.resumeClaims = map[string]string{}
+	}
+	s.resumeClaims[conv] = name
+	return func() {
+		s.termsMu.Lock()
+		defer s.termsMu.Unlock()
+		delete(s.resumeClaims, conv)
+	}, nil
+}
+
+// terminalsOnConversation is a held session that has just started on conv:
+// on it from the start, as a resumed one is, so its CLI's registry need not
+// have said so before the claim on conv is let go of.
+func terminalsOnConversation(ts *termSession, conv string) {
+	h, ok := heldChangeBack(ts)
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conv == "" {
+		h.conv = conv
+	}
+}
+
+// terminalsHolder is the claude account a conversation is resumed on when
+// the request names none (I9): of the accounts whose home holds it, the one
+// with the newest copy, of copies equally new the first in the store's
+// order, that can be launched and is under its limit. 0 is none of them,
+// which leaves the choice to the rotation, as for any terminal.
+//
+// The homes are where sessions.Scan reads each account's conversations
+// (sessions.ConfigHome), each looked in once however many accounts share
+// it, and only for the one file (terminalsTranscript): sessions.In would
+// open every transcript in the home.
+func (s *Server) terminalsHolder(r *http.Request, conv string) (int, error) {
+	st, err := s.openStore()
+	if err != nil {
+		s.log.Error("opening the store", "err", err)
+		return 0, refuse(http.StatusInternalServerError, "the account store could not be opened")
+	}
+	defer st.Close()
+	ctx, cancel := joinContexts(r.Context(), s.ctx)
+	defer cancel()
+	type holder struct {
+		a    *rota.Account
+		copy fs.FileInfo
+	}
+	var found []holder
+	looked := map[string]fs.FileInfo{}
+	for _, a := range st.Accounts {
+		if rota.Flavor(a.Provider) != "claude" {
+			continue
+		}
+		home, _ := sessions.ConfigHome(a, st.Home(a))
+		if home == "" {
+			continue
+		}
+		key := home
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			key = real
+		}
+		info, seen := looked[key]
+		if !seen {
+			info = terminalsTranscript(home, conv)
+			looked[key] = info
+		}
+		if info != nil {
+			found = append(found, holder{a, info})
+		}
+	}
+	// Newest first, as CopyForResume orders copies: written later, or as
+	// recently and larger.
+	slices.SortStableFunc(found, func(x, y holder) int {
+		switch xt, yt := x.copy.ModTime(), y.copy.ModTime(); {
+		case xt.After(yt) || (xt.Equal(yt) && x.copy.Size() > y.copy.Size()):
+			return -1
+		case yt.After(xt) || (xt.Equal(yt) && y.copy.Size() > x.copy.Size()):
+			return 1
+		}
+		return 0
+	})
+	for _, h := range found {
+		if !rotation.Spent(h.a) && st.Launchable(ctx, h.a) == nil {
+			return h.a.ID, nil
+		}
+	}
+	return 0, nil
+}
+
+// terminalsTranscript is the newest copy of the claude conversation conv a
+// home holds, as sessions.In lists them (<home>/projects/<folder>/<id>.jsonl),
+// or nil for none. A project folder that is a link is not followed, as In
+// does not follow one. conv is a session id already, so it names one file.
+func terminalsTranscript(home, conv string) fs.FileInfo {
+	projects := filepath.Join(home, "projects")
+	dirs, err := os.ReadDir(projects)
+	if err != nil {
+		return nil
+	}
+	var newest fs.FileInfo
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(projects, d.Name(), conv+".jsonl"))
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if newest == nil || info.ModTime().After(newest.ModTime()) ||
+			(info.ModTime().Equal(newest.ModTime()) && info.Size() > newest.Size()) {
+			newest = info
+		}
+	}
+	return newest
+}
+
+// terminalsResuming reports whether the session a path names is on its way
+// back, a resume or a stopped session's move under way, and what it is
+// called: an ended session this server still lists, or one described from
+// the record it was claimed with.
+func terminalsResuming(ts *termSession, rec *holdwire.Record) (name string, ok bool) {
+	if rec != nil {
+		return rec.Name(), rec.State == heldChangeResuming
+	}
+	h, held := heldChangeBack(ts)
+	if !held {
+		return "", false
+	}
+	h.mu.Lock()
+	on := h.resuming
+	h.mu.Unlock()
+	if !on {
+		return "", false
+	}
+	return heldChangeName(ts), true
+}
+
+// terminalsBeingResumed is what a send or an attach to a session on its way
+// back is told.
+func terminalsBeingResumed(name string) string { return "terminal " + name + " is being resumed" }
+
 /* ------------------------------------------------------------- the socket --- */
 
 // terminalWS attaches one connection to a terminal.
@@ -852,6 +1149,11 @@ func (s *Server) recorderFor(id string, resume bool) (*recorder, error) {
 // whatever the query string says.
 func (s *Server) terminalWS(w http.ResponseWriter, r *http.Request) {
 	ts, rec := s.terminalOf(w, r)
+	if name, resuming := terminalsResuming(ts, rec); resuming {
+		// Its next life is not there yet; attach again once it is.
+		fail(w, http.StatusConflict, terminalsBeingResumed(name))
+		return
+	}
 	if rec != nil {
 		// Nothing to attach to: a session this server is not linked to.
 		fail(w, http.StatusConflict, recordRefusal(rec))

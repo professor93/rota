@@ -1,0 +1,618 @@
+//go:build linux || darwin
+
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/professor93/rota/internal/events"
+	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/sessions"
+)
+
+// These are about POST /v1/terminals with resume: a new terminal on a
+// Claude Code conversation, on the account that holds it unless one is
+// named, never beside another session on it; and about a stop of a session
+// whose resume is on its way, which wins. The accounts' Remote Control is
+// off unless a case says otherwise, so a relaunched argv starts with
+// sec-rc's guard --settings, then --resume (I8).
+
+/* ------------------------------------------------------------ the harness --- */
+
+// terminalsResumeConv is the conversation most cases resume, as the plan
+// names it: hex, so it is one of Claude Code's session ids as rota reads one.
+const terminalsResumeConv = "c1"
+
+// terminalsResumeSet sets one field of account id in the store's file, or
+// removes it for nil.
+func terminalsResumeSet(h *harness, id int, key string, value any) {
+	h.t.Helper()
+	path := filepath.Join(h.dir, "accounts.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, a := range doc["accounts"].([]any) {
+		if a := a.(map[string]any); a["id"] == float64(id) {
+			if value == nil {
+				delete(a, key)
+			} else {
+				a[key] = value
+			}
+		}
+	}
+	out, _ := json.Marshal(doc)
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// terminalsResumeOwn makes claude accounts 1 and 3 keep their conversations
+// to themselves, each in its own home, as sessions/handoff_test.go's pair
+// does: a conversation in one is not in the other until it is copied.
+func terminalsResumeOwn(h *harness) {
+	terminalsResumeSet(h, 1, "sessions", "own")
+	terminalsResumeSet(h, 3, "sessions", "own")
+}
+
+// terminalsResumeSpend puts account id over its limit, as a fresh reading
+// would.
+func terminalsResumeSpend(h *harness, id int) {
+	terminalsResumeSet(h, id, "quotaAt", time.Now().UnixMilli())
+	terminalsResumeSet(h, id, "quota", map[string]any{"windows": []any{map[string]any{"name": "5h", "percent": 100}}})
+}
+
+// terminalsResumeTranscript is where conversation conv is in claude account
+// n's own home, laid out as sessions/handoff_test.go lays one out.
+func terminalsResumeTranscript(h *harness, n int, conv string) string {
+	return filepath.Join(h.dir, "homes", "claude-"+strconv.Itoa(n), "projects", "-tmp-x", conv+".jsonl")
+}
+
+// terminalsResumeWrite writes a one-turn transcript of conv into account n's
+// home, and answers its path.
+func terminalsResumeWrite(t *testing.T, h *harness, n int, conv string) string {
+	t.Helper()
+	path := terminalsResumeTranscript(h, n, conv)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","sessionId":"` + conv + `","cwd":"/tmp/x","message":{"role":"user","content":"hi"}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// terminalsResumePost asks for a terminal, and answers its status and its
+// document.
+func terminalsResumePost(h *harness, body map[string]any) (int, map[string]any) {
+	h.t.Helper()
+	resp, raw := h.do("POST", "/v1/terminals", body)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		h.t.Fatalf("POST answered %d %q", resp.StatusCode, raw)
+	}
+	return resp.StatusCode, doc
+}
+
+// terminalsResumeAccount is the id of the account a description says a
+// session is on, or 0.
+func terminalsResumeAccount(doc map[string]any) float64 {
+	a, _ := doc["account"].(map[string]any)
+	id, _ := a["id"].(float64)
+	return id
+}
+
+// terminalsResumeGuarded is a launch's arguments between the guard
+// --settings at both ends, which name one file whose document turns Remote
+// Control off, and whether they are so guarded.
+func terminalsResumeGuarded(t *testing.T, args []string) ([]string, bool) {
+	t.Helper()
+	n := len(args)
+	if n < 4 || args[0] != "--settings" || args[n-2] != "--settings" || args[1] != args[n-1] {
+		return nil, false
+	}
+	raw, err := os.ReadFile(args[1])
+	if err != nil {
+		t.Fatalf("the guard %s: %v", args[1], err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil || doc["disableRemoteControl"] != true {
+		return nil, false
+	}
+	return args[2 : n-2], true
+}
+
+// terminalsResumeArgv is what a terminal's CLI was handed, after its name:
+// a holder's from the fake's log, and one this server runs from its own
+// command, and the document of a held session's guard.
+type terminalsResumeArgv func(id string) (args []string, guarded bool)
+
+/* ------------------------------------------------------- a new terminal --- */
+
+// A new terminal resumes a conversation on the account it is given: the
+// transcript, only in another account's home, is copied to its own first,
+// and its CLI is handed --resume <id> first among its arguments, after the
+// guard on an account whose Remote Control is off and with nothing before
+// it on one whose Remote Control is on. A held session and one this server
+// runs itself take it alike.
+func TestANewSessionResumesAConversation(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) (*terms, terminalsResumeArgv){
+		"a holder": func(t *testing.T) (*terms, terminalsResumeArgv) {
+			log := filepath.Join(t.TempDir(), "request.json")
+			p := withHeld(t, []string{"FAKE_HOLDER_LOG=" + log})
+			return p, func(id string) ([]string, bool) {
+				r := heldRequest(t, log)
+				if r.ID != id || r.Conversation != terminalsResumeConv {
+					t.Fatalf("the holder logged %s on %q, want %s on %s from the start", r.ID, r.Conversation, id, terminalsResumeConv)
+				}
+				if heldGuard(t, p, r) != nil {
+					return guardRest(r.Args), true
+				}
+				return r.Args, false
+			}
+		},
+		"this server": func(t *testing.T) (*terms, terminalsResumeArgv) {
+			p := withTerminals(t)
+			return p, func(id string) ([]string, bool) {
+				ts := p.api.findTerminal(id)
+				if ts == nil {
+					t.Fatalf("terminal %s is not listed", id)
+				}
+				args := ts.back.(*localTerm).cmd.Args[1:]
+				if rest, ok := terminalsResumeGuarded(t, args); ok {
+					return rest, true
+				}
+				return args, false
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, argv := open(t)
+			terminalsResumeOwn(p.harness)
+			from := terminalsResumeWrite(t, p.harness, 1, terminalsResumeConv)
+			to := terminalsResumeTranscript(p.harness, 3, terminalsResumeConv)
+			if _, err := os.Stat(to); err == nil {
+				t.Fatal("B holds the transcript already, so this proves nothing")
+			}
+			status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
+			if status != http.StatusCreated || terminalsResumeAccount(doc) != 3 {
+				t.Fatalf("resume on B: %d %v", status, doc)
+			}
+			id := doc["id"].(string)
+			want := []string{"--resume", terminalsResumeConv}
+			if args, guarded := argv(id); !guarded || !slices.Equal(args, want) {
+				t.Fatalf("handed %q (guarded %v), want the guard around %q", args, guarded, want)
+			}
+			raw, err := os.ReadFile(to)
+			if want, _ := os.ReadFile(from); err != nil || string(raw) != string(want) {
+				t.Fatalf("the transcript in B's home: %q %v, want A's", raw, err)
+			}
+			if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
+				t.Fatalf("stopping it: %d %s", resp.StatusCode, raw)
+			}
+			p.waitEnded(id)
+
+			// With B's Remote Control on, nothing goes before --resume.
+			p.turnOn(3)
+			status, doc = terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv, "args": []string{"--model", "opus"}})
+			if status != http.StatusCreated {
+				t.Fatalf("resume on B with Remote Control on: %d %v", status, doc)
+			}
+			want = []string{"--resume", terminalsResumeConv, "--model", "opus"}
+			if args, guarded := argv(doc["id"].(string)); guarded || !slices.Equal(args, want) {
+				t.Fatalf("with Remote Control on, handed %q (guarded %v), want exactly %q", args, guarded, want)
+			}
+		})
+	}
+}
+
+// With no account named, a conversation goes to the account whose home
+// holds it, not to the rotation's choice; with that account over its limit,
+// it goes to the rotation's choice, and the answer says which account that
+// is.
+func TestAResumeStaysOnItsOwnAccount(t *testing.T) {
+	p := withHeld(t, nil)
+	terminalsResumeOwn(p.harness)
+	terminalsResumeWrite(t, p.harness, 3, terminalsResumeConv) // A is account 3; the rotation's choice is 1
+	status, doc := terminalsResumePost(p.harness, map[string]any{"resume": terminalsResumeConv})
+	if status != http.StatusCreated || terminalsResumeAccount(doc) != 3 {
+		t.Fatalf("a conversation only account 3 holds: %d %v, want it on 3", status, doc)
+	}
+	heldChangeStop(t, p, doc["id"].(string))
+
+	terminalsResumeSpend(p.harness, 3)
+	status, doc = terminalsResumePost(p.harness, map[string]any{"resume": terminalsResumeConv})
+	if status != http.StatusCreated || terminalsResumeAccount(doc) != 1 || doc["account"].(map[string]any)["label"] == "" {
+		t.Fatalf("with account 3 over its limit: %d %v, want the rotation's choice, account 1, named", status, doc)
+	}
+	if _, err := os.Stat(terminalsResumeTranscript(p.harness, 1, terminalsResumeConv)); err != nil {
+		t.Fatalf("the transcript did not follow it to account 1: %v", err)
+	}
+}
+
+// A conversation a live held session is on is not started again in a new
+// terminal: two CLIs on one transcript would fork it.
+func TestANewTerminalOnALiveConversationIsRefused(t *testing.T) {
+	p := withHeld(t, []string{"FAKE_HOLDER_CONVERSATION=" + terminalsResumeConv})
+	first := p.start(map[string]any{"account": 1, "label": "first"})["id"].(string)
+	p.waitFor(first, 5*time.Second, func(d map[string]any) bool { return d["conversation"] == terminalsResumeConv })
+	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
+	if want := "session first is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict ||
+		doc["reason"] != "conversation" || doc["error"] != want {
+		t.Fatalf("a resume of a live session's conversation: %d %v, want 409 conversation %q", status, doc, want)
+	}
+}
+
+// resume is for a claude account's CLI: a shell has no conversation, another
+// provider's CLI resumes with its own arguments, and an id that is not a
+// Claude Code session id is not put on a command line.
+func TestResumeIsClaudeOnlyAndNotForAShell(t *testing.T) {
+	p := withHeld(t, nil, func(o *Options) { o.Terminal.Shell = true })
+	for _, c := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"kind": "shell", "resume": terminalsResumeConv}, "a shell has no conversation to resume"},
+		{map[string]any{"account": 2, "resume": terminalsResumeConv}, "resume names a Claude Code conversation; a codex account resumes with its own CLI's arguments"},
+		{map[string]any{"account": 1, "resume": "--rc"}, `resume is a Claude Code session id, and "--rc" is not one`},
+	} {
+		if status, doc := terminalsResumePost(p.harness, c.body); status != http.StatusBadRequest || doc["error"] != c.want {
+			t.Errorf("%v: %d %v, want 400 %q", c.body, status, doc, c.want)
+		}
+	}
+	if n := len(p.api.everyTerminal()); n != 0 {
+		t.Fatalf("%d terminals were started", n)
+	}
+}
+
+// Arguments that pick a conversation themselves are refused beside resume,
+// in every spelling; ones that do not are taken.
+func TestResumeBesideAConversationFlagIsRefused(t *testing.T) {
+	p := withHeld(t, nil)
+	for _, args := range [][]string{
+		{"-c"}, {"--continue"}, {"--resume", "x"}, {"--resume=x"}, {"-r"}, {"-rx"},
+		{"--session-id", "x"}, {"--fork-session"}, {"--from-pr", "7"}, {"--model", "opus", "-c"},
+	} {
+		if status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv, "args": args}); status != http.StatusBadRequest || doc["error"] != resumeTwice {
+			t.Errorf("args %q: %d %v, want 400 %q", args, status, doc, resumeTwice)
+		}
+	}
+	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv, "args": []string{"--model", "opus", "--", "-c"}})
+	if status != http.StatusCreated {
+		t.Fatalf("args that pick no conversation: %d %v", status, doc)
+	}
+}
+
+// A resume refused for its arguments copies nothing: the transcript stays
+// out of the target's home, and its Remote Control setting is as it was.
+func TestARefusedResumeCopiesNothing(t *testing.T) {
+	p := withHeld(t, nil)
+	terminalsResumeOwn(p.harness)
+	terminalsResumeWrite(t, p.harness, 1, terminalsResumeConv)
+	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv, "args": []string{"--remote-control"}})
+	if status != http.StatusForbidden || doc["error"] != remoteArgsLocal {
+		t.Fatalf("--remote-control from a token: %d %v, want 403 %q", status, doc, remoteArgsLocal)
+	}
+	if _, err := os.Stat(terminalsResumeTranscript(p.harness, 3, terminalsResumeConv)); err == nil {
+		t.Fatal("the refused resume copied the transcript to account 3")
+	}
+	if p.storedRemoteControl(3) {
+		t.Fatal("the refused resume turned account 3's Remote Control on")
+	}
+	if n := len(p.api.everyTerminal()); n != 0 {
+		t.Fatalf("%d terminals were started", n)
+	}
+}
+
+/* ------------------------------------------- one conversation, one session --- */
+
+// A PATCH resume of a stopped session and a new terminal on the same
+// conversation never both start: each claims the conversation in one step
+// with its check, whichever comes first. Each order is shown with the first
+// held on its way, and then both are raced, a hundred times.
+func TestAResumeAndANewTerminalOnOneConversationStartOne(t *testing.T) {
+	t.Run("a resume on its way first", func(t *testing.T) {
+		p := withHeld(t, []string{"FAKE_HOLDER_SLOW=1s"})
+		id := heldChangeRecord(t, p, holdwire.Meta{Name: "old", Conversation: heldChangeConv})
+		answer := heldChangeLater(p.harness, id, map[string]any{"resume": true})
+		heldChangeOnItsWay(t, p, id)
+		status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": heldChangeConv})
+		if want := "session old is on conversation 0b5c7f1e; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+			t.Fatalf("a new terminal while a resume is on its way: %d %v, want 409 %q", status, doc, want)
+		}
+		if doc := <-answer; doc["status"] != http.StatusOK {
+			t.Fatalf("the resume answered %v", doc)
+		}
+	})
+	t.Run("a new terminal on its way first", func(t *testing.T) {
+		p := withHeld(t, []string{"FAKE_HOLDER_SLOW=1s"})
+		id := heldChangeRecord(t, p, holdwire.Meta{Name: "old", Conversation: heldChangeConv})
+		posted := make(chan int, 1)
+		go func() {
+			resp, _ := p.do("POST", "/v1/terminals", map[string]any{"account": 3, "resume": heldChangeConv, "label": "new"})
+			posted <- resp.StatusCode
+		}()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			p.api.termsMu.Lock()
+			_, claimed := p.api.resumeClaims[heldChangeConv]
+			p.api.termsMu.Unlock()
+			if claimed {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the new terminal never claimed its conversation")
+			}
+		}
+		status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true})
+		if want := "session new is on conversation 0b5c7f1e; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+			t.Fatalf("a resume while a new terminal is on its way: %d %v, want 409 %q", status, doc, want)
+		}
+		if got := <-posted; got != http.StatusCreated {
+			t.Fatalf("the new terminal answered %d", got)
+		}
+		// Listed on its conversation, it holds it still.
+		if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusConflict || doc["reason"] != "conversation" {
+			t.Fatalf("a resume once the new terminal is live: %d %v", status, doc)
+		}
+	})
+	t.Run("raced", func(t *testing.T) {
+		p := withHeld(t, nil)
+		for i := range 100 {
+			conv := fmt.Sprintf("%08x-0000-4000-8000-000000000001", i)
+			id := heldChangeRecord(t, p, holdwire.Meta{Name: "old", Conversation: conv})
+			start := make(chan struct{})
+			var (
+				wg        sync.WaitGroup
+				patched   map[string]any
+				posted    int
+				postedDoc map[string]any
+			)
+			patch := func() { patched = <-heldChangeLater(p.harness, id, map[string]any{"resume": true}) }
+			post := func() {
+				posted, postedDoc = terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": conv})
+			}
+			first, second := patch, post
+			if i%2 == 1 {
+				first, second = post, patch
+			}
+			wg.Go(func() { <-start; first() })
+			wg.Go(func() { <-start; second() })
+			close(start)
+			wg.Wait()
+			won := 0
+			if patched["status"] == http.StatusOK {
+				won++
+				heldChangeStop(t, p, id)
+			} else if patched["status"] != http.StatusConflict || patched["reason"] != "conversation" {
+				t.Fatalf("try %d: the resume answered %v", i, patched)
+			}
+			if posted == http.StatusCreated {
+				won++
+				heldChangeStop(t, p, postedDoc["id"].(string))
+			} else if posted != http.StatusConflict || postedDoc["reason"] != "conversation" {
+				t.Fatalf("try %d: the new terminal answered %d %v", i, posted, postedDoc)
+			}
+			if won != 1 {
+				t.Fatalf("try %d: %d of a resume and a new terminal on one conversation started (%v, %d %v)", i, won, patched, posted, postedDoc)
+			}
+		}
+		p.api.termsMu.Lock()
+		left := len(p.api.resumeClaims)
+		p.api.termsMu.Unlock()
+		if left != 0 {
+			t.Fatalf("%d claims on conversations are left over", left)
+		}
+	})
+}
+
+/* ------------------------------------------------- a stop wins a resume --- */
+
+// A stop of a stopped session whose resume is on its way wins: the DELETE
+// is answered at once, the resume is answered that the stop ended it, and
+// the session reads stopped and resumable, never said to have started and
+// never listed live, with nothing of the resume left over. Meanwhile a send
+// and an attach are told the session is being resumed. So for a session
+// this server still has in memory, and for one known only from its record.
+func TestAStopDuringAStoppedMoveWins(t *testing.T) {
+	for name, stopped := range map[string]func(*testing.T, *terms) string{
+		"in memory": func(t *testing.T, p *terms) string {
+			id := p.start(map[string]any{"account": 1, "label": "back"})["id"].(string)
+			heldChangeStop(t, p, id)
+			return id
+		},
+		"from its record": func(t *testing.T, p *terms) string {
+			return heldChangeRecord(t, p, holdwire.Meta{Name: "back", Conversation: heldChangeConv})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s"})
+			id := stopped(t, p)
+			answer := heldChangeLater(p.harness, id, map[string]any{"resume": true})
+			heldChangeOnItsWay(t, p, id)
+			for _, c := range []struct{ method, path string }{
+				{"POST", "/v1/terminals/" + id + "/messages"},
+				{"GET", "/v1/terminals/" + id + "/ws"},
+			} {
+				var body any
+				if c.method == "POST" {
+					body = map[string]any{"text": "hi"}
+				}
+				if resp, raw := p.do(c.method, c.path, body); resp.StatusCode != http.StatusConflict || errorOf(string(raw)) != "terminal back is being resumed" {
+					t.Errorf("%s %s while it resumes: %d %s", c.method, c.path, resp.StatusCode, raw)
+				}
+			}
+			if resp, raw := p.as(p.alice, "DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
+				t.Fatalf("DELETE while it resumes: %d %s, want 200", resp.StatusCode, raw)
+			}
+			doc := <-answer
+			if want := "a stop by alice ended the resume; the session is stopped"; doc["status"] != http.StatusConflict ||
+				doc["reason"] != "moving" || doc["error"] != want {
+				t.Fatalf("the resume answered %v, want 409 moving %q", doc, want)
+			}
+			rec := heldChangeWaitStopped(t, p, id)
+			if !rec.Resumable() {
+				t.Fatalf("the record reads %s, not resumable", rec.State)
+			}
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if d := p.describe(id); (d["state"] == "ended" || d["state"] == "interrupted") && d["resumable"] == true {
+					break
+				} else if time.Now().After(deadline) {
+					t.Fatalf("the session reads %v, want stopped and resumable", d)
+				}
+			}
+			if ts := p.api.findTerminal(id); ts != nil && !ts.over() {
+				t.Fatal("the session is listed live")
+			}
+			if said := sessOf(p.api, events.SessionStarted, id); len(said) > 1 || (name == "from its record" && len(said) > 0) {
+				t.Fatalf("a resume a stop ended was said to have started: %+v", said)
+			}
+			p.api.termsMu.Lock()
+			_, pending := p.api.pending[id]
+			_, cancelled := p.api.cancelled[id]
+			_, claimed := p.api.resumingRecords[id]
+			p.api.termsMu.Unlock()
+			if pending || cancelled || claimed {
+				t.Fatalf("left over: pending %v, cancelled %v, claimed record %v", pending, cancelled, claimed)
+			}
+			// And the next resume starts.
+			if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusOK {
+				t.Fatalf("a resume after the stop: %d %v", status, doc)
+			}
+		})
+	}
+}
+
+// A stop that comes once the resume has got there stops the session it
+// started, as any stop of a live session does.
+func TestAStopAfterTheResumeStopsTheSession(t *testing.T) {
+	p, _ := heldChangeRig(t, nil)
+	id := heldChangeRecord(t, p, holdwire.Meta{Name: "back", Conversation: heldChangeConv})
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusOK {
+		t.Fatalf("resume: %d %v", status, doc)
+	}
+	if p.api.cancelPending(id, "alice") {
+		t.Fatal("a live session's resume was cancelled")
+	}
+	heldChangeStop(t, p, id)
+	wants(t, "after the stop", p.waitEnded(id), map[string]any{"resumable": true})
+}
+
+/* ------------------------------------------- which home holds it (I9) --- */
+
+// Which accounts hold a conversation is what sessions.In lists for their
+// homes, by a stat per project folder rather than by opening every
+// transcript: a copy in a project folder, none, a project folder that is a
+// link to outside the home, a folder several accounts name (one of them
+// through a link to it), and two copies of which the newer wins.
+func TestTheHolderLookupAgreesWithSessionsIn(t *testing.T) {
+	h := newHarness(t, Options{})
+	shared := filepath.Join(t.TempDir(), "shared")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.MkdirAll(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, link); err != nil {
+		t.Fatal(err)
+	}
+	terminalsResumeOwn(h)
+	write := func(home, folder, conv string, at time.Time, size int) {
+		path := filepath.Join(home, "projects", folder, conv+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := func(n int) string { return filepath.Join(h.dir, "homes", "claude-"+strconv.Itoa(n)) }
+	then := time.Now().Add(-time.Hour).Truncate(time.Second)
+	const (
+		only   = "0a000000-0000-4000-8000-000000000001" // in 1's home
+		none   = "0a000000-0000-4000-8000-000000000002" // nowhere
+		linked = "0a000000-0000-4000-8000-000000000003" // in 3's, through a linked project folder
+		both   = "0a000000-0000-4000-8000-000000000004" // in 1's, and newer in 3's
+		same   = "0a000000-0000-4000-8000-000000000005" // in 1's and 3's, as new and as large
+	)
+	write(home(1), "-tmp-x", only, then, 10)
+	outside := filepath.Join(t.TempDir(), "outside")
+	write(outside, "-tmp-y", linked, then, 10)
+	if err := os.MkdirAll(filepath.Join(home(3), "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "projects", "-tmp-y"), filepath.Join(home(3), "projects", "-tmp-y")); err != nil {
+		t.Fatal(err)
+	}
+	write(home(1), "-tmp-x", both, then, 10)
+	write(home(3), "-tmp-z", both, then.Add(time.Minute), 10)
+	write(home(1), "-tmp-x", same, then, 10)
+	write(home(3), "-tmp-x", same, then, 10)
+
+	// What sessions.In lists for each account's home, against the lookup.
+	agree := func(what string, wantChoice map[string]int, spent bool) {
+		t.Helper()
+		st, err := h.api.openStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		inChoice := map[string]int{}
+		for _, conv := range []string{only, none, linked, both, same} {
+			var newest time.Time
+			for _, a := range st.Accounts {
+				if a.Provider != "claude" || a.Dead {
+					continue
+				}
+				dir, _ := sessions.ConfigHome(a, st.Home(a))
+				found, _, err := sessions.In(a, dir, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var listed *sessions.Session
+				for i := range found {
+					if found[i].ID == conv {
+						listed = &found[i]
+					}
+				}
+				if mine := terminalsTranscript(dir, conv); (mine != nil) != (listed != nil) {
+					t.Errorf("%s: account %d, %s: the lookup says held %v, sessions.In %v", what, a.ID, conv, mine != nil, listed != nil)
+				}
+				if listed != nil && listed.At.After(newest) {
+					newest, inChoice[conv] = listed.At, a.ID
+				}
+			}
+		}
+		st.Close()
+		for conv, want := range wantChoice {
+			got, err := h.api.terminalsHolder(sessAs(), conv)
+			if err != nil || got != want || (want != 0 && !spent && inChoice[conv] != want) {
+				t.Errorf("%s: %s goes to account %d (%v), sessions.In's newest is %d; want %d", what, conv, got, err, inChoice[conv], want)
+			}
+		}
+	}
+	agree("own homes", map[string]int{only: 1, none: 0, linked: 0, both: 3, same: 1}, false)
+
+	// Accounts 1 and 3 name one folder, 3 through a link to it: one home,
+	// read once, and its conversation goes to the first of them.
+	write(shared, "-tmp-x", only, then, 10)
+	terminalsResumeSet(h, 1, "sessions", shared)
+	terminalsResumeSet(h, 3, "sessions", link)
+	agree("a shared folder", map[string]int{only: 1, none: 0}, false)
+	terminalsResumeSpend(h, 1)
+	agree("a shared folder, 1 over its limit", map[string]int{only: 3}, true)
+}

@@ -388,10 +388,6 @@ func heldChangeName(ts *termSession) string {
 	return ts.id
 }
 
-// takeStopped makes a stopped held session this server's to start again:
-// heldChangeClaim for a resume, with no conversation to claim.
-func (s *Server) takeStopped(id string) error { return s.heldChangeClaim(id, "", true) }
-
 // heldChangeClaim makes a stopped held session this server's to start
 // again (resume) or to forget, in one step under termsMu, so that two
 // changes can never both have it. One that is live, on its way back, or
@@ -465,13 +461,6 @@ func (s *Server) heldChangeClaim(id, conv string, resume bool) error {
 // heldChangeResuming is the state a session on its way back is described
 // in, in memory and from its record alike.
 const heldChangeResuming holdwire.RecordState = "resuming"
-
-// heldChangeBeingResumed answers a stop of a session on its way back: it is
-// refused until the session has started.
-func heldChangeBeingResumed(w http.ResponseWriter, name string) {
-	writeJSON(w, http.StatusConflict, map[string]any{"reason": "moving",
-		"error": "session " + name + " is being resumed; stop it once it has started"})
-}
 
 // heldChangeBack is ts's holder, when ts is a held session.
 func heldChangeBack(ts *termSession) (*heldTerm, bool) {
@@ -593,9 +582,12 @@ func (s *Server) onConversation(conv, except string) (name string, ok bool) {
 
 // heldChangeOnLocked is onConversation over records scanned already, with
 // termsMu held: a live held session this server holds whose conversation is
-// conv, or a record on conv that is on its way back (pending) or running
-// with no session here.
+// conv, a new terminal starting on it, or a record on conv that is on its
+// way back (pending) or running with no session here.
 func (s *Server) heldChangeOnLocked(records []holdwire.Record, conv, except string) (string, bool) {
+	if name, on := s.resumeClaims[conv]; on {
+		return name, true // a new terminal starting on it (terminalsClaim)
+	}
 	for id, ts := range s.terms {
 		h, ok := heldChangeBack(ts)
 		if id == except || !ok {
