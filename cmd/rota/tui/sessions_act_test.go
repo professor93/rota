@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -538,23 +539,38 @@ func TestCopyGivesTheWorktree(t *testing.T) {
 			t.Errorf("c on %s said %q", c.row, got)
 		}
 	}
-	// A folder named with an emoji is copied as it is, and said cleaned; one
-	// holding a newline or an escape is not copied at all.
-	family := "/home/me/👨‍👩‍👧 notes"
-	run(t, host, sessionsMsg{List: []client.Session{
-		{ID: "t-emoji", Name: "emoji", State: "live", Cwd: family, Started: sessionsAgo(time.Minute)},
-		{ID: "t-nl", Name: "newline", State: "live", Cwd: "/home/me/x\nrm -rf ~", Started: sessionsAgo(2 * time.Minute)},
-		{ID: "t-esc", Name: "escape", State: "live", ConversationCwd: "/home/me/\x1b]52;c;aGk=\x07y", Cwd: "/home/me",
-			Started: sessionsAgo(3 * time.Minute)},
-	}})
-	for _, c := range []struct {
-		row, copied, said string
+	// What a folder may be named with is copied as it is, and said
+	// cleaned: an emoji, a ZWJ sequence, other scripts. A path that is not
+	// UTF-8, or holds a control character (C0 or C1) or a bidirectional
+	// control, is not copied at all.
+	refused := "the folder's path holds characters a terminal acts on; it was not copied"
+	cases := []struct {
+		name, path string
+		ok         bool
 	}{
-		{"emoji", family, "copied " + clean(family)},
-		{"newline", "", "the folder's path holds characters a terminal acts on; it was not copied"},
-		{"escape", "", "the folder's path holds characters a terminal acts on; it was not copied"},
-	} {
-		sessionsSelect(t, host.tab(), c.row)
+		{"emoji", "/home/me/🚀 launch", true},
+		{"zwj", "/home/me/👨‍👩‍👧 notes", true},
+		{"scripts", "/home/me/日本語/हिन्दी/عربي", true},
+		{"newline", "/home/me/x\nrm -rf ~", false},
+		{"escape", "/home/me/\x1b]52;c;aGk=\x07y", false},
+		{"c1", "/home/me/x\u0085y", false},
+		{"del", "/home/me/x\x7fy", false},
+		{"not utf-8", "/home/me/x\xffy", false},
+	}
+	for _, r := range []rune{0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069} {
+		cases = append(cases, struct {
+			name, path string
+			ok         bool
+		}{fmt.Sprintf("bidi %U", r), "/home/me/txt." + string(r) + "exe.sh", false})
+	}
+	var list []client.Session
+	for i, c := range cases {
+		list = append(list, client.Session{ID: fmt.Sprintf("t-path-%d", i), Name: c.name, State: "live", Cwd: "/home/me",
+			ConversationCwd: c.path, Started: sessionsAgo(time.Duration(i+1) * time.Minute)})
+	}
+	run(t, host, sessionsMsg{List: list})
+	for _, c := range cases {
+		sessionsSelect(t, host.tab(), c.name)
 		_, seen := run(t, host, press("c")...)
 		var copied []string
 		for _, m := range seen {
@@ -562,15 +578,21 @@ func TestCopyGivesTheWorktree(t *testing.T) {
 				copied = append(copied, cm.Text)
 			}
 		}
-		if want := []string{c.copied}; c.copied == "" && len(copied) != 0 || c.copied != "" && !slices.Equal(copied, want) {
-			t.Errorf("c on %s copied %q", c.row, copied)
+		said := refused
+		if c.ok {
+			said = "copied " + clean(c.path)
+			if !slices.Equal(copied, []string{c.path}) {
+				t.Errorf("c on %s copied %q, not %q", c.name, copied, c.path)
+			}
+		} else if len(copied) != 0 {
+			t.Errorf("c on %s copied %q", c.name, copied)
 		}
-		if got := sessionsActToasts(seen); !slices.Equal(got, []string{c.said}) {
-			t.Errorf("c on %s said %q, not %q", c.row, got, c.said)
+		if got := sessionsActToasts(seen); !slices.Equal(got, []string{said}) {
+			t.Errorf("c on %s said %q, not %q", c.name, got, said)
 		}
 	}
-	if clean(family) == family {
-		t.Fatalf("the emoji folder is the same cleaned; the test proves nothing about the toast")
+	if zwj := cases[1].path; clean(zwj) == zwj {
+		t.Fatalf("the ZWJ folder is the same cleaned; the test proves nothing about the toast")
 	}
 }
 

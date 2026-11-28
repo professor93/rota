@@ -419,19 +419,33 @@ func (t *sessionsTab) forget(s client.Session) overlay {
 }
 
 // copyPath copies the folder s's conversation lives in: its worktree's,
-// else its own. A path holding what a terminal acts on (a newline, an
-// escape, any control character) or that is not UTF-8 is not copied:
-// pasted into a shell, a newline runs what follows. Any other character,
-// an emoji a folder may be named with among them, is copied as it is.
+// else its own. A path that is not UTF-8, or holds what a terminal acts on
+// (a newline, an escape, any control character) or a bidirectional
+// control, is not copied: pasted into a shell, a newline runs what follows,
+// and a bidirectional control makes the path read otherwise than what
+// runs. Any other character, an emoji or a ZWJ sequence a folder may be
+// named with among them, is copied as it is.
 func (t *sessionsTab) copyPath(s client.Session) tea.Cmd {
 	path := sessionsFolder(s)
 	switch {
 	case path == "":
 		return nil
-	case !utf8.ValidString(path) || strings.ContainsFunc(path, unicode.IsControl):
+	case !utf8.ValidString(path) || strings.ContainsFunc(path, sessionsActUnsafe):
 		return toast(levelWarn, "the folder's path holds characters a terminal acts on; it was not copied")
 	}
 	return tea.Batch(copyText(path), toast(levelInfo, "copied %s", clean(path)))
+}
+
+// sessionsActUnsafe says r is not copied in a path: a control character
+// (Cc), or a bidirectional control (ALM, LRM, RLM, the embeddings and
+// overrides LRE to RLO, and the isolates LRI to PDI).
+func sessionsActUnsafe(r rune) bool {
+	switch {
+	case unicode.IsControl(r), r == 0x061c, r == 0x200e, r == 0x200f,
+		r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
 }
 
 // sessionsActRefused says what failed and why, in the daemon's own words
