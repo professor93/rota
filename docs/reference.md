@@ -5078,6 +5078,19 @@ subcommand are taken only over the control socket, as remote_control is*,
 or, for a `--settings` rota cannot read, *--settings that rota cannot read is
 taken only over the control socket, since it could turn Remote Control on*.
 
+A settings or MCP document a caller under limits hands over, a path or
+settings sent inline, is read once and vetted, and what was vetted is what
+Claude Code reads: a compact copy rota writes to a file readable by this
+machine's user alone, in a directory of the run's own that nobody else may
+enter, made under `scratch_dir` or else the system's temporary directory,
+which `--settings` or `--mcp-config` names. The directory goes when the run
+ends, however it ends. Handed the caller's path, Claude Code would read the
+file again later, after it could have been rewritten with the keys the vet
+refuses; handed the document on its command line, it would be in the process
+table for every user on the machine to read, and a large one could pass the
+limit on a command line's length. Without limits, at a person's own
+terminal, a path or a document reaches Claude Code as it was given.
+
 rota's own secrets never reach the agent: `ROTA_TOKEN` and `ROTA_HOME` are
 removed from the child environment unconditionally, as are the proxy and
 certificate variables that would otherwise intercept a token without touching
@@ -5689,9 +5702,9 @@ starts, for a held session, and otherwise the next time a guard is made.
 
 A run's guard is at both ends of its raw `args` when it has any, with the
 run's own `settings` folded in when they carry no `--settings` of their own.
-Otherwise its `settings` gain the key, inline, as every settings document a
-caller under limits sends is vetted and handed over inline by the run
-itself.
+Otherwise its `settings` gain the key, and reach Claude Code as every
+settings document a caller under limits sends does, vetted and handed over
+by the run itself in a file of its own (*[Safety](#safety)*).
 Over the control socket, a `--settings` rota cannot read refuses the launch:
 *--settings that rota cannot read leaves no way to keep Remote Control off in
 this session, so it is not started; name a settings file rota can read, or

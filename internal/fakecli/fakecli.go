@@ -33,8 +33,10 @@ import (
 // Spec is what the fake does when run. Lines may carry {{stdin}} (what was
 // read, trailing newlines trimmed, the way $(cat) trims), {{args}} (the
 // arguments joined by spaces, like $*), {{env:NAME}} or {{env:NAME|fallback}},
-// and {{cwd}} (the working directory with symlinks resolved, like pwd -P).
-// Values are escaped as JSON string contents, since that is where they go.
+// {{cwd}} (the working directory with symlinks resolved, like pwd -P), and
+// {{read:FLAG}} (the file the argument after the last FLAG names, read
+// whole, or nothing when there is none or it cannot be read: what a CLI
+// handed a path saw in it while it ran). Values are escaped as JSON string contents, since that is where they go.
 // A line that is only {{sleep:1s}} pauses instead of printing.
 type Spec struct {
 	Stdout []string `json:"stdout,omitempty"`
@@ -479,6 +481,31 @@ func run(spec Spec, args []string, stdin io.Reader, stdout, stderr io.Writer) in
 		line = strings.ReplaceAll(line, "{{stdin}}", quote(in))
 		line = strings.ReplaceAll(line, "{{args}}", quote(strings.Join(args, " ")))
 		line = strings.ReplaceAll(line, "{{cwd}}", quote(cwd))
+		// Searched from past each file put in, so what a file holds is
+		// never taken for another substitution.
+		for from := 0; ; {
+			start := strings.Index(line[from:], "{{read:")
+			if start < 0 {
+				break
+			}
+			start += from
+			end := strings.Index(line[start:], "}}")
+			if end < 0 {
+				break
+			}
+			flag, read := line[start+len("{{read:"):start+end], ""
+			for i := len(args) - 2; i >= 0; i-- {
+				if args[i] == flag {
+					if raw, err := os.ReadFile(args[i+1]); err == nil {
+						read = string(raw)
+					}
+					break
+				}
+			}
+			read = quote(read)
+			line = line[:start] + read + line[start+end+2:]
+			from = start + len(read)
+		}
 		for {
 			start := strings.Index(line, "{{env:")
 			if start < 0 {

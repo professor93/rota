@@ -188,6 +188,9 @@ type Spec struct {
 	flavorOverride string
 	// scratch holds temp files Argv created (a schema, say), removed by Run.
 	scratch []string
+	// private is the directory, one of scratch, that a run under limits
+	// hands the CLI its vetted config documents in (privateDir).
+	private string
 }
 
 // Limits is what a caller allows a Spec to ask for. A nil Limits allows
@@ -679,6 +682,12 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 		if err := vet(doc); err != nil {
 			return err
 		}
+		// Sent inline, it still reaches the CLI by path (stageDoc), as
+		// what was vetted.
+		var err error
+		if s.Settings, err = s.stageDoc("settings.json", "settings", doc); err != nil {
+			return err
+		}
 	} else if paths := pathsOf([]json.RawMessage{s.Settings}); len(paths) == 1 {
 		// A path is the same document one indirection later — and the roots
 		// it must live under include the caller's own uploads, so the file is
@@ -691,9 +700,10 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 		if err := vet(doc); err != nil {
 			return err
 		}
-		// What was vetted is what runs: the CLI gets the document, not the
-		// path it would read again later, after the file could be rewritten.
-		if s.Settings, err = inlineDoc(paths[0], doc); err != nil {
+		// What was vetted is what runs: the CLI gets a copy of the document
+		// that only this user can write, not the path it would read again
+		// later, after the file could be rewritten.
+		if s.Settings, err = s.stageDoc("settings.json", paths[0], doc); err != nil {
 			return err
 		}
 	}
@@ -712,7 +722,7 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 					return err
 				}
 				// checkPaths left a fresh slice here, so this rewrite is ours.
-				if s.MCPConfig[i], err = inlineDoc(paths[0], doc); err != nil {
+				if s.MCPConfig[i], err = s.stageDoc(fmt.Sprintf("mcp-%d.json", i), paths[0], doc); err != nil {
 					return err
 				}
 				continue
@@ -821,15 +831,52 @@ func configTooBig(path string) error {
 	return failf(ErrInvalidRequest, "config file %q is over 1MB, which no settings document is", path)
 }
 
-// inlineDoc is a vetted config document as the CLI will receive it: one
-// compact JSON value, keys in a fixed order, so the command line is the same
-// for the same file.
-func inlineDoc(path string, doc map[string]json.RawMessage) (json.RawMessage, error) {
+// stageDoc hands the CLI a vetted config document by path, and returns the
+// path as the value the CLI is given. The document is compact, its keys in a
+// fixed order, in a file called name that only this user can read, in the
+// run's own directory, which nobody else may enter (privateDir). It goes with
+// the run's other scratch files once the CLI has ended, or once a launch that
+// fails has. On the command line the document would be in the process table
+// for every user on the machine to read, and a large one would pass the limit
+// on a command line's length. what names the document in an error: the file
+// it was read from, or "settings" for one sent inline.
+func (s *Spec) stageDoc(name, what string, doc map[string]json.RawMessage) (json.RawMessage, error) {
 	raw, err := jsonv2.Marshal(doc, jsonv2.Deterministic(true))
 	if err != nil {
-		return nil, failf(ErrInvalidRequest, "config file %q: %v", path, err)
+		return nil, failf(ErrInvalidRequest, "config file %q: %v", what, err)
 	}
-	return raw, nil
+	dir, err := s.privateDir()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_, werr := f.Write(raw)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		os.Remove(path)
+		return nil, err
+	}
+	return Encode(path)
+}
+
+// privateDir is the run's own directory for the config documents it hands
+// the CLI by path, made on first use under scratch_dir, or the system's
+// temporary directory, for this user alone (MkdirTemp makes it 0700), and
+// removed with the run's scratch files.
+func (s *Spec) privateDir() (string, error) {
+	if s.private != "" {
+		return s.private, nil
+	}
+	dir, err := os.MkdirTemp(s.ScratchDir, "rota-config-")
+	if err != nil {
+		return "", err
+	}
+	s.private = dir
+	s.scratch = append(s.scratch, dir)
+	return dir, nil
 }
 
 // vetMCPServers refuses any server entry that names a command or an
@@ -1387,12 +1434,13 @@ func (s *Spec) temp(pattern string, data []byte) (string, error) {
 	return name, nil
 }
 
-// cleanup removes whatever Argv staged.
+// cleanup removes whatever Argv staged, the private directory with what is
+// in it included.
 func (s *Spec) cleanup() {
 	for _, p := range s.scratch {
-		os.Remove(p)
+		os.RemoveAll(p)
 	}
-	s.scratch = nil
+	s.scratch, s.private = nil, ""
 }
 
 // Run starts an account's CLI with this spec and waits for it to finish.
