@@ -549,6 +549,58 @@ func TestAWatcherIsToldOnce(t *testing.T) {
 	}
 }
 
+// TestAWatcherIsNotToldOfWhatItsTerminalSends: a session that turns on
+// focus reports has the watcher's terminal send ESC [ I and ESC [ O, which
+// are dropped and no key, so nobody is told; a letter then is.
+func TestAWatcherIsNotToldOfWhatItsTerminalSends(t *testing.T) {
+	const told = "rota: you are watching s-a; keys are not sent"
+	runKnobs(t)
+	term := runNewTerm(80, 24)
+	src := runNewSrc(runSession("a", 0))
+	l := src.add(runNewLink("a", 80, 24))
+	l.out("hi\x1b[?1004h")
+	done := runAttach(context.Background(), term, src, "a", Options{Watch: true})
+	runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+	for _, s := range []string{"\x1b[I", "\x1b[O", "\x1b[<0;5;5M\x1b[<0;5;5m", "\x1b[M !!", "\x1b]11;rgb:0000/0000/0000\x1b\\"} {
+		term.typ(t, s)
+	}
+	time.Sleep(3 * noteFor)
+	if strings.Contains(term.output(), told) {
+		t.Fatalf("told on what the terminal sent by itself: %q", term.output())
+	}
+	term.typ(t, "\x1b[Ia")
+	runWait(t, "the note", func() bool { return strings.Contains(term.output(), told) })
+	term.typ(t, "\x1cd")
+	runResult(t, done)
+	if got := l.gotTyped(); got != "" {
+		t.Errorf("a watcher typed %q", got)
+	}
+}
+
+func TestWhatIsAKeyInAWatchersTyping(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"a", true},
+		{"\x1b", true},          // Escape
+		{"\x1b[", true},         // Alt+[, or a CSI cut short
+		{"\x1b[A", true},        // up
+		{"\x1b[97;5u", true},    // kitty Ctrl+a
+		{"\x1b[I\x1b[O", false}, // focus
+		{"\x1b[<0;5;5M", false}, // SGR mouse
+		{"\x1b[M !!", false},    // X10 mouse
+		{"\x1b[32;5;5M", false}, // urxvt mouse
+		{"\x1b[?62;22c", false}, // DA1 reply
+		{"\x1b[I\r", true},
+		{"", false},
+	} {
+		if got := actionsKeyIn([]byte(c.in)); got != c.want {
+			t.Errorf("actionsKeyIn(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
 // TestABlockedSendLeavesTheLoopFree: typing into a CLI that is not reading
 // stalls the send, never the attach: output is still drawn and d still
 // leaves at once, and what was queued behind the stall is abandoned.

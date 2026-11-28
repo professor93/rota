@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/professor93/rota/cmd/rota/client"
+	"github.com/professor93/rota/internal/vtscan"
 )
 
 // onEvents does what the person's input means, in its order.
@@ -27,8 +28,9 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 				// took a card down.
 			case r.o.Watch:
 				// The first key a watcher types, and only that one, is
-				// told why nothing happens.
-				if !r.toldWatch {
+				// told why nothing happens; what their terminal sends on
+				// its own, a focus report or a reply, is no key.
+				if !r.toldWatch && actionsKeyIn(e.bytes) {
 					r.toldWatch = true
 					r.note("rota: you are watching "+OneLine(actionsName(r.sess))+"; keys are not sent", now)
 				}
@@ -62,6 +64,39 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 		// The chord the hint was for has ended.
 		r.unlay()
 	}
+}
+
+// actionsKeyIn says whether b, typing a watch dropped, holds a key the
+// person pressed: anything left once what their terminal sends by itself is
+// taken out, the replies to queries ReplyFilter knows, and the CSI
+// sequences that are no key, focus and mouse reports and replies with a
+// private marker (chordNotKey), and mouse reports in the older encodings,
+// ESC [ M and three bytes, or a CSI ending in M. A lone ESC, and a CSI cut
+// short, are keys, as the chord types them.
+func actionsKeyIn(b []byte) bool {
+	var f vtscan.ReplyFilter
+	b = f.Strip(b)
+	for i := 0; i < len(b); {
+		if b[i] != 0x1b || i+1 >= len(b) || b[i+1] != '[' {
+			return true
+		}
+		j := i + 2
+		if j < len(b) && b[j] == 'M' {
+			i = j + 4
+			continue
+		}
+		for j < len(b) && (b[j] < 0x40 || b[j] > 0x7e) {
+			j++
+		}
+		if j >= len(b) {
+			return true
+		}
+		if !chordNotKey(b[i:j+1]) && b[j] != 'M' {
+			return true
+		}
+		i = j + 1
+	}
+	return false
 }
 
 // act does the chord's second key, on a session shown.
