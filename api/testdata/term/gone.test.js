@@ -174,5 +174,96 @@ const TERM = { id: ID, kind: 'account', label: 'x', cwd: '/w', started: new Date
       JSON.stringify(page.timers.map(t => t.ms)));
   }
 
+  // A cookie's read refused after a sign-out and a sign-in with a cookie
+  // again is the earlier sign-in's, and leaves the new one alone, though
+  // both are asked with no token at all.
+  {
+    await tp.signOut();
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    let release = null, held = 0;
+    page.route('GET', '/v1/terminals', path => {
+      if (path !== '/v1/terminals' || !release) return undefined;
+      const go = release;
+      release = null;
+      held++;
+      return go.then(() => ({ status: 401, doc: { error: 'invalid or missing bearer token' } }));
+    });
+    let open;
+    release = new Promise(r => { open = r; });
+    const old = tp.refreshTerminals();
+    await settle();
+    assert(held === 1, 'the earlier read is on its way');
+    await tp.signOut();
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    assert(tp.schema && !nodes['#termshell'].hidden, 'signed in again');
+    open();
+    await old;
+    await settle();
+    assert(tp.schema && tp.me && !nodes['#termshell'].hidden && !gated(),
+      "the earlier sign-in's refusal leaves the new sign-in alone: " + nodes['#state'].textContent);
+    // While a refusal for this sign-in still signs it out.
+    refuse = 401;
+    await tp.refreshTerminals();
+    await settle();
+    refuse = 0;
+    assert(gated(), 'and one for this sign-in signs it out');
+  }
+
+  // A link to a session this server does not have, whose description did
+  // not come the first time: the retry asks for the description again
+  // before any socket, says there is no such session, and tries nothing
+  // more.
+  {
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    const NONE = 'bbbbbbbbbbbbbbbb';
+    let down = true;
+    page.route('GET', '/v1/terminals/' + NONE, () => { if (down) throw new TypeError('Failed to fetch'); });
+    const socks = sockets.length;
+    await tp.termSelect(NONE);
+    await settle();
+    assert(tp.termStatus === 'reconnecting' && sockets.length === socks, 'no description, it waits to try again: ' + tp.termStatus);
+    down = false;
+    const asked = fetches.length;
+    page.fire();
+    await settle();
+    const described = fetches.slice(asked).filter(f => f.path === '/v1/terminals/' + NONE).length;
+    assert(described === 1, 'the retry asks for the description: ' + JSON.stringify(fetches.slice(asked).map(f => f.path)));
+    assert(sockets.length === socks, 'and opens no socket: ' + (sockets.length - socks));
+    assert(tp.termStatus === 'stopped' && nodes['#tscreen'].textContent.includes('no session ' + NONE + ' on this server'),
+      'it says there is no such session: ' + tp.termStatus + ' ' + nodes['#tscreen'].textContent);
+    for (let i = 0; i < 4; i++) { page.fire(); await settle(); }
+    assert(sockets.length === socks && fetches.slice(asked).filter(f => f.path.startsWith('/v1/terminals/' + NONE)).length === 1,
+      'and tries nothing more: ' + JSON.stringify(fetches.slice(asked).map(f => f.path)));
+    await tp.termSelect(null);
+  }
+
+  // The page loaded again while signed in, a description still on its way:
+  // no socket until the description has answered, and then one.
+  {
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    let release = null;
+    page.route('GET', '/v1/terminals/' + ID, () => (release ? release.then(() => undefined) : undefined));
+    let answer;
+    release = new Promise(r => { answer = r; });
+    const socks = sockets.length;
+    const picked = tp.termSelect(ID);
+    await settle();
+    await tp.load();
+    await settle();
+    assert(sockets.length === socks, 'loaded again before the description, no socket is opened: ' + (sockets.length - socks));
+    const go = release;
+    release = null;
+    answer();
+    await go;
+    await picked;
+    await settle();
+    assert(sockets.length === socks + 1, 'and once it answers, one is: ' + (sockets.length - socks));
+    await tp.termSelect(null);
+  }
+
   kit.ok();
 })().catch(e => { console.error('FAILED:', e.stack); process.exit(1); });

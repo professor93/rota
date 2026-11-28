@@ -159,6 +159,10 @@ type TerminalSection struct {
 	// Shell allows a terminal running the person's login shell as well as
 	// the accounts' CLIs.
 	Shell bool `toml:"shell"`
+	// RemoteControl lets a control principal over TCP start a terminal with
+	// Claude Code's Remote Control on, which turns the account's remote
+	// control setting on first, as over the control socket.
+	RemoteControl bool `toml:"remote_control"`
 	// MaxSessions is how many terminals may run at once, and
 	// ScrollbackBytes how much of each one's output is kept for whoever
 	// attaches to it.
@@ -823,8 +827,9 @@ func (c *Config) Serve() (Options, Listener, error) {
 		RefreshEvery:   refresh,
 		Routes:         &routes,
 		Terminal: Terminal{
-			Shell: c.Terminal.Shell, MaxSessions: c.Terminal.MaxSessions,
-			Scrollback: c.Terminal.ScrollbackBytes, IdleTimeout: c.Terminal.IdleTimeout,
+			Shell: c.Terminal.Shell, RemoteControl: c.Terminal.RemoteControl,
+			MaxSessions: c.Terminal.MaxSessions, Scrollback: c.Terminal.ScrollbackBytes,
+			IdleTimeout: c.Terminal.IdleTimeout,
 			KeepStopped: c.Terminal.KeepStopped,
 			Record:      c.Terminal.Record, RecordMax: c.Terminal.RecordMaxBytes,
 			Share: &share,
@@ -933,6 +938,7 @@ func (c *Config) Print(w io.Writer, token string) error {
 
 	body.WriteString("\n[terminal]\n")
 	yes("terminal.shell", c.Terminal.Shell)
+	yes("terminal.remote_control", c.Terminal.RemoteControl)
 	num("terminal.max_sessions", c.Terminal.MaxSessions)
 	num("terminal.scrollback_bytes", c.Terminal.ScrollbackBytes)
 	span("terminal.idle_timeout", c.Terminal.IdleTimeout)

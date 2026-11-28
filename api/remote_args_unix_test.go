@@ -85,6 +85,47 @@ func TestArgsCarryingRemoteControlAreReadied(t *testing.T) {
 	}
 }
 
+// A terminal that leaves the account to the rotation is held to the rule as
+// one that names it, whether this server runs it or a holder does: from a
+// bearer token, with terminal.remote_control off as it is by default,
+// remote_control and arguments that ask for Remote Control are refused in
+// their own sentences, and the claude account the rotation chooses is left
+// as it was.
+func TestTheRotationsTerminalIsHeldToTheRemoteControlRule(t *testing.T) {
+	const wantRemoteLocal = "remote_control is taken only over the control socket"
+	for name, open := range map[string]func(*testing.T) *terms{
+		"this server": func(t *testing.T) *terms { return withTerminals(t) },
+		"a holder":    func(t *testing.T) *terms { return withHeld(t, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := open(t)
+			start := func(body map[string]any) (int, string) {
+				resp, raw := p.do("POST", "/v1/terminals", body)
+				return resp.StatusCode, string(raw)
+			}
+			for _, rc := range []any{true, "laptop"} {
+				if code, raw := start(map[string]any{"remote_control": rc}); code != http.StatusForbidden || errorOf(raw) != wantRemoteLocal {
+					t.Errorf("a token's terminal on the rotation's choice with remote_control %v answers %d %s, want 403 %q", rc, code, raw, wantRemoteLocal)
+				}
+			}
+			for _, args := range remoteSpellings {
+				if code, raw := start(map[string]any{"args": args}); code != http.StatusForbidden || errorOf(raw) != tcpRefusal(args) {
+					t.Errorf("a token's terminal on the rotation's choice with args %q answers %d %s, want 403 %q", args, code, raw, tcpRefusal(args))
+				}
+			}
+			missing := filepath.Join(t.TempDir(), "missing.json")
+			if code, raw := start(map[string]any{"args": []string{"--settings", missing}}); code != http.StatusForbidden || errorOf(raw) != wantSettingsLocal {
+				t.Errorf("a token's terminal on the rotation's choice with unreadable --settings answers %d %s, want 403 %q", code, raw, wantSettingsLocal)
+			}
+			for _, id := range []int{1, 3} {
+				if p.storedRemoteControl(id) {
+					t.Fatalf("a token's terminal on the rotation's choice turned account %d's remote control on", id)
+				}
+			}
+		})
+	}
+}
+
 // A held session is handed its guard through the holder's request when the
 // account's remote control setting is off, and nothing when it is on,
 // however it was asked for: from a token, or over the control socket as

@@ -91,8 +91,8 @@ func TestRunWithRemoteControlSavesTheSettingAndPassesClaudeCodesFlag(t *testing.
 	if code != 0 {
 		t.Fatalf("%d %q", code, errOut)
 	}
-	if got := *handedTo; !slices.Equal(got[len(got)-3:], []string{"--resume", "--remote-control", "laptop"}) {
-		t.Fatalf("the name follows the flag, after the CLI's own arguments: %v", got)
+	if got := *handedTo; !slices.Equal(got[len(got)-2:], []string{"--resume", "--remote-control=laptop"}) {
+		t.Fatalf("the name is in the flag's own word, after the CLI's own arguments: %v", got)
 	}
 }
 
@@ -118,6 +118,39 @@ func TestRunWithRemoteControlRefusesWhatCouldNotWork(t *testing.T) {
 	}
 	if _, errOut, code := call(t, "run", "1", "--remote-control="); code == 0 || !strings.Contains(errOut, "needs a name") {
 		t.Fatalf("%d %q", code, errOut)
+	}
+}
+
+// A name that is not one is refused as a usage error, in the daemon's own
+// sentence, before the account is readied or anything is handed over: with
+// an account named, where rota builds the arguments itself, and with
+// --detach and none, where the daemon would.
+func TestRunWithRemoteControlTakesOnlyAName(t *testing.T) {
+	const want = "remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break"
+	rotaHome, _ := seedLiving(t, "")
+	handedTo := handover(t)
+	for _, name := range []string{
+		`--managed-settings={"permissions":{"defaultMode":"bypassPermissions"}}`,
+		"--settings=/nonexistent/x.json",
+		"-n",
+		"two\nlines",
+		"a\ttab",
+		"del\x7f",
+		"bad\xffutf8",
+		strings.Repeat("n", 65),
+	} {
+		for _, args := range [][]string{
+			{"run", "1", "--remote-control=" + name},
+			{"run", "--detach", "--remote-control=" + name},
+		} {
+			_, errOut, code := call(t, args...)
+			if code != 2 || !strings.Contains(errOut, want) {
+				t.Errorf("%q answers %d %q, want a usage error saying %q", args, code, errOut, want)
+			}
+		}
+	}
+	if len(*handedTo) != 0 || storedAccount(t, rotaHome)["remoteControl"] == true {
+		t.Fatalf("a refused name handed over %v or readied the account", *handedTo)
 	}
 }
 

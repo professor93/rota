@@ -79,6 +79,7 @@ terminal = false
 
 [terminal]
 shell = true
+remote_control = true
 max_sessions = 2
 scrollback_bytes = 4096
 idle_timeout = "90m"
@@ -131,7 +132,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 			Roots: []string{"/tmp"}, AllowDangerous: true, AllowRawFlags: true,
 		},
 		Terminal: TerminalSection{
-			Shell: true, MaxSessions: 2, ScrollbackBytes: 4096,
+			Shell: true, RemoteControl: true, MaxSessions: 2, ScrollbackBytes: 4096,
 			IdleTimeout: 90 * time.Minute, KeepStopped: 36 * time.Hour,
 			Record: true, RecordMaxBytes: 1024, Share: false,
 		},
@@ -333,6 +334,13 @@ func TestServeTurnsAConfigIntoOptions(t *testing.T) {
 		opts.InputTimeout != time.Hour || opts.InputGrace != time.Minute {
 		t.Fatalf("the defaults did not survive: %#v", opts)
 	}
+	if opts.Terminal.RemoteControl || opts.Terminal.Shell {
+		t.Fatalf("a terminal's Remote Control and shell are off unless the file asks: %#v", opts.Terminal)
+	}
+	c.Terminal.RemoteControl = true
+	if opts, _, err = c.Serve(); err != nil || !opts.Terminal.RemoteControl {
+		t.Fatalf("terminal.remote_control = true did not reach the options: %v %#v", err, opts.Terminal)
+	}
 
 	c.Runs.Roots = []string{filepath.Join(dir, "nowhere")}
 	if _, _, err := c.Serve(); err == nil || !strings.Contains(err.Error(), "is not an existing directory") {
@@ -384,6 +392,8 @@ func TestPrintIsAFileThisCanRead(t *testing.T) {
 	c.Runs.Timeout = 90 * time.Second
 	c.Runs.Roots = []string{`/a path/with "quotes"`}
 	c.From["auth.token"] = "env ROTA_TOKEN"
+	c.Terminal.RemoteControl = true
+	c.From["terminal.remote_control"] = "file"
 	var b bytes.Buffer
 	if err := c.Print(&b, "a-real-secret"); err != nil {
 		t.Fatal(err)
@@ -396,6 +406,7 @@ func TestPrintIsAFileThisCanRead(t *testing.T) {
 		`token           = "(set)"            # env ROTA_TOKEN`,
 		`timeout         = "90s"              # flag --timeout`,
 		`replay          = 1000               # default`,
+		`remote_control  = true               # file`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the output must have the line %q:\n%s", want, out)
@@ -406,7 +417,7 @@ func TestPrintIsAFileThisCanRead(t *testing.T) {
 		t.Fatalf("what it printed is not a file it reads: %v\n%s", err, out)
 	}
 	if back.Runs.Timeout != 90*time.Second || back.Auth.Token != "(set)" ||
-		!reflect.DeepEqual(back.Runs.Roots, c.Runs.Roots) {
+		!reflect.DeepEqual(back.Runs.Roots, c.Runs.Roots) || !back.Terminal.RemoteControl {
 		t.Fatalf("read back as %#v", back.Runs)
 	}
 }

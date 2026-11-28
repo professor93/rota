@@ -120,6 +120,13 @@ type Terminal struct {
 	// CLI on an account is what this feature is for, and a shell is a
 	// general way onto the machine.
 	Shell bool
+	// RemoteControl lets a control principal over TCP start an account's
+	// CLI with Claude Code's Remote Control on, remote_control on POST
+	// /v1/terminals, readied as over the control socket: the account's
+	// remote control setting turned on first. It is off because that
+	// setting decides whose claude.ai identity the account's Remote Control
+	// acts as, which is otherwise this machine's own user's alone to decide.
+	RemoteControl bool
 	// MaxSessions caps the terminals running at once (default 8), and
 	// Scrollback how many bytes of output each keeps for whoever attaches
 	// (default 2 MiB).
@@ -1196,9 +1203,13 @@ func (s *Server) schema(w http.ResponseWriter, _ *http.Request) {
 		// started, which is a second opt-in inside the first. Each page
 		// offers the way to the other one only where the other one is
 		// there, and this is how either of them knows.
-		"terminal":   s.opts.Routes.Terminal,
-		"shell":      s.opts.Routes.Terminal && s.opts.Terminal.Shell,
-		"playground": s.opts.Routes.Playground,
+		"terminal": s.opts.Routes.Terminal,
+		"shell":    s.opts.Routes.Terminal && s.opts.Terminal.Shell,
+		// Whether a terminal may be started with Remote Control from here,
+		// a third opt-in inside the first: the terminal page offers it only
+		// where it is taken.
+		"remote_control": s.opts.Routes.Terminal && s.opts.Terminal.RemoteControl,
+		"playground":     s.opts.Routes.Playground,
 	})
 }
 

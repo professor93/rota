@@ -54,6 +54,7 @@ terminal = false   # /v1/terminals and GET /terminal; needs api and websocket
 # Nothing in this section means anything unless routes.terminal is true.
 [terminal]
 shell = false               # also allow a plain login shell, not only accounts' CLIs
+remote_control = false      # let a control sign-in start a terminal with Remote Control
 max_sessions = 8            # terminals running at once
 scrollback_bytes = 2097152  # output kept per terminal, for whoever attaches
 idle_timeout = "12h"        # a terminal nobody is attached to ends after this long

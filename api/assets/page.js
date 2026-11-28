@@ -47,6 +47,12 @@ function hide(n, yes) {
 }
 
 let token = sessionStorage.getItem("rota.token") || "";
+// signInGen is which sign-in this page is on, bumped by every sign-in, a
+// token connected included, and every sign-out. A request takes it as it
+// is sent, so an answer that comes after another sign-in is known to be for
+// an earlier one: comparing tokens could not tell, since a cookie is "" for
+// the sign-in before as much as for the one after.
+let signInGen = 0;
 
 // me is who this page is, as GET /v1/session says: {name, role, via}. Null
 // is signed out. The role decides what is offered, never what is allowed —
@@ -109,6 +115,7 @@ async function load() {
 async function connect() {
   token = $("#token").value.trim();
   if (!token) return setState("enter a token", "bad");
+  signInGen++;
   if (await load()) sessionStorage.setItem("rota.token", token);
 }
 
@@ -125,6 +132,7 @@ async function signIn(name, password, say) {
   }
   // A cookie beats a token that may still be in this tab's storage: two
   // credentials on one request is one credential too many.
+  signInGen++;
   token = "";
   try { sessionStorage.removeItem("rota.token"); } catch {}
   $("#token").value = "";
@@ -133,6 +141,7 @@ async function signIn(name, password, say) {
 
 // signOut ends the session on the server, not only in this browser.
 async function signOut() {
+  signInGen++;
   await api("DELETE", "/v1/session");
   me = null; token = "";
   try { sessionStorage.removeItem("rota.token"); } catch {}
