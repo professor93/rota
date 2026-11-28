@@ -46,10 +46,14 @@ func (c *changeRefusal) Error() string { return c.msg }
 
 // heldAs is a stopped held session taken up again under its own id: the
 // conversation it was on and the folder that is in, and the offset its
-// output goes on from.
+// output goes on from. account is the account its record was on when it
+// was read, which it must still be on once it is claimed, 0 leaving that
+// unasked, and name what it was called then (heldChangeRecheck).
 type heldAs struct {
 	id, conversation, convCwd string
 	offset                    int64
+	account                   int
+	name                      string
 }
 
 // The sentences this file answers with, beside the ones built from a
@@ -193,7 +197,7 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 	if old := s.findTerminal(id); old != nil && old.held() && old.over() {
 		offset = max(offset, old.end())
 	}
-	as := &heldAs{id: id, conversation: m.Conversation, convCwd: m.ConversationCwd, offset: offset}
+	as := &heldAs{id: id, conversation: m.Conversation, convCwd: m.ConversationCwd, offset: offset, account: m.Account, name: name}
 	ts, err := s.startStopped(r, id, &req, as)
 	if err != nil {
 		return nil, err
@@ -272,15 +276,60 @@ func (s *Server) startStopped(r *http.Request, id string, req *termRequest, as *
 	if as != nil {
 		conv = as.conversation
 	}
+	heldChangeBeforeClaim(id)
 	if err := s.heldChangeClaim(id, conv, true); err != nil {
 		return nil, err
 	}
 	defer s.heldChangeDone(id)
+	if as != nil {
+		if err := s.heldChangeRecheck(as, "resume"); err != nil {
+			return nil, err
+		}
+	}
 	kind := termKindAccount
 	if req.Kind == termKindShell {
 		kind = termKindShell
 	}
 	return s.startHeldAs(r, kind, req, cwd, list, as)
+}
+
+// heldChangeBeforeClaim is called with a stopped session's id just before
+// its start claims it, after its record was read. A test's seam for what
+// happens to the session in that moment; nothing otherwise.
+var heldChangeBeforeClaim = func(string) {}
+
+// heldChangeRecheck reads the record of a stopped session again once it is
+// claimed, since it was read before (store.Open's lock among what lies
+// between): what, "resume", is refused unless the session is still there,
+// still stopped, and on the same conversation and account, each refusal
+// saying what changed, of the session by the name it had when it was read.
+// Its offset is taken from what was just read, so a life it had in between
+// (resumed and stopped meanwhile) is gone on from where that one got to,
+// and never from further back.
+func (s *Server) heldChangeRecheck(as *heldAs, what string) error {
+	rec := holdwire.Judge(s.terminals, as.id)
+	name := as.name
+	if name == "" {
+		name = as.id
+	}
+	switch m := rec.Meta; {
+	case noRecord(&rec):
+		return heldChangeRefuse(http.StatusNotFound, "not_found", "session "+name+" was forgotten while the "+what+" was asked for")
+	case rec.State == holdwire.StateLive:
+		return heldChangeRefuse(http.StatusConflict, "running", "session "+name+" started again while the "+what+" was asked for; stop it first")
+	case rec.State != holdwire.StateEnded && rec.State != holdwire.StateInterrupted:
+		return heldChangeRefuse(http.StatusConflict, "foreign", "session "+name+"'s record cannot be read any more, so the "+what+" is not made")
+	case m.Conversation != as.conversation:
+		return heldChangeRefuse(http.StatusConflict, "moving", "session "+name+" is on another conversation now; ask again")
+	case as.account != 0 && m.Account != as.account:
+		return heldChangeRefuse(http.StatusConflict, "moving", fmt.Sprintf("session %s moved to account %d while the %s was asked for; ask again", name, m.Account, what))
+	}
+	offset := max(as.offset, rec.Meta.End, recordedEnd(s.terminals, as.id))
+	if old := s.findTerminal(as.id); old != nil && old.held() && old.over() {
+		offset = max(offset, old.end())
+	}
+	as.offset = offset
+	return nil
 }
 
 /* ----------------------------------------------------------- forgetting --- */

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -615,4 +617,117 @@ func TestTheHolderLookupAgreesWithSessionsIn(t *testing.T) {
 	agree("a shared folder", map[string]int{only: 1, none: 0}, false)
 	terminalsResumeSpend(h, 1)
 	agree("a shared folder, 1 over its limit", map[string]int{only: 3}, true)
+}
+
+/* --------------------------------------- what changed before the claim --- */
+
+// terminalsResumeWindow runs in, once, in the moment a resume of id has read
+// the session's record and has not yet claimed it. A resume in may itself
+// make passes through that moment, and is let through.
+func terminalsResumeWindow(t *testing.T, id string, in func()) {
+	t.Helper()
+	was := heldChangeBeforeClaim
+	var ran atomic.Bool
+	heldChangeBeforeClaim = func(got string) {
+		if got == id && ran.CompareAndSwap(false, true) {
+			in()
+		}
+	}
+	t.Cleanup(func() { heldChangeBeforeClaim = was })
+}
+
+// terminalsResumeMeta changes a stopped session's record in place.
+func terminalsResumeMeta(t *testing.T, p *terms, id string, change func(*holdwire.Meta)) {
+	t.Helper()
+	dir := holdwire.Dir(p.terminals(), id)
+	m, err := holdwire.ReadMeta(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(m)
+	if err := holdwire.WriteMeta(dir, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A resume reads the session's record again once it has claimed it, since
+// it was read before: one forgotten, started again, moved to another
+// conversation or to another account in that moment starts nothing and is
+// refused saying which; one resumed and stopped again in that moment goes on
+// from where that life got to, never from further back.
+func TestAResumeReadsItsSessionAgainOnceClaimed(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		in             func(t *testing.T, p *terms, id string)
+		status         int
+		reason, answer string
+	}{
+		{"forgotten", func(t *testing.T, p *terms, id string) {
+			if status, doc := heldChangePatch(p.harness, id, map[string]any{"forget": true}); status != http.StatusOK {
+				t.Fatalf("forget: %d %v", status, doc)
+			}
+		}, http.StatusNotFound, "not_found", "session old was forgotten while the resume was asked for"},
+		{"started again", func(t *testing.T, p *terms, id string) {
+			release, err := holdwire.Lock(holdwire.Dir(p.terminals(), id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}, http.StatusConflict, "running", "session old started again while the resume was asked for; stop it first"},
+		{"another conversation", func(t *testing.T, p *terms, id string) {
+			terminalsResumeMeta(t, p, id, func(m *holdwire.Meta) { m.Conversation = heldChangeConv2 })
+		}, http.StatusConflict, "moving", "session old is on another conversation now; ask again"},
+		{"another account", func(t *testing.T, p *terms, id string) {
+			terminalsResumeMeta(t, p, id, func(m *holdwire.Meta) { m.Account = 3 })
+		}, http.StatusConflict, "moving", "session old moved to account 3 while the resume was asked for; ask again"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var holders atomic.Int32
+			p, _ := heldChangeRig(t, nil, func(o *Options) {
+				hold := o.HoldCommand
+				o.HoldCommand = func() *exec.Cmd {
+					holders.Add(1)
+					return hold()
+				}
+			})
+			id := heldChangeRecord(t, p, holdwire.Meta{Name: "old", Conversation: heldChangeConv})
+			terminalsResumeWindow(t, id, func() { c.in(t, p, id) })
+			status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true})
+			if status != c.status || doc["reason"] != c.reason || doc["error"] != c.answer {
+				t.Fatalf("the resume answered %d %v, want %d %s %q", status, doc, c.status, c.reason, c.answer)
+			}
+			if n := holders.Load(); n != 0 {
+				t.Fatalf("%d holders were started", n)
+			}
+			p.api.termsMu.Lock()
+			_, pending := p.api.pending[id]
+			_, claimed := p.api.resumingRecords[id]
+			p.api.termsMu.Unlock()
+			if pending || claimed {
+				t.Fatalf("left over: pending %v, claimed record %v", pending, claimed)
+			}
+		})
+	}
+
+	t.Run("resumed and stopped", func(t *testing.T) {
+		const printed = "a life in between printed thirty-nine.." // 39 bytes
+		p, log := heldChangeRig(t, []string{"FAKE_HOLDER_PRINT=" + printed})
+		id := heldChangeRecord(t, p, holdwire.Meta{Name: "old", Conversation: heldChangeConv})
+		terminalsResumeWindow(t, id, func() {
+			if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusOK {
+				t.Fatalf("the resume in between: %d %v", status, doc)
+			}
+			p.waitOffset(id, len(printed))
+			if rec := heldChangeStop(t, p, id); rec.Meta.End != int64(len(printed)) {
+				t.Fatalf("the life in between ended at %d, want %d", rec.Meta.End, len(printed))
+			}
+		})
+		status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true})
+		if status != http.StatusOK {
+			t.Fatalf("the resume answered %d %v", status, doc)
+		}
+		if r := heldRequest(t, log); r.Offset != int64(len(printed)) {
+			t.Fatalf("the holder goes on from %d, want %d, where the life in between got to", r.Offset, len(printed))
+		}
+	})
 }
