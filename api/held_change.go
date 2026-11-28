@@ -310,10 +310,11 @@ var heldChangeBeforeClaim = func(string) {}
 // claimed, since it was read before (store.Open's lock among what lies
 // between): what, "resume" or "move", is refused unless the session is
 // still there (404 not_found: a forget got there first), still stopped
-// (409 running), readable (409 foreign), resumable on the same conversation
-// (409 moving), and on the same account (409 moving; for a move the
-// account it moves from), each refusal saying what changed, of the session
-// by the name it had when it was read. Its offset is taken from what was
+// (409 running), readable (409 foreign), resumable (409 conversation, as the
+// first check answers), on the same conversation (409 moving), and on the
+// same account (409 moving; for a move the account it moves from), each
+// refusal saying what changed, of the session by the name it had when it
+// was read. Its offset is taken from what was
 // just read, so a life it had in between (resumed and stopped meanwhile) is
 // gone on from where that one got to, and never from further back.
 func (s *Server) heldChangeRecheck(as *heldAs, what string) error {
@@ -329,7 +330,9 @@ func (s *Server) heldChangeRecheck(as *heldAs, what string) error {
 		return heldChangeRefuse(http.StatusConflict, "running", "session "+name+" started again while the "+what+" was asked for; stop it first")
 	case rec.State != holdwire.StateEnded && rec.State != holdwire.StateInterrupted:
 		return heldChangeRefuse(http.StatusConflict, "foreign", "session "+name+"'s record cannot be read any more, so the "+what+" is not made")
-	case !rec.Resumable() || m.Conversation != as.conversation:
+	case !rec.Resumable():
+		return heldChangeUnresumable(&rec)
+	case m.Conversation != as.conversation:
 		return heldChangeRefuse(http.StatusConflict, "moving", "session "+name+" is on another conversation now; ask again")
 	case as.account != 0 && m.Account != as.account:
 		return heldChangeRefuse(http.StatusConflict, "moving", fmt.Sprintf("session %s moved to account %d while the %s was asked for; ask again", name, m.Account, what))
