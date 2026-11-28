@@ -3,8 +3,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -230,6 +232,65 @@ func TestANewSessionResumesAConversation(t *testing.T) {
 				t.Fatalf("with Remote Control on, handed %q (guarded %v), want exactly %q", args, guarded, want)
 			}
 		})
+	}
+}
+
+// endedClaims is a log handler that, at the line a terminal's ending says
+// once anybody can read it ended, notes whether the conversation conv is
+// still claimed on the server srv names.
+type endedClaims struct {
+	srv  *atomic.Pointer[Server]
+	conv string
+	at   chan bool
+}
+
+func (e endedClaims) Enabled(context.Context, slog.Level) bool { return true }
+
+func (e endedClaims) Handle(_ context.Context, r slog.Record) error {
+	if s := e.srv.Load(); r.Message == "terminal ended" && s != nil {
+		s.termsMu.Lock()
+		_, on := s.resumeClaims[e.conv]
+		s.termsMu.Unlock()
+		select {
+		case e.at <- on:
+		default:
+		}
+	}
+	return nil
+}
+
+func (e endedClaims) WithAttrs([]slog.Attr) slog.Handler { return e }
+func (e endedClaims) WithGroup(string) slog.Handler      { return e }
+
+// A terminal this server runs has let go of its conversation by the time
+// anybody can read it ended, so a resume asked for the moment it reads so
+// is not refused as on a conversation the ended terminal still holds.
+func TestAnEndedTerminalHasLetGoOfItsConversation(t *testing.T) {
+	var srv atomic.Pointer[Server]
+	claims := endedClaims{srv: &srv, conv: terminalsResumeConv, at: make(chan bool, 1)}
+	p := withTerminals(t, func(o *Options) { o.Log = slog.New(claims) })
+	srv.Store(p.api)
+	terminalsResumeOwn(p.harness)
+	terminalsResumeWrite(t, p.harness, 1, terminalsResumeConv)
+	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
+	if status != http.StatusCreated {
+		t.Fatalf("resume on B: %d %v", status, doc)
+	}
+	id := doc["id"].(string)
+	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("stopping it: %d %s", resp.StatusCode, raw)
+	}
+	select {
+	case on := <-claims.at:
+		if on {
+			t.Fatal("the terminal read ended while it still held its conversation")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the terminal never said it ended")
+	}
+	p.waitEnded(id)
+	if status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv}); status != http.StatusCreated {
+		t.Fatalf("a resume once it read ended: %d %v", status, doc)
 	}
 }
 
