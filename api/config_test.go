@@ -285,6 +285,20 @@ func TestTokenFromAFile(t *testing.T) {
 	if _, _, err := c.Token(); err == nil || !strings.Contains(err.Error(), "holds no token") {
 		t.Fatalf("an empty token file must be refused: %v", err)
 	}
+	// A token file is a line; one past 64 KiB is refused whole rather than
+	// cut short to a token nobody wrote.
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 64<<10+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Token(); err == nil || err.Error() != "auth.token_file: "+path+" holds more than 65536 bytes" {
+		t.Fatalf("an oversized token file must be refused: %v", err)
+	}
+	// server.toml is read up to 4 MiB and refused past it, rather than read
+	// whole whatever its size.
+	big := write(t, "[server]\nquiet = true\n"+strings.Repeat("#", 4<<20))
+	if _, err := LoadConfig(big); err == nil || err.Error() != big+" holds more than 4194304 bytes" {
+		t.Fatalf("an oversized server.toml: %v", err)
+	}
 	c.Auth.TokenFile = filepath.Join(dir, "nowhere")
 	if _, _, err := c.Token(); err == nil {
 		t.Fatal("a token file that is not there must be refused")

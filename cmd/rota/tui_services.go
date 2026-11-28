@@ -28,6 +28,7 @@ import (
 	"github.com/professor93/rota/cmd/rota/notify"
 	"github.com/professor93/rota/cmd/rota/tui"
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/owner"
 )
 
 // tuiServicesOptions is what the Services tab's backend reads and runs:
@@ -363,21 +364,15 @@ func tuiServicesOutcomes(outs []notify.Outcome) []tui.SinkOutcome {
 // oldest first, each as its time and its message followed by its own
 // keys, on one line. Only the last 64 KiB of the log is read, so a long log
 // costs no more than a short one. A log that cannot be read has none, and
-// neither has one that is not a plain file: it is looked at before it is
-// opened, since opening a FIFO would wait for a writer.
+// neither has one that is not a plain file: it is opened with
+// owner.OpenPlain, which never waits, so a FIFO there, or one put there
+// between its look and its open, is refused rather than waited on.
 func auditTail(path string, n int) []tui.AuditLine {
-	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
-		return nil
-	}
-	f, err := os.Open(path)
+	f, fi, err := owner.OpenPlain(path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil
-	}
 	from := max(fi.Size()-tuiServicesAuditBytes, 0)
 	raw, err := io.ReadAll(io.NewSectionReader(f, from, fi.Size()-from))
 	if err != nil {

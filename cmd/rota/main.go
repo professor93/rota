@@ -26,6 +26,7 @@ import (
 	"github.com/professor93/rota/cmd/rota/sshd"
 	"github.com/professor93/rota/internal/askmodel"
 	"github.com/professor93/rota/internal/logins"
+	"github.com/professor93/rota/internal/owner"
 	"github.com/professor93/rota/internal/pty"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/message"
@@ -2600,6 +2601,14 @@ func (c *cli) serve(args []string) (err error) {
 	}
 	logger := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level(cfg.Server.Quiet)}))
 	opts.Token, opts.Log = tok, logger
+	// The pair is read before anything starts, so a server that cannot
+	// answer with it is one that did not start.
+	var pair tls.Certificate
+	if listener.Cert != "" {
+		if pair, err = tlsPair(listener.Cert, listener.Key); err != nil {
+			return fmt.Errorf("tls: %w", err)
+		}
+	}
 	srv, err := api.New(opts)
 	if err != nil {
 		return err
@@ -2635,6 +2644,9 @@ func (c *cli) serve(args []string) (err error) {
 		say(fmt.Sprintf("rota %s serving ssh on %s (host key %s)", wire.Version, sshSrv.Addr(), sshSrv.Fingerprint()))
 	}
 	server := newHTTPServer(listener.Addr, srv.Handler(), logger)
+	if listener.Cert != "" {
+		server.TLSConfig.Certificates = []tls.Certificate{pair}
+	}
 
 	// Shut down on the first signal and wait for work in flight; a second
 	// signal stops waiting, for whoever is in a hurry.
@@ -2643,7 +2655,7 @@ func (c *cli) serve(args []string) (err error) {
 	errs := make(chan error, 1)
 	go func() {
 		if listener.Cert != "" {
-			errs <- server.ListenAndServeTLS(listener.Cert, listener.Key)
+			errs <- server.ListenAndServeTLS("", "")
 			return
 		}
 		errs <- server.ListenAndServe()
@@ -2753,6 +2765,27 @@ func newHTTPServer(addr string, h nethttp.Handler, log *slog.Logger) *nethttp.Se
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+}
+
+// tlsFileMax bounds what is read of tls.cert and tls.key: a certificate
+// chain and its key are a few kilobytes, and one mebibyte is room for a long
+// chain.
+const tlsFileMax = 1 << 20
+
+// tlsPair reads the certificate pair a server answers with, each file as
+// every file a server's configuration names is read (owner.ReadPlain): a
+// FIFO or a device at either path is refused at once, rather than holding
+// the start up for ever as tls.LoadX509KeyPair's plain read would.
+func tlsPair(cert, key string) (tls.Certificate, error) {
+	certPEM, _, err := owner.ReadPlain(cert, tlsFileMax)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	keyPEM, _, err := owner.ReadPlain(key, tlsFileMax)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
 // serverConfig reads the file a server is configured by. The default one is

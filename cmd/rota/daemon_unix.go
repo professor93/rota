@@ -478,7 +478,7 @@ func daemonPort(cfg *api.Config, ctlOnly bool, listener api.Listener, srv *api.S
 	}
 	server := newHTTPServer(listener.Addr, requests.count(srv.Handler()), log)
 	if listener.Cert != "" {
-		pair, err := tls.LoadX509KeyPair(listener.Cert, listener.Key)
+		pair, err := tlsPair(listener.Cert, listener.Key)
 		if err != nil {
 			return nil, fmt.Errorf("tls: %w", oneLineError{err})
 		}
