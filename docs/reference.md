@@ -4798,13 +4798,18 @@ Code blanked: see *Stranded* and *Blanked*, below.
   the home rota's login again*: a launch joins the home as it is, rota
   refreshes, writes and deletes nothing there, and the account cannot be moved
   out of the home until it is signed in again. When the item still holds the
-  login, rota does not refresh it for a listing, the server's sweeps or a
-  launch, expired or near its end (*The lead*), and a launch joins it, where
-  Claude Code refreshes it itself.
+  login, rota does not refresh it for a listing, the server's sweeps, a
+  launch or a run without the home, expired or near its end (*The lead*): a
+  launch joins it, where Claude Code refreshes it itself, and a run without the
+  home on an expired token is refused, unless the account has a long-lived
+  token.
   A login that must go in all the same (after `rota login <id>`, a rescue,
   or a write rota owes the home) is written without the pointer, the item goes
   with both overflow slots, and rota says once that the MCP server sign-ins
   and plugin secrets kept there need signing in again inside Claude Code.
+  `rota login <id>` lifts the hold for the login it signs in, until that login
+  is in the home; a home only recorded as holding none of the account's login,
+  as an older rota records a sealed one, stays in the hold.
   Removing the account, or moving it out of its home, deletes a sealed item and
   then both slots, in the order Claude Code deletes them. An item without the
   pointer is handled exactly as before.
@@ -5101,7 +5106,8 @@ Code blanked: see *Stranded* and *Blanked*, below.
   there holds no login of its own and the home was never on the account's
   stored login; while a Claude Code there holds the account's login, or in
   the hold, the run is refused and told that a long-lived token is what such
-  runs are for.
+  runs are for. So is an expired one whose home's keychain item is sealed
+  (*Sealed*), told that one run in the home lets Claude Code refresh it.
 - **Removing.** `rota remove` first asks of every account it names whether
   it can go, and the asking changes nothing: a window open in a home rota
   made, a record nobody can read, or a run holding the account with no daemon

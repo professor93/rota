@@ -142,18 +142,18 @@ func Overflow(service string) [2]string {
 // pointing at a slot that has gone. An item or slot that is not there is
 // already deleted. When the item would not go, nothing else is tried and the
 // error is the item's; when the item went and a slot would not, every slot is
-// still tried and the error is an *OverflowError.
+// still tried and the error is an *OverflowError for each slot left, joined.
 func DeleteSealed(ctx context.Context, service string) error {
 	if err := Delete(ctx, service); err != nil {
 		return err
 	}
-	var left error
+	var left []error
 	for _, slot := range Overflow(service) {
-		if err := Delete(ctx, slot); err != nil && left == nil {
-			left = &OverflowError{Service: slot, Err: err}
+		if err := Delete(ctx, slot); err != nil {
+			left = append(left, &OverflowError{Service: slot, Err: err})
 		}
 	}
-	return left
+	return errors.Join(left...)
 }
 
 // OverflowError is an overflow slot that could not be deleted once the item

@@ -281,9 +281,9 @@ func (h *claudeHome) dropItemAsJudged(svc string, judged []byte) error {
 //   - With no login in it, the login is sealed away, and the home is in the
 //     hold (sealedHold): rota refreshes, writes and deletes nothing there, and a
 //     launch joins the home as it is, where Claude Code signs the account in
-//     itself. A home owed the account's login — by `rota login`, which records
-//     that the home does not hold it (Staged "-") — is written as any other
-//     home owed it is.
+//     itself. A home owed the login rota itself just signed the account in on
+//     (`rota login`, or a new home: owedLogin) is written as any other home
+//     owed it is; a home merely recorded as holding none of it is not.
 //   - With the login in it, rota refreshes nothing on routine work (renewable,
 //     leading): a listing and the server's sweeps keep the last reading, and a
 //     run joins the home, where Claude Code refreshes under its own lock.
@@ -321,13 +321,32 @@ func sealedAway(item []byte) bool {
 	return !ok
 }
 
-// owedLogin reports whether the account's home is recorded as holding none of
-// the account's current login, which the next write puts in: what a sign-in
-// with rota records (rota.Account.StagedSuperseded), and moving the account.
+// signedInKey is where an account keeps the fingerprint of the login rota
+// itself signed it in on, or gave it with a new home, until that login is
+// written into the home (seed): what owedLogin asks for. It is the store's own.
+const signedInKey = "signed_in"
+
+// signedIn records that rota has just signed the account in on its current
+// login, or given it a new home: the home holds none of it (Staged "-"), and
+// the next write puts it in, over a sealed item too (see sealed). Only a home
+// with a keychain item can be sealed, so only such a home is marked.
+func (s *Store) signedIn(a *rota.Account) {
+	a.StagedSuperseded()
+	if keychainKept && s.loginInHome(a) {
+		setExtra(a, signedInKey, fingerprint(a.Token.Refresh))
+	}
+}
+
+// owedLogin reports whether the home is owed the very login rota signed the
+// account in on (signedIn), and has not got it yet. Staged "-" alone is not
+// enough: adoption records it too, for a store it found no login in, which is
+// how a home whose login Claude Code sealed away reads to a rota from before
+// this one, and that is no reason to write over it.
 func owedLogin(a *rota.Account) bool {
 	var none rota.Account
 	none.StagedSuperseded() // lib's own mark, so this never drifts from it
-	return a.Staged == none.Staged
+	fp := a.Extra[signedInKey]
+	return a.Staged == none.Staged && fp != "" && fp == fingerprint(a.Token.Refresh)
 }
 
 // sealedHold is why a home whose login Claude Code sealed away is in the hold.
@@ -359,13 +378,13 @@ func (h *claudeHome) dropItem(ctx context.Context, svc string, isSealed, staying
 	err := claudecode.DeleteSealed(ctx, svc)
 	var left *claudecode.OverflowError
 	if errors.As(err, &left) {
-		h.warn(fmt.Sprintf("%s: %v", h.a, err))
+		h.warn(fmt.Sprintf("%s: %s", h.a, strings.ReplaceAll(err.Error(), "\n", "; ")))
 	} else if err != nil {
 		return err
 	}
 	if staying {
 		h.warn(fmt.Sprintf("%s: Claude Code had sealed part of the credential store in its home into a second keychain item, "+
-			"which rota does not open, and it went with the keychain item rota took away to put the account's login in; "+
+			"which rota does not open, and it went with the keychain item rota took away; "+
 			"MCP server sign-ins and plugin secrets kept there need signing in again inside Claude Code", h.a))
 	}
 	return nil
@@ -2502,6 +2521,7 @@ func (h *claudeHome) seed(files []rota.StagedFile) error {
 		}
 		h.wrote("seed")
 		h.a.StagedWritten()
+		delete(h.a.Extra, signedInKey) // the login rota signed in on is in
 		delete(h.a.Extra, homeLostKey) // the home holds the account's login again
 		if named {
 			setExtra(h.a, seedFPKey, h.a.Staged) // what dropSeed may take back
@@ -2918,6 +2938,11 @@ func (h *claudeHome) envRun(ctx context.Context) (*rota.Command, error) {
 		} else if err != nil {
 			return nil, err
 		}
+		if a.Expired() && sealed(h.item) {
+			return nil, fmt.Errorf("%w: %s: its access token has expired, and Claude Code keeps its login in a sealed keychain "+
+				"item and refreshes it there itself, which rota does not; one run in its home lets Claude Code refresh it, "+
+				"or a long-lived token (`rota login --long`) runs it without the home meanwhile", rota.ErrBusy, a)
+		}
 		if a.Expired() {
 			return nil, fmt.Errorf("%w: %s: %s, and its access token has expired; a long-lived token (`rota login --long`) "+
 				"is what runs without the account's home are for", rota.ErrBusy, a, nonEmpty(h.hold, "it was not refreshed"))
@@ -3068,11 +3093,11 @@ func (s *Store) MoveHome(ctx context.Context, a *rota.Account, configDir string)
 			return err
 		}
 	}
-	a.StagedSuperseded()
 	for _, k := range []string{routeKey, seedOwedKey, homeSyncedKey, homeSyncedFPKey, homeLostKey, seedFPKey, inItemKey,
-		refusedGrantKey} {
+		refusedGrantKey, signedInKey} {
 		delete(a.Extra, k)
 	}
 	a.ConfigDir = configDir
+	s.signedIn(a) // the new home is owed the account's login, sealed item or not
 	return s.Save()
 }

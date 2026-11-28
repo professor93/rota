@@ -133,4 +133,11 @@ func TestASealedItemGoesWithBothOverflowSlots(t *testing.T) {
 	if !errors.As(err, &left) || left.Service != "svc-overflow-a" || !slices.Equal(asked, want) {
 		t.Fatalf("every slot is tried, and the one left is named: %v %v", err, asked)
 	}
+
+	asked, codes = nil, map[string]int{"svc-overflow-a": 36, "svc-overflow-b": 36}
+	err = DeleteSealed(context.Background(), "svc")
+	if !errors.As(err, &left) || !strings.Contains(err.Error(), `"svc-overflow-a"`) ||
+		!strings.Contains(err.Error(), `"svc-overflow-b"`) {
+		t.Fatalf("both slots left are named: %v", err)
+	}
 }
