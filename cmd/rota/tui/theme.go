@@ -55,6 +55,30 @@ var themePalette = struct {
 	title: [2]themeColor{{"4", "55", "#5B21B6"}, {"12", "141", "#BB9AF7"}},
 }
 
+// Palette is the part of the web pages' palette that the TUI draws too, as
+// 24-bit #RRGGBB values on a light or a dark background, named as the pages'
+// custom properties are, without the leading dashes: muted, accent, ok, warn,
+// bad and line, which are the theme's Muted, Accent, Good, Warn, Over and
+// Rule. The pages' backgrounds, text and fills (bg panel sunk fg faint line2
+// accent-fg accent-soft) are the pages' own: the terminal draws those in its
+// own colours. A test holds api/assets/page.css to this. It does not depend on
+// NO_COLOR or on the terminal's depth, which only decide what a terminal draws.
+func Palette(dark bool) map[string]string {
+	i := 0
+	if dark {
+		i = 1
+	}
+	p := themePalette
+	return map[string]string{
+		"muted":  p.muted[i].truecolor,
+		"accent": p.accent[i].truecolor,
+		"ok":     p.good[i].truecolor,
+		"warn":   p.warn[i].truecolor,
+		"bad":    p.over[i].truecolor,
+		"line":   p.rule[i].truecolor,
+	}
+}
+
 // NewTheme makes the theme for colour depth p on a dark or a light
 // background. Below 16 colours (Ascii, NoTTY) it sets no colour at all:
 // Selected stays reverse, Over bold and Faint faint, so no state is told by

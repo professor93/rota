@@ -3397,7 +3397,10 @@ term.onResize(({cols, rows}) => ws.send(JSON.stringify({type:"resize", cols, row
 serves no playground has this page, and a server with no terminals does not
 have it at all. It is the same origin and the same sign-in as the playground
 — one cookie, one bearer token in that tab's storage — and each page carries
-a link to the other, shown only where the other one is being served.
+a link to the other, shown only where the other one is being served. Both
+pages draw their muted text, rules, accent, warning, error and success
+colours, light and dark, as the TUI does, and a test holds them to it; their
+backgrounds, text and panels are their own.
 
 Three regions side by side — the list, the terminal, and what is true about
 it — with a dock under the terminal for whoever may type into it. On a

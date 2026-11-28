@@ -6,12 +6,12 @@
    the page comes from here, so a theme is a variable swap and nothing else.
    ======================================================================= */
 :root {
-  --bg:#faf9f7; --panel:#fff; --sunk:#f3f2ee;
-  --fg:#1b1b19; --muted:#68685f; --faint:#94948c;
-  --line:#e3e2dc; --line2:#eeede8;
-  --accent:#3f6b3f; --accent-fg:#fff; --accent-soft:#eef3ec;
-  --bad:#a2332f; --warn:#8a6a1c; --ok:#2f6b3a;
-  --code:#f6f5f1;
+  --bg:#faf9f7; --panel:#ffffff; --sunk:#f8f7f4;
+  --fg:#1b1b19; --muted:#6b7280; --faint:#94948c;
+  --line:#c9cdd4; --line2:#eeede8;
+  --accent:#1d4ed8; --accent-fg:#ffffff; --accent-soft:#f5f7fe;
+  --bad:#c81e1e; --warn:#a16207; --ok:#15803d;
+  --code:#f9f8f6;
   --j-key:#2f5aa8; --j-str:#2f6b3a; --j-num:#8a4b1f; --j-bool:#7a3fa0; --j-null:#94948c;
   --r:8px; --r-lg:12px;
   --shadow:0 1px 2px rgba(0,0,0,.05), 0 6px 16px rgba(0,0,0,.045);
@@ -23,10 +23,10 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg:#131315; --panel:#1a1a1d; --sunk:#151517;
-    --fg:#e9e8e3; --muted:#a09f98; --faint:#78776f;
-    --line:#2b2b30; --line2:#212125;
-    --accent:#8fb47a; --accent-fg:#131315; --accent-soft:#1e2620;
-    --bad:#e08a8a; --warn:#d9bd6a; --ok:#8fc79a;
+    --fg:#e9e8e3; --muted:#a9b1bd; --faint:#78776f;
+    --line:#4a5060; --line2:#212125;
+    --accent:#7aa2f7; --accent-fg:#131315; --accent-soft:#252c38;
+    --bad:#f7768e; --warn:#e0af68; --ok:#86c77a;
     --code:#0f0f11;
     --j-key:#88b4f0; --j-str:#9fd0a4; --j-num:#e0a878; --j-bool:#c8a2e8; --j-null:#78776f;
     --shadow:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.3);
@@ -34,10 +34,10 @@
 }
 :root[data-theme="dark"] {
   --bg:#131315; --panel:#1a1a1d; --sunk:#151517;
-  --fg:#e9e8e3; --muted:#a09f98; --faint:#78776f;
-  --line:#2b2b30; --line2:#212125;
-  --accent:#8fb47a; --accent-fg:#131315; --accent-soft:#1e2620;
-  --bad:#e08a8a; --warn:#d9bd6a; --ok:#8fc79a;
+  --fg:#e9e8e3; --muted:#a9b1bd; --faint:#78776f;
+  --line:#4a5060; --line2:#212125;
+  --accent:#7aa2f7; --accent-fg:#131315; --accent-soft:#252c38;
+  --bad:#f7768e; --warn:#e0af68; --ok:#86c77a;
   --code:#0f0f11;
   --j-key:#88b4f0; --j-str:#9fd0a4; --j-num:#e0a878; --j-bool:#c8a2e8; --j-null:#78776f;
   --shadow:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.3);
