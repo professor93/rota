@@ -46,6 +46,13 @@ import (
 // target's copy is kept as it is, its CLI resumes what was said on it, and
 // the store's Warn is told where the rest was said.
 //
+// A claude transcript copied or extended brings the folder Claude Code keeps
+// beside it, named for the conversation, with its subagents' transcripts and
+// the tool output stored apart: every plain file there the target lacks, from
+// the same copy, never over one the target has and never through a link. A
+// file of it that cannot be brought is told to the store's Warn and does not
+// fail the transcript's copy.
+//
 // Quiet by design when there is nothing to do: the session already home and
 // newest, no sibling holding a copy that extends it, or a provider whose
 // sessions rota cannot read — the CLI stays the judge of what resumes. An
@@ -138,6 +145,7 @@ func CopyForResume(st *store.Store, target *rota.Account, id string) error {
 				return fmt.Errorf("resuming %s from %s: %w", id, c.from, err)
 			}
 			if wrote {
+				handoffSide(st, target, flavor, id, c.path, dst)
 				return nil
 			}
 		}
@@ -163,9 +171,12 @@ func CopyForResume(st *store.Store, target *rota.Account, id string) error {
 		}
 		// A folder is looked at against older copies too, for the files
 		// a copy cut short left out.
-		done, apart, err := handoffExtend(c.path, dst, newer || cut, newer)
+		done, apart, grew, err := handoffExtend(c.path, dst, newer || cut, newer)
 		if err != nil {
 			return fmt.Errorf("resuming %s from %s: %w", id, c.from, err)
+		}
+		if grew {
+			handoffSide(st, target, flavor, id, c.path, dst)
 		}
 		if apart && newer && fork == nil {
 			fork = c.from
@@ -391,26 +402,33 @@ func handoffTail(newer, older string) (tail []byte, was fs.FileInfo, how int) {
 // than the target's may do. done says the target has been dealt with, so no
 // other copy need be looked at: it was extended, it was found being written
 // to and left alone, or its folder now has what a copy cut short left out.
-// apart says the two have forked, and nothing was written.
-func handoffExtend(newer, older string, grow, replace bool) (done, apart bool, err error) {
+// apart says the two have forked, and nothing was written. grew says a
+// transcript that is one file was added to.
+func handoffExtend(newer, older string, grow, replace bool) (done, apart, grew bool, err error) {
 	info, err := os.Stat(older)
 	if err != nil {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if !info.IsDir() {
 		if !grow {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		tail, was, how := handoffTail(newer, older)
 		switch how {
 		case handoffApart:
-			return false, true, nil
+			return false, true, false, nil
 		case handoffAhead:
-			_, err := handoffAppend(older, was, tail)
-			return true, false, err
+			appended, err := handoffAppend(older, was, tail)
+			return true, false, appended && err == nil, err
 		}
-		return false, false, nil
+		return false, false, false, nil
 	}
+	done, apart, err = handoffExtendFolder(newer, older, grow, replace)
+	return done, apart, false, err
+}
+
+// handoffExtendFolder is handoffExtend for a conversation that is a folder.
+func handoffExtendFolder(newer, older string, grow, replace bool) (done, apart bool, err error) {
 
 	theirs, ok := handoffFiles(newer)
 	ours, ok2 := handoffFiles(older)
@@ -492,6 +510,127 @@ func handoffBring(newer, older string, theirs, ours map[string]fs.FileInfo, repl
 		wrote = wrote || put
 	}
 	return wrote, nil
+}
+
+// handoffSide brings what Claude Code keeps beside a transcript that has just
+// been copied or extended: the folder named for the conversation next to it,
+// which holds its subagents' transcripts and the tool output too large for
+// it. Every regular file there that the target lacks is copied from the same
+// copy the transcript came from, at the same path inside the folder; one the
+// target has is left as it is. Links are not followed, on either side, and
+// nothing outside the two folders is read or written. A file that cannot be
+// brought does not undo the transcript: the store's Warn is told, and a later
+// copy of the transcript brings it.
+func handoffSide(st *store.Store, target *rota.Account, flavor, id, src, dst string) {
+	if flavor != "claude" {
+		return
+	}
+	from, ok := handoffSideRoot(src)
+	to, ok2 := handoffSideRoot(dst)
+	if !ok || !ok2 {
+		return
+	}
+	if info, err := os.Lstat(from); err != nil || !info.IsDir() {
+		return // none to bring, or a link, which is not followed
+	}
+	var failed []error
+	_ = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			failed = append(failed, err)
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil // a folder is walked into; a link or device is not copied
+		}
+		info, err := d.Info()
+		if err != nil {
+			failed = append(failed, err)
+			return nil
+		}
+		if handoffLeftover(p, info) {
+			return nil
+		}
+		rel, err := filepath.Rel(from, p)
+		if err == nil {
+			err = handoffSidePut(from, to, rel)
+		}
+		if err != nil {
+			failed = append(failed, err)
+		}
+		return nil
+	})
+	if len(failed) > 0 && st.Warn != nil {
+		st.Warn(fmt.Sprintf("conversation %s came to %s without %d of the files kept beside it: %v",
+			id[:min(len(id), 8)], target, len(failed), failed[0]))
+	}
+}
+
+// handoffSideRoot is the folder Claude Code keeps beside a transcript: the
+// transcript's own name without .jsonl, in the same folder. A name that would
+// make it that folder itself, or the one above, has none.
+func handoffSideRoot(transcript string) (string, bool) {
+	name := filepath.Base(transcript)
+	stem := strings.TrimSuffix(name, ".jsonl")
+	if stem == name || stem == "" || stem == "." || stem == ".." ||
+		strings.ContainsAny(stem, `/\`) || !filepath.IsLocal(stem) {
+		return "", false
+	}
+	return filepath.Join(filepath.Dir(transcript), stem), true
+}
+
+// handoffSidePut copies the file at rel inside the side folder from to the
+// same place inside to, unless something is already there. Every folder on
+// the way, in both, must be a folder and not a link, or the file is refused;
+// the target's missing folders are made 0700.
+func handoffSidePut(from, to, rel string) error {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if !filepath.IsLocal(rel) || slices.Contains(parts, "..") || slices.Contains(parts, ".") {
+		return fmt.Errorf("%s is not inside %s", rel, from)
+	}
+	if err := handoffSideDir(to); err != nil {
+		return err
+	}
+	src, dst := from, to
+	for i, part := range parts {
+		src, dst = filepath.Join(src, part), filepath.Join(dst, part)
+		last := i == len(parts)-1
+		info, err := os.Lstat(src)
+		if err != nil {
+			return err
+		}
+		if last && !info.Mode().IsRegular() || !last && !info.IsDir() {
+			return fmt.Errorf("%s is not a plain file or folder", src)
+		}
+		if !last {
+			if err := handoffSideDir(dst); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return err // there already, whatever it is: left as it is
+	}
+	_, err := handoffPut(src, dst, false)
+	return err
+}
+
+// handoffSideDir makes sure dir is a folder and not a link, making it, 0700,
+// when it is not there.
+func handoffSideDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a plain folder", dir)
+	}
+	return nil
 }
 
 // handoffCopy writes copied bytes. Tests stand in for it to fail half-way.
