@@ -425,9 +425,11 @@ func (c *Client) Resolve(nameOrID string) (Session, error) {
 // type; it goes on finding the session after the name changes. The title
 // the CLI sets finds nothing: it changes as the CLI works.
 //
-// Spaces at either end of what was typed are not read, nor at either end of
-// a label, name or folder, so a space is never one of the four characters
-// and a name finds its session however it was quoted. An error quotes what
+// White space at either end of what was typed is not read, as
+// strings.TrimSpace reads it (a tab, a newline or a no-break space as well
+// as a space), nor at either end of a label, name or folder, so a space is
+// never one of the four characters and a name finds its session however it
+// was quoted. An error quotes what
 // was typed, as it was.
 func Match(all []Session, nameOrID string) (Session, error) {
 	word := strings.TrimSpace(nameOrID)

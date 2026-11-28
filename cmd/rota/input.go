@@ -396,9 +396,11 @@ func (c *cli) send(args []string) error {
 	}
 	// A run's id is one path element. Anything else names no run, and is
 	// never joined onto the runs directory, where it could reach a socket
-	// that is not a run's.
+	// that is not a run's. White space at either end is not read, as a held
+	// session's name reads none (client.Match): the run is said by its id.
 	path := ""
-	if id == filepath.Base(id) {
+	held := id
+	if id = strings.TrimSpace(id); id != "" && id == filepath.Base(id) {
 		if path, err = sockPath(s, id); err != nil {
 			s.Close()
 			return err
@@ -411,7 +413,7 @@ func (c *cli) send(args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.sendHeld(terminals, id, text, *force, *interrupt || *steer || *shut)
+		return c.sendHeld(terminals, held, text, *force, *interrupt || *steer || *shut)
 	}
 	s.Close() // the run itself holds no store lock, and neither should this
 	conn, err := net.Dial("unix", path)

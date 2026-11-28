@@ -258,7 +258,7 @@ func TestResolveByIDPrefixAndLabel(t *testing.T) {
 	}
 }
 
-// Spaces at either end of what was typed are not read, nor at either end of
+// White space at either end of what was typed is not read, nor at either end of
 // a name: so a space never stands in for one of an id's four characters,
 // and a name typed with one, or a name given one, finds what it says.
 func TestMatchReadsNoSpaceAtAnEnd(t *testing.T) {

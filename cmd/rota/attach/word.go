@@ -79,12 +79,13 @@ func Named(s client.Session) bool {
 	return s.State != "" || s.Kind == holdwire.KindAccount || s.Kind == holdwire.KindShell
 }
 
-// Live says s is a running session a name finds and n and p go to: a held
-// one that says it is live and may be attached to, or a terminal the server
-// runs itself, which says no state, of a kind Named takes, until it has
-// ended. So on foreground `rota serve`, whose terminals are all its own, n
-// and p go round the account CLIs and shells it lists, as in a daemon they
-// go round the held sessions; never to a shared terminal in either.
+// Live says n and p may go to s: a held session that says it is live and
+// may be attached to, or a terminal the server runs itself, which says no
+// state, of a kind Named takes, until it has ended. A name finds rather
+// more: a held live session this rota cannot attach to is found, and then
+// refused. So on foreground `rota serve`, whose terminals are all its own,
+// n and p go round the account CLIs and shells it lists, as in a daemon
+// they go round the held sessions; never to a shared terminal in either.
 func Live(s client.Session) bool {
 	if s.State != "" {
 		return s.State == "live" && s.Attachable
