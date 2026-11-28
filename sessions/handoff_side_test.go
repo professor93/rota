@@ -395,11 +395,12 @@ func TestNothingMissingBesideTheTranscriptTouchesNothing(t *testing.T) {
 	handoffNoWarning(t, warned)
 }
 
-// A subagent's transcript beside the conversation's that the target holds a
-// start of is extended, in place, to the copy's last complete line, as the
-// transcript is; one the two differ in, and a file that is not a log, are
-// left as the target has them.
-func TestASubagentTranscriptBesideItIsExtended(t *testing.T) {
+// A file beside the conversation's transcript that the target holds a start
+// of is extended, in place: a subagent's transcript to the copy's last
+// complete line, as the transcript is, and a stored tool result whole, as a
+// copy cut short or taken while it was written leaves one. A file the two
+// differ in otherwise is left as the target has it.
+func TestAFileBesideItThatTheTargetHoldsAStartOfIsExtended(t *testing.T) {
 	for _, name := range []string{"with the transcript", "filling in"} {
 		t.Run(name, func(t *testing.T) {
 			s, dir := seedStore(t, handoffPair)
@@ -425,13 +426,21 @@ func TestASubagentTranscriptBesideItIsExtended(t *testing.T) {
 			plain := filepath.Join(to, "tool-results", "t.txt")
 			writeLines(t, plain, "short")
 			writeLines(t, filepath.Join(from, "tool-results", "t.txt"), "short, and then much longer")
+			cut := filepath.Join(to, "tool-results", "cut.json")
+			whole := `{"output":"a tool result, at some length"}`
+			if err := os.WriteFile(cut, []byte(whole[:12]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(from, "tool-results", "cut.json"), []byte(whole), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			now := time.Now()
 			handoffAt(t, a, now.Add(-time.Hour))
 			handoffAt(t, b, now.Add(-2*time.Hour))
 			if name == "with the transcript" {
 				handoffAt(t, b, now)
 			}
-			before, forkedAt, plainAt := handoffStat(t, grows), handoffStat(t, forked), handoffStat(t, plain)
+			before, forkedAt, plainAt, cutAt := handoffStat(t, grows), handoffStat(t, forked), handoffStat(t, plain), handoffStat(t, cut)
 
 			if err := CopyForResume(s, s.Find(1), id); err != nil {
 				t.Fatal(err)
@@ -444,8 +453,54 @@ func TestASubagentTranscriptBesideItIsExtended(t *testing.T) {
 			}
 			handoffUntouched(t, forked, forkedAt, `{"on":"A"}`+"\n")
 			handoffUntouched(t, plain, plainAt, "short\n")
+			if got := handoffRead(t, cut); got != whole {
+				t.Fatalf("a tool result cut short must be finished, holds %q", got)
+			}
+			if !os.SameFile(cutAt, handoffStat(t, cut)) {
+				t.Fatal("a tool result cut short must be finished in place")
+			}
 			handoffNoWarning(t, warned)
 		})
+	}
+}
+
+// A tool result beside the transcript that changes while what the target
+// lacks of it is read is left as the target has it, and the store is told.
+func TestAToolResultThatChangesWhileItIsFinishedIsLeftAlone(t *testing.T) {
+	s, dir := seedStore(t, handoffPair)
+	warned := handoffWarnings(s)
+	id := "01a00000-0000-7000-8000-00000000650e"
+	writeLines(t, handoffClaude(dir, 1, id), `{"type":"user"}`)
+	writeLines(t, handoffClaude(dir, 2, id), `{"type":"user"}`)
+	from, to := handoffSideOf(dir, 2, id), handoffSideOf(dir, 1, id)
+	cut, src := filepath.Join(to, "tool-results", "cut.txt"), filepath.Join(from, "tool-results", "cut.txt")
+	writeLines(t, src, "the whole of it")
+	if err := os.MkdirAll(filepath.Dir(cut), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cut, []byte("the wh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	handoffAt(t, handoffClaude(dir, 1, id), now)
+	handoffAt(t, handoffClaude(dir, 2, id), now.Add(-time.Hour))
+	handoffAt(t, src, now.Add(-time.Hour))
+	before := handoffStat(t, cut)
+	// The copy's file grows once its tail has been read: its CLI is still
+	// writing it.
+	handoffSideReadHook = func(rel string) {
+		if rel == "tool-results/cut.txt" {
+			handoffAdd(t, src, "and more")
+		}
+	}
+	t.Cleanup(func() { handoffSideReadHook = nil })
+
+	if err := CopyForResume(s, s.Find(1), id); err != nil {
+		t.Fatal(err)
+	}
+	handoffUntouched(t, cut, before, "the wh")
+	if len(*warned) != 1 || !strings.Contains((*warned)[0], "changed while it was copied") {
+		t.Fatalf("the store must be told what was left: %q", *warned)
 	}
 }
 

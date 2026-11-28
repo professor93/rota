@@ -49,7 +49,7 @@ import (
 // A claude transcript copied or extended brings the folder Claude Code keeps
 // beside it, named for the conversation, with its subagents' transcripts and
 // the tool output stored apart, from the same copy: every plain file there
-// the target lacks, and what a log there holds past the target's, which it
+// the target lacks, and what a file there holds past the target's, which it
 // goes on from; nothing else the target has is written over. Neither folder
 // is left: a symbolic link found in one is not followed, and one swapped in
 // meanwhile leads nowhere outside it. A transcript already newest on the
@@ -391,12 +391,13 @@ func handoffTail(newer, older string) (tail []byte, was fs.FileInfo, how int) {
 		return nil, nil, handoffUnread
 	}
 	defer n.Close()
-	return handoffTailOf(n, o)
+	return handoffTailOf(n, o, true)
 }
 
-// handoffTailOf is handoffTail on the two logs opened, each read from its
-// start.
-func handoffTailOf(n, o *os.File) (tail []byte, was fs.FileInfo, how int) {
+// handoffTailOf is handoffTail on the two files opened, each read from its
+// start. A file that is not a log, lines unset, is ahead by all it holds
+// more, not only up to its last complete line.
+func handoffTailOf(n, o *os.File, lines bool) (tail []byte, was fs.FileInfo, how int) {
 	was, err := o.Stat()
 	if err != nil || !was.Mode().IsRegular() {
 		return nil, nil, handoffUnread
@@ -424,6 +425,12 @@ func handoffTailOf(n, o *os.File) (tail []byte, was fs.FileInfo, how int) {
 	rest, err := io.ReadAll(n)
 	if err != nil {
 		return nil, nil, handoffUnread
+	}
+	if !lines {
+		if len(rest) == 0 {
+			return nil, was, handoffEqual
+		}
+		return rest, was, handoffAhead
 	}
 	end := bytes.LastIndexByte(rest, '\n')
 	if end < 0 {

@@ -35,6 +35,11 @@ var (
 // stand in for it to be on a filesystem without hard links.
 var handoffSideLink = (*os.Root).Link
 
+// handoffSideReadHook, when set, is told of each file beside a transcript
+// once what the target lacks of it has been read. Tests set it to write to
+// the file then, as a CLI still writing it does.
+var handoffSideReadHook func(rel string)
+
 // errSideNone is a transcript with no folder beside it, and
 // errSideNotPlain one whose folder there is a symbolic link or not a folder.
 var (
@@ -85,7 +90,7 @@ func (r *handoffSideRun) warn(st *store.Store, target *rota.Account, id string) 
 
 // bring copies into the folder beside the target's transcript at dst every
 // plain file in the folder beside the copy at src that the target lacks, at
-// the same path inside it, and extends a log of the target's there that the
+// the same path inside it, and extends a file of the target's there that the
 // copy's goes on from; nothing the target has is otherwise written. Both
 // folders are opened as roots, so nothing outside them is read or written,
 // even through a symbolic link swapped in while the files are copied; a
@@ -152,7 +157,7 @@ func (r *handoffSideRun) put(from *os.Root, to *handoffSideTarget, rel string) {
 	have, err := to.lstat(rel)
 	switch {
 	case err == nil:
-		if handoffLog(rel) && have.Mode().IsRegular() && info.Size() > have.Size() {
+		if have.Mode().IsRegular() && info.Size() > have.Size() {
 			r.extend(from, to, rel, info, have)
 		}
 	case errors.Is(err, fs.ErrNotExist):
@@ -266,10 +271,12 @@ func handoffSideDirect(root *os.Root, name string, in *os.File, size int64) (boo
 	return true, nil
 }
 
-// extend adds to the target's log at rel what the copy's holds past it, to
-// its last complete line, when the copy's goes on from the target's last
-// byte; a log the two differ in, or one written to since it was read, is
-// left as it is.
+// extend adds to the target's file at rel what the copy's holds past it
+// when the copy's goes on from the target's last byte: a log to its last
+// complete line, as a transcript is, and any other file whole, which
+// finishes one a copy cut short or took while it was being written. A file
+// the two differ in, the target's written to since it was read, or a copy's
+// that is not a log and changed while it was read, is left as it is.
 func (r *handoffSideRun) extend(from *os.Root, to *handoffSideTarget, rel string, info, have fs.FileInfo) {
 	if !r.room(info.Size() - have.Size()) {
 		r.left++
@@ -292,10 +299,22 @@ func (r *handoffSideRun) extend(from *os.Root, to *handoffSideTarget, rel string
 		r.fail(err)
 		return
 	}
-	tail, was, how := handoffTailOf(in, o)
+	log := handoffLog(rel)
+	tail, was, how := handoffTailOf(in, o, log)
 	o.Close()
 	if how != handoffAhead {
 		return
+	}
+	if handoffSideReadHook != nil {
+		handoffSideReadHook(rel)
+	}
+	if !log {
+		// What was read must be the copy's file whole, as it stood.
+		if now, err := in.Stat(); err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) ||
+			was.Size()+int64(len(tail)) != info.Size() {
+			r.fail(fmt.Errorf("%s changed while it was copied", rel))
+			return
+		}
 	}
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -315,9 +334,10 @@ func (r *handoffSideRun) extend(from *os.Root, to *handoffSideTarget, rel string
 }
 
 // handoffSideRead opens the file at rel inside root, which must still be the
-// plain file info describes.
+// plain file info describes. It is opened without waiting, where the system
+// can, so a pipe swapped in for it is refused rather than waited on.
 func handoffSideRead(root *os.Root, rel string, info fs.FileInfo) (*os.File, error) {
-	f, err := root.Open(filepath.FromSlash(rel))
+	f, err := root.OpenFile(filepath.FromSlash(rel), os.O_RDONLY|handoffNoWait, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +350,7 @@ func handoffSideRead(root *os.Root, rel string, info fs.FileInfo) (*os.File, err
 }
 
 // handoffSideMissing reports whether the folder beside the copy at src holds
-// a plain file the target's beside dst lacks, or a log longer than the
+// a plain file the target's beside dst lacks, or one longer than the
 // target's: whether a copy that holds no more of the conversation than the
 // target has anything to give it. It reads folders only, never a file.
 func handoffSideMissing(src, dst string) bool {
@@ -349,7 +369,7 @@ func handoffSideMissing(src, dst string) bool {
 		have, err := to.lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			missing = true
-		} else if err == nil && handoffLog(p) && have.Mode().IsRegular() {
+		} else if err == nil && have.Mode().IsRegular() {
 			if info, err := d.Info(); err == nil && info.Size() > have.Size() {
 				missing = true
 			}
