@@ -171,8 +171,9 @@ type runner struct {
 	holder, holderConn string
 	askedAt            time.Time
 	said               map[string]time.Time
-	toldWatch          bool             // a watcher has been told their keys are not sent
-	targets            []client.Session // tried after target, in turn, while the daemon refuses
+	toldWatch          bool               // a watcher has been told their keys are not sent
+	targets            []client.Session   // tried after target, in turn, while the daemon refuses
+	replies            vtscan.ReplyFilter // what a watcher's terminal answers, which is no key
 
 	ov         runOverlay
 	wantRedraw bool

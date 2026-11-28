@@ -30,7 +30,7 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 				// The first key a watcher types, and only that one, is
 				// told why nothing happens; what their terminal sends on
 				// its own, a focus report or a reply, is no key.
-				if !r.toldWatch && actionsKeyIn(e.bytes) {
+				if !r.toldWatch && actionsKeyIn(&r.replies, e.bytes) {
 					r.toldWatch = true
 					r.note("rota: you are watching "+OneLine(actionsName(r.sess))+"; keys are not sent", now)
 				}
@@ -72,9 +72,9 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 // sequences that are no key, focus and mouse reports and replies with a
 // private marker (chordNotKey), and mouse reports in the older encodings,
 // ESC [ M and three bytes, or a CSI ending in M. A lone ESC, and a CSI cut
-// short, are keys, as the chord types them.
-func actionsKeyIn(b []byte) bool {
-	var f vtscan.ReplyFilter
+// short, are keys, as the chord types them. f is the attach's own, so a
+// reply split across reads is still a reply.
+func actionsKeyIn(f *vtscan.ReplyFilter, b []byte) bool {
 	b = f.Strip(b)
 	for i := 0; i < len(b); {
 		if b[i] != 0x1b || i+1 >= len(b) || b[i+1] != '[' {

@@ -561,7 +561,9 @@ func TestAWatcherIsNotToldOfWhatItsTerminalSends(t *testing.T) {
 	l.out("hi\x1b[?1004h")
 	done := runAttach(context.Background(), term, src, "a", Options{Watch: true})
 	runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
-	for _, s := range []string{"\x1b[I", "\x1b[O", "\x1b[<0;5;5M\x1b[<0;5;5m", "\x1b[M !!", "\x1b]11;rgb:0000/0000/0000\x1b\\"} {
+	for _, s := range []string{"\x1b[I", "\x1b[O", "\x1b[<0;5;5M\x1b[<0;5;5m", "\x1b[M !!", "\x1b]11;rgb:0000/0000/0000\x1b\\",
+		// A reply split across two reads is a reply still.
+		"\x1b]11;rgb:ffff/", "ffff/ffff\x1b\\"} {
 		term.typ(t, s)
 	}
 	time.Sleep(3 * noteFor)
@@ -595,9 +597,13 @@ func TestWhatIsAKeyInAWatchersTyping(t *testing.T) {
 		{"\x1b[I\r", true},
 		{"", false},
 	} {
-		if got := actionsKeyIn([]byte(c.in)); got != c.want {
+		if got := actionsKeyIn(new(vtscan.ReplyFilter), []byte(c.in)); got != c.want {
 			t.Errorf("actionsKeyIn(%q) = %v, want %v", c.in, got, c.want)
 		}
+	}
+	var f vtscan.ReplyFilter
+	if actionsKeyIn(&f, []byte("\x1b]11;rgb:ffff/")) || actionsKeyIn(&f, []byte("ffff/ffff\x1b\\")) {
+		t.Error("a reply split in two was taken for a key")
 	}
 }
 
