@@ -19,11 +19,13 @@ func TestSecretsAreFoundOnlyWhereTheyStand(t *testing.T) {
 		}
 	}
 	// Every kind of Console key is taken out, whatever follows "sk-ant-", and
-	// so is a refresh token.
+	// so are a refresh token, a session cookie and an Admin API key.
 	for _, other := range []string{
 		"sk-ant-usr-TESTONLY-not-a-real-personal-key-3333",
 		"sk-ant-svc01-TESTONLY-not-a-real-service-key-4444",
 		"sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555",
+		"sk-ant-sid01-TESTONLY-not-a-real-session-cookie-6666",
+		"sk-ant-admin01-TESTONLY-not-a-real-admin-key-7777",
 	} {
 		s := `error: "` + other + `" is bad`
 		if !HoldsSecret(s) {

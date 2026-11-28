@@ -19,11 +19,15 @@ const (
 	testKey      = "sk-ant-api03-TESTONLY-not-a-real-key-0000000000-WXYZ"
 	testOtherKey = "sk-ant-api03-TESTONLY-another-made-up-key-1111-ABCD"
 	testSetup    = "sk-ant-oat01-TESTONLY-not-a-real-setup-token-2222"
-	// A Console personal key, another kind of Console key in a shape of its
-	// own, and a refresh token, which is neither a key nor a setup token.
+	// A Console personal key and another kind of Console key in a shape of
+	// its own (made-up shapes: the code reads no prefix of either); then a
+	// refresh token, a claude.ai session cookie and an Admin API key, none of
+	// which is a key Claude Code runs on or a setup token.
 	testUserKey    = "sk-ant-usr-TESTONLY-not-a-real-personal-key-3333"
 	testServiceKey = "sk-ant-svc01-TESTONLY-not-a-real-service-key-4444"
 	testRefresh    = "sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555"
+	testSession    = "sk-ant-sid01-TESTONLY-not-a-real-session-cookie-6666"
+	testAdminKey   = "sk-ant-admin01-TESTONLY-not-a-real-admin-key-7777"
 )
 
 // noSecret fails when a credential appears in something a person or a log
@@ -236,20 +240,31 @@ func TestEveryKindOfConsoleKeyIsAKey(t *testing.T) {
 	}
 }
 
-// A refresh token is neither a key nor a setup token, and is refused by its
-// prefix, by name, wherever it is pasted, before it goes anywhere.
-func TestARefreshTokenIsRefusedBeforeItGoesAnywhere(t *testing.T) {
+// A refresh token, a claude.ai session cookie and an Admin API key are none of
+// them a key Claude Code runs on nor a setup token, and each is refused by
+// its prefix, in a sentence that names it, wherever it is pasted, before it
+// goes anywhere.
+func TestWhatIsNeitherAKeyNorASetupTokenIsRefusedBeforeItGoesAnywhere(t *testing.T) {
 	f := newFakeServer(t, false)
 	setURL(t, &ClaudeModelsEndpoint, f.URL+"/v1/models")
-	_, _, pasteErr := Paste(context.Background(), "claude", " "+testRefresh+"\n")
-	_, longErr := PasteLong("claude", testRefresh)
-	for name, err := range map[string]error{"Paste": pasteErr, "PasteLong": longErr} {
-		if !errors.Is(err, ErrInvalidRequest) || err.Error() != "this is a refresh token, not a key or a setup token" {
-			t.Fatalf("%s must refuse a refresh token by name: %v", name, err)
+	for in, want := range map[string]string{
+		testRefresh:  "this is a refresh token, not a key or a setup token",
+		testSession:  "this is a claude.ai session cookie, not a key or a setup token",
+		testAdminKey: "this is an Admin API key, which cannot run Claude Code; use a Console API key",
+	} {
+		tok, _, pasteErr := Paste(context.Background(), "claude", " "+in+"\n")
+		long, longErr := PasteLong("claude", in)
+		if tok != nil || long != nil {
+			t.Fatalf("%s… must not be taken: %+v %+v", in[:12], tok, long)
+		}
+		for name, err := range map[string]error{"Paste": pasteErr, "PasteLong": longErr} {
+			if !errors.Is(err, ErrInvalidRequest) || err.Error() != want {
+				t.Fatalf("%s must refuse %s… by name: %v", name, in[:12], err)
+			}
 		}
 	}
 	if n := f.count("/v1/models"); n != 0 {
-		t.Fatalf("a refresh token must go nowhere: %d requests", n)
+		t.Fatalf("none of them may go anywhere: %d requests", n)
 	}
 }
 

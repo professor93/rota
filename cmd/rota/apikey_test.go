@@ -91,13 +91,16 @@ func TestLoginKeyReadsTheKeyAndShowsOnlyItsEnd(t *testing.T) {
 	}
 }
 
-// Made-up credentials in other shapes: a Console personal key, another kind
-// of Console key, and a refresh token, which is neither a key nor a setup
-// token.
+// Made-up credentials in other shapes: a Console personal key and another
+// kind of Console key (the code reads no prefix of either), then a refresh
+// token, a claude.ai session cookie and an Admin API key, none of which is a
+// key Claude Code runs on or a setup token.
 const (
 	testUserKey    = "sk-ant-usr-TESTONLY-not-a-real-personal-key-3333"
 	testServiceKey = "sk-ant-svc01-TESTONLY-not-a-real-service-key-4444"
 	testRefresh    = "sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555"
+	testSession    = "sk-ant-sid01-TESTONLY-not-a-real-session-cookie-6666"
+	testAdminKey   = "sk-ant-admin01-TESTONLY-not-a-real-admin-key-7777"
 )
 
 // A Console key of any kind is asked about once and stored as a key; none of
@@ -124,25 +127,42 @@ func TestLoginKeyTakesEveryKindOfConsoleKey(t *testing.T) {
 	secretless(t, "list", out, errOut)
 }
 
-// A refresh token is refused for what it is, by --key and --token alike,
-// whether piped in or typed as an argument, and nothing of it is sent,
-// stored or repeated.
-func TestARefreshTokenIsRefusedBeforeItLeavesTheMachine(t *testing.T) {
+// A refresh token, a session cookie and an Admin API key are each refused
+// for what they are, by --key and --token alike, a Console key given as
+// --token is named as one, and whether piped in or typed as an argument,
+// nothing of any of them is sent, stored or repeated.
+func TestWhatIsNotAKeyIsRefusedBeforeItLeavesTheMachine(t *testing.T) {
 	asked := keyAPI(t, 200)
 	home := seedLong(t, time.Time{}, "")
-	for _, args := range [][]string{{"login", "--key"}, {"login", "1", "--token"}} {
-		out, errOut, code := runCLIStdin(t, testRefresh+"\n", args...)
-		if code != 1 || !strings.Contains(errOut, "this is a refresh token, not a key or a setup token") {
-			t.Fatalf("%v: %d %q %q", args, code, out, errOut)
+	for in, says := range map[string]string{
+		testRefresh:  "this is a refresh token, not a key or a setup token",
+		testSession:  "this is a claude.ai session cookie, not a key or a setup token",
+		testAdminKey: "this is an Admin API key, which cannot run Claude Code; use a Console API key",
+	} {
+		for _, args := range [][]string{{"login", "--key"}, {"login", "1", "--token"}} {
+			out, errOut, code := runCLIStdin(t, in+"\n", args...)
+			if code != 1 || !strings.Contains(errOut, says) || strings.Contains(errOut, "rota login --key") {
+				t.Fatalf("%s… %v: %d %q %q", in[:12], args, code, out, errOut)
+			}
+			secretless(t, "a refusal", out, errOut)
 		}
-		secretless(t, "a refused refresh token", out, errOut)
 	}
+	// Only a Console key given as --token is called one.
+	out, errOut, code := runCLIStdin(t, testUserKey+"\n", "login", "1", "--token")
+	if code != 1 || !strings.Contains(errOut, "Console API key") || !strings.Contains(errOut, "rota login --key") {
+		t.Fatalf("a Console key as --token: %d %q %q", code, out, errOut)
+	}
+	secretless(t, "a Console key as --token", out, errOut)
 	for _, args := range [][]string{
 		{"login", testRefresh},
+		{"login", testSession},
+		{"login", testAdminKey},
 		{"login", testUserKey},
 		{"login", "--key", testUserKey},
+		{"login", "--key", testSession},
 		{"login", "1", "--token", testRefresh},
-		{"login", "1", "--token=" + testRefresh},
+		{"login", "1", "--token=" + testSession},
+		{"login", "1", "--token=" + testAdminKey},
 	} {
 		out, errOut, code := runCLIStdin(t, "", args...)
 		if code != 2 {
