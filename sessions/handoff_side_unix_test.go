@@ -3,8 +3,10 @@
 package sessions
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -151,4 +153,64 @@ func TestAPipeForATargetFileBesideTheTranscriptIsNeverWaitedOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Thousands of files beside a transcript cost each about what one does: the
+// processor time a copy takes grows with the files in step, not as their
+// square, as it did while each file swept its folder again (5,000 files in
+// 2m18s). Processor time, not the clock, which a loaded machine stretches
+// without bound; and a ratio between two sizes copied in the same run,
+// interleaved, the cheaper copy of each counting, so neither a slow machine
+// nor a busy moment moves it far.
+func TestManyFilesBesideATranscriptAreCopiedQuickly(t *testing.T) {
+	s, dir := seedStore(t, handoffPair)
+	warned := handoffWarnings(s)
+	const small, large = 100, 1600
+	run := 0
+	copyOf := func(n int) time.Duration {
+		run++
+		id := fmt.Sprintf("01a00000-0000-7000-8000-0000000062%02x", run)
+		writeLines(t, handoffClaude(dir, 2, id), `{"type":"user"}`)
+		from := filepath.Join(handoffSideOf(dir, 2, id), "tool-results")
+		if err := os.MkdirAll(from, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := range n {
+			if err := os.WriteFile(filepath.Join(from, fmt.Sprintf("toolu_%04d.txt", i)), []byte("a stored tool result\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runtime.GC()
+		before, began := handoffCPU(t), time.Now()
+		if err := CopyForResume(s, s.Find(1), id); err != nil {
+			t.Fatal(err)
+		}
+		took := handoffCPU(t) - before
+		t.Logf("%d files: %v of processor time, %v on the clock", n, took, time.Since(began))
+		if got := len(handoffTree(t, filepath.Join(handoffSideOf(dir, 1, id), "tool-results"))); got != n {
+			t.Fatalf("%d files copied, want %d", got, n)
+		}
+		return took
+	}
+	s1, l1 := copyOf(small), copyOf(large)
+	s2, l2 := copyOf(small), copyOf(large)
+	few, many := min(s1, s2), min(l1, l2)
+	// In step is 16 times. The folder swept again for each file made it
+	// some 75 times, its square showing through each file's own cost; twice
+	// in step leaves room for noise on either side.
+	if ratio := float64(many) / float64(max(few, time.Millisecond)); ratio > 2*large/small {
+		t.Fatalf("%d files took %v and %d took %v: %.1f times for %d times the files", small, few, large, many, ratio, large/small)
+	}
+	handoffNoWarning(t, warned)
+}
+
+// handoffCPU is the processor time this process has used, its own and the
+// system's on its behalf.
+func handoffCPU(t *testing.T) time.Duration {
+	t.Helper()
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
