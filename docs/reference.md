@@ -685,23 +685,22 @@ Conversations · 2                             conversation c0ffee11
 ```
 
 Sessions lists every held session this store's daemon holds, running and
-stopped, and the conversations that could be resumed, in an order a
-status change never moves: the live ones first, the newest started first; then the
+stopped, and the conversations that could be resumed, in an order a status
+change never moves: the live ones first, the newest started first; then the
 stopped ones, the newest stopped first; then the conversations, the newest
 written first, each account's ten most recent, as `rota list --sessions`
-reads them, less any a listed session is on. Each group has a line, `Live
-· 2 · 1 need you`, `Stopped · 2` and `Conversations · 2`, counting what
-needs you. A session that needs you or goes quiet keeps its row; one that
-ends goes to Stopped, and the selection follows the session, not the
-place. A row is the
-session's name — its name, else its label, else its folder's, else the
-start of its id — its state, the account it runs on, `#12 work@…`, or
+reads them, less any a listed session is on. Each group has a line, `Live ·
+2 · 1 need you`, `Stopped · 2` and `Conversations · 2`, counting what needs
+you. A session that needs you or goes quiet keeps its row; one that ends
+goes to Stopped, and the selection follows the session, not the place. A row
+is the session's name — its name, else its label, else its folder's, else
+the start of its id — its state, the account it runs on, `#12 work@…`, or
 `shared` for a conversation in the shared home, and how long ago it started,
-stopped or was written. The state is `running`, `needs you`, `quiet`,
-`not answering`, `made by` and the rota that made a holder this one cannot
-attach to, `ended` with its exit, `interrupted`, `broken` or `resuming`,
-and for a conversation its CLI. An account at or over its threshold is
-marked `over` beside it.
+stopped or was written. The state is `running`, `needs you`, `quiet`, `not
+answering`, `made by` and the rota that made a holder this one cannot attach
+to, `ended` with its exit, `interrupted`, `broken` or `resuming`, and for a
+conversation its CLI. An account at or over its threshold is marked `over`
+beside it.
 
 From 100 columns the list is 44 wide, and from 80, 38, with the selected
 row's details beside it and its preview under them; below 80 the details go
@@ -766,13 +765,14 @@ its conversation may not be in this account's home*.
 **`s`** asks *Stop api? Its CLI is sent a hangup. A worktree it used is left
 as it is.*, and **`x`** asks *Forget fix-tests? Its record goes; the
 conversation stays in the account's home, and rota run 12 --resume <id>
-still resumes it.* Neither touches a worktree, or anything but the CLI and the session's
-record. A session being resumed is not forgotten: *api is being resumed; it
-was not forgotten*. **`c`** copies the folder through the terminal, as the
-login's `c` does, *copied /home/me/api/.claude/worktrees/refactor*, and
-copies no path holding a control character or a bidirectional control,
-which a shell it is pasted into would act on: *the folder's path holds
-characters a terminal acts on; it was not copied*.
+still resumes it.* Neither touches a worktree, or anything but the CLI and
+the session's record. A session being resumed is not forgotten: *api is
+being resumed; it was not forgotten*. **`c`** copies the folder through the
+terminal, as the login's `c` does, *copied
+/home/me/api/.claude/worktrees/refactor*, and copies no path holding a
+control character or a bidirectional control, which a shell it is pasted
+into would act on: *the folder's path holds characters a terminal acts on;
+it was not copied*.
 
 **Starting a daemon.** Nothing in Sessions starts a daemon but a new session:
 `n`, and `r` or `m` on a conversation; in Services, `s` and `i` run `rota
@@ -1006,22 +1006,21 @@ there.
 
 A bare `ssh` to the daemon's SSH server, on a terminal, opens the same TUI
 (*[Over SSH](#over-ssh)*), answered by the API inside the daemon as the
-person the key signs in, so it may do what that person's role allows and
-no more. The header names them, `me · control`. A terminal whose `TERM`
-is `dumb` cannot draw it, and gets what no terminal gets, the list and the
+person the key signs in, so it may do what that person's role allows and no
+more. The header names them, `me · control`. A terminal whose `TERM` is
+`dumb` cannot draw it, and gets what no terminal gets, the list and the
 commands. A watch key is offered nothing that changes or runs anything,
-Accounts' `⏎` among them, and nothing it types reaches a session. `⏎` opens a held
-session for the person, as `ssh host new` does, and attaches it on the
-channel with the SSH server's chord, the way back saying
-`attach <session>`. The Remote Control row of `e` is read-only there by
-choice, saying the `rota set <id> --remote-control` to run on the machine
-itself, and `clear` leaves Remote Control as it is. There is no `o`, since
-no browser of yours is on that machine; `c` copies to your own terminal.
-The colours come from `TERM`, the one variable the server takes, so
-`NO_COLOR` counts only on your own machine, and an Ask runs under the
-daemon's own limits. A login begun and not finished ends with where to
-finish it, *The login stays open for 12m: rota login <login-id> <code>; run
-it on desk*.
+Accounts' `⏎` among them, and nothing it types reaches a session. `⏎` opens
+a held session for the person, as `ssh host new` does, and attaches it on
+the channel with the SSH server's chord, the way back saying `attach
+<session>`. The Remote Control row of `e` is read-only there by choice,
+saying the `rota set <id> --remote-control` to run on the machine itself,
+and `clear` leaves Remote Control as it is. There is no `o`, since no
+browser of yours is on that machine; `c` copies to your own terminal. The
+colours come from `TERM`, the one variable the server takes, so `NO_COLOR`
+counts only on your own machine, and an Ask runs under the daemon's own
+limits. A login begun and not finished ends with where to finish it, *The
+login stays open for 12m: rota login <login-id> <code>; run it on desk*.
 
 Over SSH, Sessions starts a session with the daemon's environment, in the
 home of the daemon's user, or where the server picks when `[runs] roots`
@@ -3097,10 +3096,10 @@ on, a `reason`:
 | `409 conversation` | a shell, *a shell has no conversation to resume*; another CLI, *only a Claude Code session resumes: rota knows its conversation from Claude Code's own registry*; a conversation rota never learned, *rota never learned which conversation session api was in; rota run 12 --resume <id> resumes one by its id*; one that is no session id, *session api's conversation, "…", is not a Claude Code session id, so rota does not hand it to --resume*; one started `--cloud`, `--remote` or `--teleport`, *session api was started with --cloud, --remote or --teleport, so its conversation is not on this machine to resume*; and a conversation another live or starting session is on, *session docs is on conversation c0ffee11; attach to it, or m moves it* |
 | `409 provider` | a move to another kind of account, *session api is a claude session and account 3 is a codex account; no CLI can read another's conversation* |
 | `409 confirm` | a move that costs something, asked without `"confirm":true` — see below |
-| `500` | a transcript that could not be brought to the target, *the conversation c0ffee11 could not be copied to account 13*, or a store that cannot be opened, *the account store could not be opened*; the session is left as it was |
 | `409 not_held` | a server that runs its terminals itself, *this server runs its terminals itself, so it holds no session to resume, move or forget; the rota daemon does that*, or a terminal that is not a held session, *terminal 9a4c1e77b2d05f31 is not a held session; only a held session is resumed, moved or forgotten* |
 | `409 foreign` | a session whose record this rota cannot read, *session api has a record this rota cannot read, so it can neither resume nor forget it; the rota that made it can*, or by its id alone, *session 9a4c1e77b2d05f31's record cannot be read, so this rota can neither resume nor forget it*, or one made by a rota it cannot speak to, *session api was made by rota 1.5.0, which this rota can neither resume nor forget; that version can*; and one whose record became unreadable once claimed, *session api's record cannot be read any more, so the resume is not made* |
 | `409`, `502`, `503` | as `POST /v1/terminals` answers them: a busy or dead account, `max_sessions`, a holder that failed, a server that is stopping |
+| `500` | for a resume or a stopped session's move, a transcript that could not be brought to the target, *the conversation c0ffee11 could not be copied to account 13*, or a store that cannot be opened, *the account store could not be opened*; the session is left as it was. A live session's copy comes after its CLI is hung up, so its failure is the `502`'s why, and the session is stopped |
 
 **Resume** rebuilds the session's arguments rather than replaying them, and
 starts it through the one path every held session takes, as *[Moving a
@@ -3150,36 +3149,37 @@ Typing into it meanwhile, a resize or a send is refused, *session api is
 moving to #13 home@example.com; typing goes on once it has* (`409 moving`
 for a send), and a send asked of the old CLI as it was swapped goes into
 neither, *session api moved to another account as the send was asked for;
-send it again*, `409 moving` too. Then a holder on the target takes the same id, its output going
-on from the same offset at the same size, and every viewer is sent `moved`,
-then repainted. The `PATCH` waits for it, and one that does not end in
-about 45 seconds answers `504` *the move is still under way; the session list
-shows how it ends*. A move whose target cannot start leaves the session
-stopped and resumable where it was, `502` *session api was stopped, but
-could not be started on #13 home@example.com: …; r resumes it where it
-was*, such as *its CLI did not let go of the session in time*; a stop meanwhile wins, *a stop by alice ended the move; the session is
+send it again*, `409 moving` too. Then a holder on the target takes the same
+id, its output going on from the same offset at the same size, and every
+viewer is sent `moved`, then repainted. The `PATCH` waits for it, and one
+that does not end in about 45 seconds answers `504` *the move is still under
+way; the session list shows how it ends*. A move whose target cannot start
+leaves the session stopped and resumable where it was, `502` *session api
+was stopped, but could not be started on #13 home@example.com: …; r resumes
+it where it was*, such as *its CLI did not let go of the session in time*; a
+stop meanwhile wins, *a stop by alice ended the move; the session is
 stopped*; and a daemon that begins to stop meanwhile answers `503` *this
 server is stopping; session api was stopped for its move to #13
-home@example.com and is not started there; r resumes it where it was*;
-one that stops as the target starts, *this server is stopping; session api
-was stopped as it started on #13 home@example.com; r resumes it there*;
-or, once the target started, *this server is stopping; session api moved
-and goes on running, for the next rota daemon*.
+home@example.com and is not started there; r resumes it where it was*; one
+that stops as the target starts, *this server is stopping; session api was
+stopped as it started on #13 home@example.com; r resumes it there*; or, once
+the target started, *this server is stopping; session api moved and goes on
+running, for the next rota daemon*.
 
 **A new terminal on a conversation.** `POST /v1/terminals` takes
-`"resume":"<conversation id>"`, a Claude Code session id, the field
-`POST /v1/run` has: the conversation's transcript is brought to the
-account's home first, and `--resume <id>` goes first among the arguments,
-after the guard against Remote Control on an account whose setting is off.
-With no `account`, it goes to a claude account whose own home holds a copy
-of it, the newest copy first, that can take it now — under its limit, not
-out of credit, not running already and launchable — and otherwise to the
-rotation's first claude account that can; the description says which. It is refused `400` for a shell, *a shell
-has no conversation to resume*, for another CLI's account, *resume names a
-Claude Code conversation; a codex account resumes with its own CLI's
-arguments*, for an id that is none, *resume is a Claude Code session id, and
-"…" is not one*, and beside arguments that pick a
-conversation themselves, *resume picks the conversation; its arguments may
+`"resume":"<conversation id>"`, a Claude Code session id, the field `POST
+/v1/run` has: the conversation's transcript is brought to the account's home
+first, and `--resume <id>` goes first among the arguments, after the guard
+against Remote Control on an account whose setting is off. With no
+`account`, it goes to a claude account whose own home holds a copy of it,
+the newest copy first, that can take it now — under its limit, not out of
+credit, not running already and launchable — and otherwise to the rotation's
+first claude account that can; the description says which. It is refused
+`400` for a shell, *a shell has no conversation to resume*, for another
+CLI's account, *resume names a Claude Code conversation; a codex account
+resumes with its own CLI's arguments*, for an id that is none, *resume is a
+Claude Code session id, and "…" is not one*, and beside arguments that pick
+a conversation themselves, *resume picks the conversation; its arguments may
 not pick another (--continue)*, naming the flag. A conversation another live
 or starting session is on is `409 conversation`, *session docs is on
 conversation c0ffee11; attach to it, or m moves it*, and a resume with no
@@ -3204,13 +3204,27 @@ not hold it, whatever its `--sessions` mode, and the session starts again
 there from the folder the registry reported its conversation in,
 `conversation_cwd`, else `cwd`, so a worktree session resumes where its
 conversation lives; a folder that is gone is refused, naming it, and
-`rota run <account> --resume <id>` resumes it from another. A claude
-conversation's resume or move onto another account, when it brings or
-extends the transcript, also brings the folder Claude Code keeps beside
-it, `<conversation>/` with its subagents' transcripts and stored tool
-results, adding only files the target lacks and never following a link; a
-file that cannot be brought is said, and the resume goes on. A grok
+`rota run <account> --resume <id>` resumes it from another. A grok
 conversation's folder is copied whole.
+
+Claude Code keeps files beside a claude transcript, in a folder named for
+the conversation: its subagents' transcripts and the tool results it
+stored. When rota copies, extends or finishes a claude transcript on the
+account resuming it, or finds that account's own transcript already the
+newest, it brings that folder too. It adds the files the account lacks,
+and finishes a file the account holds the start of, a log to its last
+complete line, taking each from the copy it used, or from another holding
+the same conversation or a start of it, never from a fork. It never follows
+a link, and reads and writes nothing outside the two folders. One resume
+brings at most 5,000 files or 1 GiB; what it leaves, or cannot bring, is
+said through the store's warnings — *conversation <id> came to <account>
+without 2 of the files kept beside it: …*, each with why, such as
+*subagents/agent-1.jsonl changed while it was copied*, and *conversation
+<id> came to <account> without 40 more of the files kept beside it, past
+what one resume brings; a later resume brings them* — and a later resume
+brings it. The transcript's copy never fails because of them. This is a
+change in what the SDK's `sessions.CopyForResume` does, with the same
+signature.
 
 The session keeps its id, its name and its arguments as they were stored,
 but they are never replayed as they are. They are rebuilt: `--resume` and
@@ -3240,15 +3254,15 @@ A conversation runs in one session at a time: a resume, a move and a new
 terminal on a conversation a live or starting held session is on are each
 refused, *session docs is on conversation c0ffee11; attach to it, or m moves
 it*; `rota run --resume <id> --fork` is how to fork one. A resume need not
-name an account to stay where it is: a stopped session's resume is on the account it
-ran on, and a conversation's on the account whose home holds it while that
-account can take it. And a newer copy wins over an older one: when the
-target's home already holds the conversation and another account's copy is
-newer and goes on from it, what was said there is added to the target's
-copy, so a chat moved to another account and back keeps everything; a copy
-that has forked from the target's, taken on separately on two accounts, is
-left alone, and the store says where the rest was said. `rota run --resume`
-brings a conversation the same way.
+name an account to stay where it is: a stopped session's resume is on the
+account it ran on, and a conversation's on the account whose home holds it
+while that account can take it. And a newer copy wins over an older one:
+when the target's home already holds the conversation and another account's
+copy is newer and goes on from it, what was said there is added to the
+target's copy, so a chat moved to another account and back keeps everything;
+a copy that has forked from the target's, taken on separately on two
+accounts, is left alone, and the store says where the rest was said. `rota
+run --resume` brings a conversation the same way.
 
 #### The socket
 
@@ -3659,10 +3673,11 @@ and `resuming` for the moments one is started again or moved. A stopped
 claude one can be resumed under its id, moved or forgotten (*[Resuming,
 moving and forgetting](#resuming-moving-and-forgetting)*). A stopped one
 stays listed for `[terminal] keep_stopped`, a week by default, and a holder
-this rota cannot speak to is listed `live` and not attachable. *[A terminal on the server](#a-terminal-on-the-server)* has
-every field and rule. Besides those, a directory a holder never wrote a
-record in goes after an hour, and `keep_stopped` has to be longer than
-nothing: *terminal.keep_stopped must be longer than nothing*.
+this rota cannot speak to is listed `live` and not attachable. *[A terminal
+on the server](#a-terminal-on-the-server)* has every field and rule. Besides
+those, a directory a holder never wrote a record in goes after an hour, and
+`keep_stopped` has to be longer than nothing: *terminal.keep_stopped must be
+longer than nothing*.
 
 **Restarting changes nothing.** A daemon that starts takes up every holder
 still running on its store, as *[A terminal on the
