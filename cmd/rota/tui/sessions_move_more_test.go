@@ -232,19 +232,31 @@ func TestTheChoiceLeavesAnAccountThatDies(t *testing.T) {
 
 func TestTheOfferNeedsACrossingAndAMovableSession(t *testing.T) {
 	const offer = "#12 work@example.com is over its 80%: m moves refactor to another account"
-	// Over at the baseline: no crossing, no offer.
+	// Over at the first listing: marked at once, and no crossing, so no
+	// offer, then or after.
 	h := sessionsMoveOn(t, &fakeSessions{}, sessionsMoveListing(90))
-	run(t, h, listingMsg{Listing: sessionsMoveListing(95)})
-	if len(h.toasts) != 0 || h.tab().over[12] {
-		t.Errorf("an account over at the baseline was offered: %q, marked %v", h.toasts, h.tab().over[12])
+	if len(h.toasts) != 0 || !h.tab().over[12] {
+		t.Errorf("an account over at the first listing: toasts %q, marked %v; want a mark and no offer", h.toasts, h.tab().over[12])
 	}
-	// #13 crosses with nothing running on it: no offer, no mark.
+	if view := ansi.Strip(h.tab().View(120, 40)); !strings.Contains(view, "over") {
+		t.Errorf("the mark is not drawn:\n%s", view)
+	}
+	run(t, h, listingMsg{Listing: sessionsMoveListing(95)})
+	if len(h.toasts) != 0 || !h.tab().over[12] {
+		t.Errorf("still over: toasts %q, marked %v", h.toasts, h.tab().over[12])
+	}
+	// #13 crosses with nothing m can move running on it: marked, no offer;
+	// and back below, unmarked.
 	h = sessionsMoveOn(t, &fakeSessions{}, sessionsMoveListing(40))
 	l := sessionsMoveListing(40)
 	l.Accounts[2] = sessionsMoveAccount(13, 3, "home@example.com", 95, 12)
 	run(t, h, listingMsg{Listing: l})
-	if len(h.toasts) != 0 || h.tab().over[13] {
-		t.Errorf("an account with no session was offered: %q, marked %v", h.toasts, h.tab().over[13])
+	if len(h.toasts) != 0 || !h.tab().over[13] {
+		t.Errorf("an account with no session crossed: toasts %q, marked %v; want a mark and no offer", h.toasts, h.tab().over[13])
+	}
+	run(t, h, listingMsg{Listing: sessionsMoveListing(40)})
+	if h.tab().over[13] {
+		t.Errorf("#13 is back below and still marked")
 	}
 	// A watch principal is marked and offered nothing.
 	h = sessionsMoveOnAs(t, &fakeSessions{}, sessionsMoveListing(70), "watch")

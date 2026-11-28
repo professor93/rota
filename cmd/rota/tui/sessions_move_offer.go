@@ -1,7 +1,7 @@
 package tui
 
-// The offer of m when a live session's account crosses its limit (R31;
-// Task 14).
+// The over mark and the offer of m when a live session's account crosses
+// its limit (R31; Task 14).
 
 import (
 	"slices"
@@ -18,25 +18,38 @@ func sessionsMoveOver(a wire.Account) bool {
 	return ok && level(w.Percent, a.Threshold) == lvOver
 }
 
-// offerMoves offers m once for each account that went from below its
-// threshold to at or over it between two listings while a live session m
-// can move runs on it (R31), and marks it over. An account back below, or
-// gone, is unmarked, and offers again when it next crosses. A watch
-// principal, who cannot move anything, is marked but offered nothing.
-func (t *sessionsTab) offerMoves(before, after Listing) tea.Cmd {
-	var cmds []tea.Cmd
+// sessionsMoveMark keeps the tab's over marks to listing l, the first one
+// included: every account at or over its threshold is marked, whatever
+// runs on it and however it got there, and one below it, or gone, is not.
+// The tab calls it on each listing, after offerMoves.
+func sessionsMoveMark(t *sessionsTab, l Listing) {
 	for id := range t.over {
-		if !slices.ContainsFunc(after.Accounts, func(a wire.Account) bool { return a.ID == id }) {
+		if !slices.ContainsFunc(l.Accounts, func(a wire.Account) bool { return a.ID == id }) {
 			delete(t.over, id)
 		}
 	}
-	for _, a := range after.Accounts {
-		if !sessionsMoveOver(a) {
+	for _, a := range l.Accounts {
+		if sessionsMoveOver(a) {
+			t.over[a.ID] = true
+		} else {
 			delete(t.over, a.ID)
-			continue
 		}
+	}
+}
+
+// offerMoves offers m once for each account that went from below its
+// threshold to at or over it between two listings while a live session m
+// can move runs on it (R31), and so again each time it crosses. It only
+// offers: the marks are sessionsMoveMark's. A watch principal, who cannot
+// move anything, is offered nothing.
+func (t *sessionsTab) offerMoves(before, after Listing) tea.Cmd {
+	if !t.e.control() {
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, a := range after.Accounts {
 		i := slices.IndexFunc(before.Accounts, func(b wire.Account) bool { return b.ID == a.ID })
-		if t.over[a.ID] || i < 0 || sessionsMoveOver(before.Accounts[i]) {
+		if !sessionsMoveOver(a) || i < 0 || sessionsMoveOver(before.Accounts[i]) {
 			continue
 		}
 		var names []string
@@ -48,11 +61,8 @@ func (t *sessionsTab) offerMoves(before, after Listing) tea.Cmd {
 		if len(names) == 0 {
 			continue
 		}
-		t.over[a.ID] = true
-		if t.e.control() {
-			cmds = append(cmds, toast(levelWarn, "#%d %s is over its %d%%: m moves %s to another account",
-				a.ID, accountsLabel(a), barsThreshold(a.Threshold), strings.Join(names, " or ")))
-		}
+		cmds = append(cmds, toast(levelWarn, "#%d %s is over its %d%%: m moves %s to another account",
+			a.ID, accountsLabel(a), barsThreshold(a.Threshold), strings.Join(names, " or ")))
 	}
 	return tea.Batch(cmds...)
 }
