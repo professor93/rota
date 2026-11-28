@@ -41,7 +41,7 @@ func writeUnit(exe, store string, env []string, _ bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, []byte(launchdPlist(label, exe, store, env)), 0o644); err != nil {
+	if err := writeUnitFile(path, []byte(launchdPlist(label, exe, store, env)), env); err != nil {
 		return "", err
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())

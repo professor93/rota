@@ -1065,8 +1065,16 @@ directory as `CLAUDE_CONFIG_DIR`, by absolute path, only when a variable
 names one, by the rule every rota finds the person's by: `ROTA_CLAUDE_HOME`
 where it is set — inside a CLI rota launched, whose `CLAUDE_CONFIG_DIR` is
 the account's — none inside one an older rota launched (`ROTA_ACCOUNT_ID`
-with no `ROTA_CLAUDE_HOME`), and `CLAUDE_CONFIG_DIR` elsewhere. Nothing else
-of that environment is. A supervisor does not pass `ROTA_TOKEN`, so a daemon
+with no `ROTA_CLAUDE_HOME`), and `CLAUDE_CONFIG_DIR` elsewhere. So are the
+proxy and CA variables `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`,
+`http_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`, `no_proxy`,
+`SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`, each only when
+`install` finds it set, an empty one too, exactly as it had it, so the daemon
+and the CLIs it holds reach the API as the shell that installed it did;
+with any of them the file is written readable by its owner alone, since a
+proxy URL can hold a password, and `install` says one more line naming them,
+never their values. With none set the unit is as it was. Nothing else of
+that environment is. A supervisor does not pass `ROTA_TOKEN`, so a daemon
 that opens a TCP port wants `auth.token_file` or `[[users]]` in
 `server.toml`; the control socket needs no token. The systemd unit has
 `KillMode=process` and the launchd agent `AbandonProcessGroup`, so stopping

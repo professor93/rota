@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/professor93/rota/internal/holdwire"
@@ -15,7 +16,8 @@ import (
 // installDaemon is `rota serve install`: the store, by absolute path, gets a
 // unit that runs `rota serve start --foreground` from the path this rota was
 // started by — links kept, so an upgrade that moves one on is followed —
-// with this environment's PATH and CLAUDE_CONFIG_DIR. A daemon running with
+// with this environment's PATH, CLAUDE_CONFIG_DIR and proxy and CA
+// variables (carriedVars), the unit then readable by its owner alone. A daemon running with
 // no unit of this store's installed was started by hand, and is not taken
 // over. With one installed, it is rewritten and restarted, which is how an
 // install takes up a new binary or PATH; a daemon running then, the unit's
@@ -62,7 +64,8 @@ func (c *cli) installDaemon() error {
 		}
 		stopped = true
 	}
-	if written, err := writeUnit(exe, home, unitEnv(), again); err != nil {
+	env := unitEnv()
+	if written, err := writeUnit(exe, home, env, again); err != nil {
 		if written != "" {
 			err = fmt.Errorf("%s is written, but %w; rota serve uninstall takes it away", oneLine(written), err)
 		}
@@ -75,6 +78,9 @@ func (c *cli) installDaemon() error {
 		fmt.Fprintf(c.out, "rota daemon reinstalled for %s and restarted: %s\n", oneLine(home), oneLine(path))
 	} else {
 		fmt.Fprintf(c.out, "rota daemon installed for %s: %s\n", oneLine(home), oneLine(path))
+	}
+	if names := carriedNames(env); len(names) > 0 {
+		fmt.Fprintf(c.out, "carried from this environment into the unit, which only you can read: %s\n", strings.Join(names, ", "))
 	}
 	if hint := lingerHint(); hint != "" {
 		fmt.Fprintln(c.err, hint)
