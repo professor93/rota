@@ -83,7 +83,8 @@ func TestAHostileNameIsCleanedOnEveryLine(t *testing.T) {
 		}
 	}
 	c := r.signIn(r.me)
-	a := attachOpen(t, c, "attach "+s.ID, 60, 12)
+	// Wide enough for the whole name in the note, short enough to crop.
+	a := attachOpen(t, c, "attach "+s.ID, 100, 12)
 	a.wait(0, "z fits; "+clean+" is 80x24")
 	a.typ("\x1cd")
 	if code := a.end(); code != 0 {

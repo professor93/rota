@@ -367,7 +367,7 @@ func TestAnUnnamedSessionIsCalledByItsLabel(t *testing.T) {
 	}{
 		{client.Session{ID: "0123456789abcdef", Label: "api", Cwd: "/w/web"}, "api is 100x30"},
 		{client.Session{ID: "0123456789abcdef", Cwd: "/w/web"}, "web is 100x30"},
-		{client.Session{ID: "0123456789abcdef"}, "0123456789abcdef is 100x30"},
+		{client.Session{ID: "0123456789abcdef"}, "0123456... is 100x30, this window 60x12"},
 		{client.Session{ID: "0123456789abcdef", Name: "named", Label: "api"}, "named is 100x30"},
 	} {
 		runKnobs(t)
