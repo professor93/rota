@@ -832,7 +832,9 @@ goes on*. A session is moved by the daemon, which asks first when the move
 costs something (*[Moving a chat](#moving-a-chat)*): the picker then asks in
 the daemon's own words, *Move api?* and the sentence, and `y` moves it. A
 conversation is moved by resuming it as a new session on the account chosen,
-attached to at once; since the TUI cannot tell two accounts' organizations
+attached to at once, unless `esc` closed the picker first: then the session
+runs on unattached, selected, and the move ends *moved api to #13
+home@example.com; it runs there, and ⏎ attaches to it*; since the TUI cannot tell two accounts' organizations
 apart, it says the cost itself, above the list, *rota cannot tell whether
 #13 is in the same organization: Claude Code keeps Claude's earlier thinking
 to the organization it was written in with Sonnet 5.5, Haiku 5.5 and Fable

@@ -72,8 +72,9 @@ type sessionsMove struct {
 	// what is being moved where while a move is out.
 	ask    overlay
 	moving string
-	// leg is where a session's first, unconfirmed Move stands, which esc
-	// and that Move's command settle between them (sessionsMoveOut…).
+	// leg is where a session's first, unconfirmed Move, or a
+	// conversation's Create, stands, which esc and that call's command
+	// settle between them (sessionsMoveOut…).
 	leg atomic.Int32
 	// noted is the account whose cost note the last View drew whole: a
 	// conversation moves only there (R12). top is the first account row
@@ -86,10 +87,12 @@ type sessionsMove struct {
 	missed                int
 }
 
-// Where a session's unconfirmed Move stands: none out; out; given up on
-// by esc, so a confirm it is answered with is said in a toast; or
-// answered with a confirm the picker is about to ask, which esc then
-// waits for.
+// Where a session's unconfirmed Move, or a conversation's Create, stands:
+// none out; out; given up on by esc, so a confirm the Move is answered
+// with is said in a toast, and the session the Create starts is not
+// attached to (the person left; N5); or answered, with a confirm the
+// picker is about to ask or a session the tab is about to attach to,
+// which esc then waits for.
 const (
 	sessionsMoveNone int32 = iota
 	sessionsMoveOut
@@ -282,8 +285,9 @@ func (o *sessionsMove) key(msg tea.KeyPressMsg) tea.Cmd {
 		o.closed = true
 	case key.Matches(msg, k.Close):
 		// An unconfirmed Move already answered with a confirm is about to
-		// be asked here, so esc waits for it; one still out is given up
-		// on, and its command says how it ended.
+		// be asked here, and a Create already answered is about to be
+		// attached to, so esc waits for it; one still out is given up on,
+		// and its command says how it ended.
 		switch o.leg.Load() {
 		case sessionsMoveAsked:
 		case sessionsMoveOut:
@@ -331,12 +335,19 @@ func (o *sessionsMove) send(confirm bool) tea.Cmd {
 	if c := o.row.C; c != nil {
 		n := NewSession{Account: id, Resume: c.ID, Cwd: c.Dir, Cols: cols, Rows: rows}
 		store := b.Defaults().Store
+		o.leg.Store(sessionsMoveOut)
 		return o.e.callOr(sessionsMoveCreate, func(ctx context.Context) tea.Msg {
 			s, started, err := b.Create(ctx, n)
 			if err != nil {
 				return failed(err)
 			}
-			msgs := []tea.Msg{sessionChangedMsg{Session: s, Attach: true, Said: said}}
+			// Esc gave the picker up while the Create was out: the person
+			// left, so the session runs on unattached, and is said once.
+			change := sessionChangedMsg{Session: s, Attach: true, Said: said}
+			if !o.leg.CompareAndSwap(sessionsMoveOut, sessionsMoveAsked) {
+				change.Attach, change.Said = false, said+"; it runs there, and ⏎ attaches to it"
+			}
+			msgs := []tea.Msg{change}
 			if started {
 				msgs = append(msgs, toastMsg{Text: sessionsStarted(store), Level: levelInfo})
 			}
