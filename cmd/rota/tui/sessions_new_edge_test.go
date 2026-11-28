@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -31,6 +32,9 @@ func TestAGoneAccountSendsNothing(t *testing.T) {
 	without := sessionsNewListing()
 	without.Accounts, without.Default = without.Accounts[1:], 13
 	run(t, h, listingMsg{Listing: without})
+	if l := ansi.Strip(sessionsNewStartLine(h)); !strings.Contains(l, "account 12 is gone (removed elsewhere)") {
+		t.Errorf("before enter, beside Start: %q", l)
+	}
 	run(t, h, press("enter")...)
 	if got := f.calls(); len(got) != 0 {
 		t.Fatalf("a gone account was sent: %v", got)
@@ -140,6 +144,51 @@ func TestAPasteReachesOnlyTheFocusedField(t *testing.T) {
 	run(t, h, tea.PasteMsg{Content: "nm"})
 	if fm := h.form(); fm.folder.Value() != "/home/me/api/p" || fm.name.Value() != "nm" {
 		t.Errorf("pastes: folder %q name %q", fm.folder.Value(), fm.name.Value())
+	}
+}
+
+// A folder pasted with its line break loses it; a space typed at its end
+// is sent as typed.
+func TestAPastedFolderDropsItsLineBreak(t *testing.T) {
+	f := &fakeSessions{Def: Defaults{Cwd: "/home/me"}, CreateFn: sessionsNewStarts}
+	h := sessionsNewOpen(t, f, sessionsNewListing(), nil)
+	run(t, h, press("tab")...)
+	for _, end := range []string{"\r\n", "\n", "\r", ""} {
+		run(t, h, press("ctrl+a", "ctrl+k")...)
+		run(t, h, tea.PasteMsg{Content: "/srv/a b" + end})
+		if got := h.form().folder.Value(); got != "/srv/a b" {
+			t.Errorf("pasted with %q, the folder is %q", end, got)
+		}
+	}
+	run(t, h, press("ctrl+a", "ctrl+k", "/", "x", "space")...)
+	sessionsNewTo(t, h, sessionsNewStart)
+	run(t, h, press("enter")...)
+	if got := sessionsNewCreated(f); len(got) != 1 || got[0].Cwd != "/x " {
+		t.Errorf("sent %+v, want the folder as typed, %q", got, "/x ")
+	}
+}
+
+// A create cut by its deadline may still start on the daemon, and says
+// so; one cancelled does not.
+func TestACutCreateSaysItMayHaveStarted(t *testing.T) {
+	const hint = "it may have started, and the list shows it if it did"
+	for _, c := range []struct {
+		err  error
+		hint bool
+	}{
+		{context.DeadlineExceeded, true},
+		{fmt.Errorf("no answer: %w", context.DeadlineExceeded), true},
+		{context.Canceled, false},
+	} {
+		f := &fakeSessions{Def: Defaults{Cwd: "/home/me"},
+			CreateFn: func(context.Context, NewSession) (client.Session, bool, error) { return client.Session{}, false, c.err }}
+		h := sessionsNewOpen(t, f, sessionsNewListing(), nil)
+		sessionsNewTo(t, h, sessionsNewStart)
+		run(t, h, press("enter")...)
+		l := ansi.Strip(sessionsNewStartLine(h))
+		if !strings.Contains(l, c.err.Error()) || strings.Contains(l, hint) != c.hint {
+			t.Errorf("%v: beside Start %q (the hint wanted: %v)", c.err, l, c.hint)
+		}
 	}
 }
 

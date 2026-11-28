@@ -361,6 +361,12 @@ func (f *sessionsNewForm) Update(msg tea.Msg) (overlay, tea.Cmd) {
 		return f, f.key(msg)
 	case tea.PasteMsg:
 		if in := f.input(); in != nil && f.Typing() {
+			if f.at == sessionsNewFolder {
+				// A path copied from a terminal comes with its line
+				// break, which the field would keep as a space and the
+				// server would refuse. A space typed stays as typed.
+				msg.Content = strings.TrimRight(msg.Content, "\r\n")
+			}
 			*in, _ = in.Update(msg)
 		}
 	}
