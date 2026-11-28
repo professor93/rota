@@ -1069,11 +1069,16 @@ with no `ROTA_CLAUDE_HOME`), and `CLAUDE_CONFIG_DIR` elsewhere. So are the
 proxy and CA variables `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`,
 `http_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`, `no_proxy`,
 `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`, each only when
-`install` finds it set, an empty one too, exactly as it had it, so the daemon
-and the CLIs it holds reach the API as the shell that installed it did;
-with any of them the file is written readable by its owner alone, since a
-proxy URL can hold a password, and `install` says one more line naming them,
-never their values. With none set the unit is as it was. Nothing else of
+`install` finds it set, an empty one too, exactly as it had it, so the daemon's
+own refreshes, usage readings and model lists reach the API as the shell that
+installed it did. A CLI the daemon holds is launched as any CLI is, with the
+proxy and certificate variables a launch drops taken out: only `NO_PROXY` and
+`no_proxy` reach it, and its proxy is the one in Claude Code's own settings,
+`env` in its `settings.json`. With any of them the file is written readable by
+its owner alone, since a proxy URL can hold a password, and `install` says one
+more line naming them, never their values; the daemon's environment still
+shows them to your own user, in `launchctl print` or `/proc`. With none set
+the unit is as it was. Nothing else of
 that environment is. A supervisor does not pass `ROTA_TOKEN`, so a daemon
 that opens a TCP port wants `auth.token_file` or `[[users]]` in
 `server.toml`; the control socket needs no token. The systemd unit has

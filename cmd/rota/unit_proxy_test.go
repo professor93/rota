@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	rota "github.com/professor93/rota/lib"
 )
 
 // The proxy and CA variables an install's environment sets are carried to
@@ -164,5 +166,54 @@ func TestTheUnitFileIsPrivateWhenItCarriesAProxy(t *testing.T) {
 	}
 	if got := mode(plain); got != 0o600 {
 		t.Errorf("a private file rewritten with none carried is %v, want it left 0600", got)
+	}
+}
+
+// A CLI the daemon holds is launched as any CLI is: of the variables a unit
+// carries, only NO_PROXY and no_proxy reach it, whatever the daemon itself
+// has. Its proxy is the one in Claude Code's own settings. So a unit that
+// carries a proxy changes what the daemon reaches, never what a held CLI is
+// given.
+func TestAHeldCLIGetsNoCarriedProxyButTheNoProxyList(t *testing.T) {
+	daemon := []string{"PATH=/usr/bin"}
+	for _, k := range carriedVars {
+		daemon = append(daemon, k+"=http://proxy.corp:3128")
+	}
+	p, err := rota.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := p.Launch(&rota.Account{ID: 1, Provider: "claude", Token: rota.Token{Access: "t"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range rota.Environ(daemon, cmd) {
+		k, _, _ := strings.Cut(e, "=")
+		seen[k] = true
+	}
+	for _, k := range carriedVars {
+		keeps := k == "NO_PROXY" || k == "no_proxy"
+		if keeps && !seen[k] {
+			t.Errorf("a held CLI lost %s", k)
+		}
+		if !keeps && seen[k] {
+			t.Errorf("a held CLI is given %s, which a launch drops", k)
+		}
+	}
+	if !seen["PATH"] {
+		t.Error("a held CLI lost PATH")
+	}
+}
+
+// A carriage return in a value stays one line of the unit, written as \r,
+// as a newline is.
+func TestTheUnitWritesControlCharactersEscaped(t *testing.T) {
+	got := systemdUnit("/u/rota", "/s/.rota", []string{"PATH=/p", "HTTPS_PROXY=http://h\r\nInjected=1\r"})
+	if !strings.Contains(got, `Environment="HTTPS_PROXY=http://h\r\nInjected=1\r"`+"\n") {
+		t.Errorf("unit:\n%q", got)
+	}
+	if strings.Contains(got, "\r") {
+		t.Errorf("a raw carriage return in:\n%q", got)
 	}
 }
