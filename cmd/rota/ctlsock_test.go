@@ -36,11 +36,18 @@ import (
 // over a new connection each time, and prints the status it was answered.
 // The body is not JSON, so a caller allowed to change things is answered by
 // the route itself, 400, and a watcher by the guard, 403; nothing is started.
+// Then it attaches to ctlProbeID and prints that status too, and "self" when
+// it was refused as an attach inside the session it is to, "-" otherwise: a
+// caller outside is told there is no such terminal, 404, and one inside it
+// is refused by the loop guard, 409.
 func init() {
 	if os.Getenv("ROTA_CTL_PROBE") == "1" {
 		os.Exit(ctlProbe(os.Stdin, os.Stdout, os.Getenv("ROTA_CTL_SOCK")))
 	}
 }
+
+// ctlProbeID is the held session the probe is placed in, and attaches to.
+const ctlProbeID = "00000000000000c7"
 
 func ctlProbe(in io.Reader, out io.Writer, sock string) int {
 	lines := bufio.NewScanner(in)
@@ -51,7 +58,17 @@ func ctlProbe(in io.Reader, out io.Writer, sock string) int {
 			code = resp.StatusCode
 			resp.Body.Close()
 		}
-		fmt.Fprintln(out, code)
+		ws, self := 0, "-"
+		resp, err = ctlClient(sock).Get("http://rota/v1/terminals/" + ctlProbeID + "/ws")
+		if err == nil {
+			ws = resp.StatusCode
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if strings.Contains(string(body), fmt.Sprintf(ctlSelfRefusal, ctlProbeID)) {
+				self = "self"
+			}
+		}
+		fmt.Fprintln(out, code, ws, self)
 	}
 	return 0
 }
@@ -193,17 +210,17 @@ func TestACallerInsideAHeldSessionOnlyWatches(t *testing.T) {
 		return answers.Text()
 	}
 
-	if got := probe(); got != "400" {
-		t.Fatalf("the probe outside every held session was answered %s, want the route's own 400", got)
+	if got := probe(); got != "400 404 -" {
+		t.Fatalf("the probe outside every held session was answered %s, want the route's own 400, and 404 to its attach", got)
 	}
 
-	dir := holdwire.Dir(terminals, "00000000000000c7")
+	dir := holdwire.Dir(terminals, ctlProbeID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	record := func(holder, child int) {
 		t.Helper()
-		m := &holdwire.Meta{ID: "00000000000000c7", Kind: holdwire.KindAccount, Account: 1, Provider: "claude",
+		m := &holdwire.Meta{ID: ctlProbeID, Kind: holdwire.KindAccount, Account: 1, Provider: "claude",
 			HolderPID: holder, ChildPID: child, Protocol: holdwire.Major, Version: wire.Version, Started: time.Now()}
 		if err := holdwire.WriteMeta(dir, m); err != nil {
 			t.Fatal(err)
@@ -215,19 +232,21 @@ func TestACallerInsideAHeldSessionOnlyWatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(release)
-	if got := probe(); got != "403" {
-		t.Fatalf("the probe as a held session's child was answered %s, want 403", got)
+	// Inside the session, its attach to it is refused as a loop, which
+	// only the connection's placement can tell.
+	if got := probe(); got != "403 409 self" {
+		t.Fatalf("the probe as a held session's child was answered %s, want 403, and 409 as inside it", got)
 	}
 	// The holder's own session counts the same.
 	record(pid, 0)
-	if got := probe(); got != "403" {
-		t.Fatalf("the probe as a held session's holder was answered %s, want 403", got)
+	if got := probe(); got != "403 409 self" {
+		t.Fatalf("the probe as a held session's holder was answered %s, want 403, and 409 as inside it", got)
 	}
 	// A record nobody holds is a session that has stopped, and nothing
 	// running is inside it.
 	release()
-	if got := probe(); got != "400" {
-		t.Fatalf("the probe named by a stopped record was answered %s, want 400", got)
+	if got := probe(); !strings.HasPrefix(got, "400 ") || strings.HasSuffix(got, " self") {
+		t.Fatalf("the probe named by a stopped record was answered %s, want 400, and its attach not refused as inside", got)
 	}
 }
 
@@ -262,6 +281,15 @@ func TestCtlHandlerChoosesByTheConnection(t *testing.T) {
 		if got := post(c.ctx); got != c.want {
 			t.Errorf("%s is answered %d, want %d", c.what, got, c.want)
 		}
+	}
+	// An attach that would loop is refused before either principal is
+	// asked (ctlLoops): here, one made inside the session it is to.
+	inside := context.WithValue(may(false), ctlInsideKey{}, func() string { return "00000000000000c7" })
+	r := httptest.NewRequest("GET", "/v1/terminals/00000000000000c7/ws", nil).WithContext(inside)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "you are inside 00000000000000c7; attaching to it would feed it its own output") {
+		t.Errorf("an attach inside the session it is to is answered %d %q, want the loop's 409", w.Code, w.Body)
 	}
 }
 

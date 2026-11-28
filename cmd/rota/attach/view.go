@@ -275,7 +275,7 @@ func (v *view) flush() bool {
 	drew := false
 	if v.screen != nil && shown > 0 {
 		row, col := v.screen.Cursor()
-		x, y := viewport(v.sessCols, v.sessRows, v.winCols, v.winRows, row-1, col-1, v.x)
+		x, y := viewport(v.sessCols, v.sessRows, v.winCols, v.winRows, row-1, col-1, v.screen.LastDrawn(), v.x)
 		var ok bool
 		if w, ok = v.screen.Crop(x, y, v.winCols, shown); ok {
 			v.x, drew = x, true

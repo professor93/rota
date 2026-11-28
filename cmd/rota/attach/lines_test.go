@@ -118,6 +118,33 @@ func TestTheCopyIsFixed(t *testing.T) {
 	if got, want := cropNote("a\x1bb", 0x1c, 100, 30, 40, 12), `rota: Ctrl-\ z fits; a b is 100x30, this window 40x12`; got != want {
 		t.Errorf("cropNote of a dirty name:\n got %q\nwant %q", got, want)
 	}
+	// A long name is cut to what the row has room for, so the sizes after
+	// it still show; on a window too narrow for the note it keeps a letter
+	// and the cut, and the row then shows as much of the size as fits.
+	long := "a-session-named-at-great-length-for-a-phone"
+	for _, c := range []struct {
+		cols int
+		want string
+	}{
+		{120, `rota: Ctrl-\ z fits; ` + long + ` is 100x30, this window 120x12`},
+		{80, `rota: Ctrl-\ z fits; a-session-named-at-great-le... is 100x30, this window 80x12`},
+		{40, `rota: Ctrl-\ z fits; a... is 100x30, this window 40x12`},
+	} {
+		got := cropNote(long, 0x1c, 100, 30, c.cols, 12)
+		if got != c.want {
+			t.Errorf("cropNote of a long name at %d:\n got %q\nwant %q", c.cols, got, c.want)
+		}
+		if w := ansi.StringWidth(got); c.cols >= 80 && w > c.cols {
+			t.Errorf("cropNote at %d is %d cells: %q", c.cols, w, got)
+		}
+	}
+	if got := ansi.Strip(string(drawRow(12, cropNote(long, 0x1c, 100, 30, 40, 12), 40))); !strings.Contains(got, "100x30") {
+		t.Errorf("a long name pushed the size off a 40-cell crop note: %q", got)
+	}
+	// A name of a few letters is never cut, however narrow the window.
+	if got, want := cropNote("docs", 0x1c, 100, 30, 20, 12), `rota: Ctrl-\ z fits; docs is 100x30, this window 20x12`; got != want {
+		t.Errorf("cropNote of a short name on a narrow window:\n got %q\nwant %q", got, want)
+	}
 	// On a 40-cell phone the row it is drawn in still says how to fit, and
 	// the session's size.
 	if got := ansi.Strip(string(drawRow(12, cropNote("api", 0x1c, 100, 30, 40, 12), 40))); !strings.Contains(got, `Ctrl-\ z fits`) || !strings.Contains(got, "100x30") {
@@ -165,11 +192,12 @@ func TestAHintRowKeepsWholeItems(t *testing.T) {
 // draw two cells wide, so a row drawn to the last column never wraps.
 func TestWhatIsDrawnIsASCII(t *testing.T) {
 	drawn := map[string]string{
-		"hintRow":  hintRow(0x1c, 200),
-		"cropNote": cropNote("api", 0x1c, 100, 30, 40, 12),
-		"helpCard": strings.Join(helpCard(0x1c, true), "\n"),
-		"drawRow":  string(drawRow(24, hintRow(0x1c, 80), 80)),
-		"drawCard": string(drawCard(helpCard(0x1c, true), 80, 24)),
+		"hintRow":      hintRow(0x1c, 200),
+		"cropNote":     cropNote("api", 0x1c, 100, 30, 40, 12),
+		"cropNote cut": cropNote("a-session-named-at-great-length", 0x1c, 100, 30, 60, 12),
+		"helpCard":     strings.Join(helpCard(0x1c, true), "\n"),
+		"drawRow":      string(drawRow(24, hintRow(0x1c, 80), 80)),
+		"drawCard":     string(drawCard(helpCard(0x1c, true), 80, 24)),
 	}
 	for what, s := range drawn {
 		for i := 0; i < len(s); i++ {

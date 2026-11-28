@@ -124,10 +124,33 @@ func helpCard(key byte, teach bool) []string {
 // row still says it, then how big each is.
 //
 //	rota: Ctrl-\ z fits; api is 100x30, this window 40x12
+//
+// A name too long for the row is cut, ending in "...", so the sizes after it
+// still show: to what the row has room for, and never to fewer than
+// cropNameMin cells, so a window too narrow for the whole note keeps a
+// name's first letter and as much of the session's size as fits. The rest
+// is cut where the row ends. "..." and not an ellipsis, since what this
+// package draws is ASCII.
 func cropNote(name string, key byte, sessCols, sessRows, winCols, winRows int) string {
-	return fmt.Sprintf("rota: %s z fits; %s is %dx%d, this window %dx%d",
-		KeyName(key), OneLine(name), sessCols, sessRows, winCols, winRows)
+	note := func(name string) string {
+		return fmt.Sprintf("rota: %s z fits; %s is %dx%d, this window %dx%d",
+			KeyName(key), name, sessCols, sessRows, winCols, winRows)
+	}
+	name = OneLine(name)
+	wide := ansi.StringWidth(name)
+	room := winCols - ansi.StringWidth(note(""))
+	if wide <= room || wide <= cropNameMin {
+		return note(name)
+	}
+	return note(ansi.Truncate(name, max(room, cropNameMin), cropCut))
 }
+
+// cropCut ends a name cropNote cuts, and cropNameMin is the fewest cells it
+// cuts one to: a letter of it and the cut.
+const (
+	cropCut     = "..."
+	cropNameMin = len(cropCut) + 1
+)
 
 // drawRow draws text over row, counted from 1, of a window cols wide: the
 // cursor saved, the row in reverse video holding text cleaned and cut or

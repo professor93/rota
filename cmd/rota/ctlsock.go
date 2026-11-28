@@ -44,14 +44,15 @@ type ctlMayKey struct{}
 // ctlHandler is the control socket's handler: srv's LocalHandler for each of
 // the two principals, chosen per connection by what its context says. A
 // request whose connection says nothing is the watcher's, so a mistake here
-// can only ever take a change away.
+// can only ever take a change away. An attach that would close a loop of
+// held sessions attached into each other is refused first (ctlLoops).
 func ctlHandler(srv *api.Server) nethttp.Handler {
 	control, watch := srv.LocalHandler(&ctlControl), srv.LocalHandler(&ctlWatch)
-	return nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+	return new(ctlLoops).guard(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
 		if may, ok := r.Context().Value(ctlMayKey{}).(func() bool); ok && may() {
 			control.ServeHTTP(w, r)
 			return
 		}
 		watch.ServeHTTP(w, r)
-	})
+	}))
 }

@@ -138,6 +138,28 @@ func TestCropPastTheScreenIsBlank(t *testing.T) {
 	}
 }
 
+// TestLastDrawnIsTheLowestRowWithAnything: a character or a coloured blank
+// counts, the cursor alone does not, and nothing drawn is -1.
+func TestLastDrawnIsTheLowestRowWithAnything(t *testing.T) {
+	s := NewScreen(20, 5)
+	t.Cleanup(s.Close)
+	if got := s.LastDrawn(); got != -1 {
+		t.Errorf("a blank screen's last drawn row is %d, want -1", got)
+	}
+	s.Write([]byte("\x1b[2;3Hhi\x1b[5;1H"))
+	if got := s.LastDrawn(); got != 1 {
+		t.Errorf("last drawn row %d, want 1: the cursor below draws nothing", got)
+	}
+	s.Write([]byte("\x1b[4;10H\x1b[41m \x1b[0m"))
+	if got := s.LastDrawn(); got != 3 {
+		t.Errorf("last drawn row %d, want 3, the coloured blank's", got)
+	}
+	s.Close()
+	if got := s.LastDrawn(); got != -1 {
+		t.Errorf("a closed screen's last drawn row is %d, want -1", got)
+	}
+}
+
 func TestCropWithoutAnEmulatorIsNothing(t *testing.T) {
 	s := NewScreen(20, 5)
 	s.Close()

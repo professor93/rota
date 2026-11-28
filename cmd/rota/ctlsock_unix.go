@@ -88,10 +88,14 @@ func listenCtl(srv *api.Server, terminals string, log *slog.Logger, requests ...
 	}
 	server := newHTTPServer("", h, log)
 	// Who the caller is, is asked once per connection and only when it first
-	// asks for something: the accept loop never waits on the store.
+	// asks for something: the accept loop never waits on the store. Where it
+	// runs says both what it may do and, for an attach, what it would show
+	// itself.
 	server.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		uc, _ := c.(*net.UnixConn)
-		return context.WithValue(ctx, ctlMayKey{}, sync.OnceValue(func() bool { return mayControl(uc, terminals, log) }))
+		place := sync.OnceValues(func() (string, bool) { return ctlPlace(uc, terminals, log) })
+		ctx = context.WithValue(ctx, ctlMayKey{}, func() bool { id, ok := place(); return ok && id == "" })
+		return context.WithValue(ctx, ctlInsideKey{}, func() string { id, _ := place(); return id })
 	}
 	done := make(chan struct{})
 	go func() {
@@ -157,28 +161,29 @@ func (l ownerListener) Accept() (net.Conn, error) {
 	}
 }
 
-// mayControl reports whether the process at the other end of a control
-// socket connection may change anything: whether heldSessionOf places it
-// outside every held session. A peer that cannot be placed may not, and
+// ctlPlace is the held session the process at the other end of a control
+// socket connection runs inside, "" for none, and whether heldSessionOf
+// could place it at all. It may change anything only when it is placed
+// outside every held session: a peer that cannot be placed may not, and
 // nobody can be placed in a store whose records cannot be listed.
-func mayControl(c *net.UnixConn, terminals string, log *slog.Logger) bool {
+func ctlPlace(c *net.UnixConn, terminals string, log *slog.Logger) (inside string, placed bool) {
 	if c == nil {
-		return false
+		return "", false
 	}
 	pid, err := proc.PeerPID(c)
 	if err != nil {
 		log.Debug("a control socket caller that cannot be placed may only watch", "err", err)
-		return false
+		return "", false
 	}
 	switch id, err := heldSessionOf(pid, terminals); {
 	case err != nil:
 		log.Warn("a control socket caller that cannot be placed may only watch", "pid", pid, "err", err)
-		return false
+		return "", false
 	case id != "":
 		log.Debug("a control socket caller inside a held session may only watch", "pid", pid, "terminal", id)
-		return false
+		return id, true
 	}
-	return true
+	return "", true
 }
 
 // maxAncestry is how many of a process's parents heldSessionOf looks at.

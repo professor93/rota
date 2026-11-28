@@ -502,6 +502,111 @@ func TestWatchTypesNothing(t *testing.T) {
 	}
 }
 
+// TestAWatcherIsToldOnce: the first key a watcher types, and it alone, is
+// answered with a note saying keys are not sent. The chord's keys, which
+// are read, and the key that takes a card down, which is dropped for anybody,
+// are not that key; and one who may type is never told.
+func TestAWatcherIsToldOnce(t *testing.T) {
+	const told = "rota: you are watching s-a; keys are not sent"
+	for _, watch := range []bool{true, false} {
+		t.Run(fmt.Sprint(watch), func(t *testing.T) {
+			runKnobs(t)
+			term := runNewTerm(80, 24)
+			src := runNewSrc(runSession("a", 0))
+			l := src.add(runNewLink("a", 80, 24))
+			l.out("hi")
+			done := runAttach(context.Background(), term, src, "a", Options{Watch: watch})
+			runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+			// The help card, and the key that takes it down.
+			term.typ(t, "\x1c?")
+			runWait(t, "the help card", func() bool { return strings.Contains(term.output(), "these keys") })
+			term.typ(t, "q")
+			runWait(t, "the card down", func() bool { return strings.Contains(term.runAfter("these keys"), "\x1b[H\x1b[2J") })
+			time.Sleep(3 * noteFor)
+			if strings.Contains(term.output(), told) {
+				t.Fatalf("told before a key was dropped: %q", term.output())
+			}
+			term.typ(t, "abc")
+			if watch {
+				runWait(t, "the note", func() bool { return strings.Contains(term.output(), told) })
+				runWait(t, "the note gone", func() bool { return strings.Contains(term.runAfter(told), "\x1b[H\x1b[2J") })
+			}
+			term.typ(t, "def")
+			time.Sleep(3 * noteFor)
+			term.typ(t, "\x1cd")
+			runResult(t, done)
+			n := strings.Count(term.output(), told)
+			switch {
+			case watch && n != 1:
+				t.Errorf("a watcher was told %d times, want once", n)
+			case !watch && n != 0:
+				t.Errorf("one who may type was told they watch")
+			}
+			if want := map[bool]string{true: "", false: "abcdef"}[watch]; l.gotTyped() != want {
+				t.Errorf("typed %q, want %q", l.gotTyped(), want)
+			}
+		})
+	}
+}
+
+// TestAWatcherIsNotToldOfWhatItsTerminalSends: a session that turns on
+// focus reports has the watcher's terminal send ESC [ I and ESC [ O, which
+// are dropped and no key, so nobody is told; a letter then is.
+func TestAWatcherIsNotToldOfWhatItsTerminalSends(t *testing.T) {
+	const told = "rota: you are watching s-a; keys are not sent"
+	runKnobs(t)
+	term := runNewTerm(80, 24)
+	src := runNewSrc(runSession("a", 0))
+	l := src.add(runNewLink("a", 80, 24))
+	l.out("hi\x1b[?1004h")
+	done := runAttach(context.Background(), term, src, "a", Options{Watch: true})
+	runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+	for _, s := range []string{"\x1b[I", "\x1b[O", "\x1b[<0;5;5M\x1b[<0;5;5m", "\x1b[M !!", "\x1b]11;rgb:0000/0000/0000\x1b\\",
+		// A reply split across two reads is a reply still.
+		"\x1b]11;rgb:ffff/", "ffff/ffff\x1b\\"} {
+		term.typ(t, s)
+	}
+	time.Sleep(3 * noteFor)
+	if strings.Contains(term.output(), told) {
+		t.Fatalf("told on what the terminal sent by itself: %q", term.output())
+	}
+	term.typ(t, "\x1b[Ia")
+	runWait(t, "the note", func() bool { return strings.Contains(term.output(), told) })
+	term.typ(t, "\x1cd")
+	runResult(t, done)
+	if got := l.gotTyped(); got != "" {
+		t.Errorf("a watcher typed %q", got)
+	}
+}
+
+func TestWhatIsAKeyInAWatchersTyping(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"a", true},
+		{"\x1b", true},          // Escape
+		{"\x1b[", true},         // Alt+[, or a CSI cut short
+		{"\x1b[A", true},        // up
+		{"\x1b[97;5u", true},    // kitty Ctrl+a
+		{"\x1b[I\x1b[O", false}, // focus
+		{"\x1b[<0;5;5M", false}, // SGR mouse
+		{"\x1b[M !!", false},    // X10 mouse
+		{"\x1b[32;5;5M", false}, // urxvt mouse
+		{"\x1b[?62;22c", false}, // DA1 reply
+		{"\x1b[I\r", true},
+		{"", false},
+	} {
+		if got := actionsKeyIn(new(vtscan.ReplyFilter), []byte(c.in)); got != c.want {
+			t.Errorf("actionsKeyIn(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+	var f vtscan.ReplyFilter
+	if actionsKeyIn(&f, []byte("\x1b]11;rgb:ffff/")) || actionsKeyIn(&f, []byte("ffff/ffff\x1b\\")) {
+		t.Error("a reply split in two was taken for a key")
+	}
+}
+
 // TestABlockedSendLeavesTheLoopFree: typing into a CLI that is not reading
 // stalls the send, never the attach: output is still drawn and d still
 // leaves at once, and what was queued behind the stall is abandoned.

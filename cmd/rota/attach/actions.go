@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/professor93/rota/cmd/rota/client"
+	"github.com/professor93/rota/internal/vtscan"
 )
 
 // onEvents does what the person's input means, in its order.
@@ -20,7 +21,19 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 		case actType:
 			// A watcher's keys are dropped here, not refused there, and
 			// nothing is typed but into the session shown and settled.
-			if r.phase == runLive && !r.o.Watch && r.ln != nil && !r.eating {
+			switch {
+			case r.phase != runLive || r.ln == nil || r.eating:
+				// Dropped for anybody: between sessions, or the key that
+				// took a card down.
+			case r.o.Watch:
+				// The first key a watcher types, and only that one, is
+				// told why nothing happens; what their terminal sends on
+				// its own, a focus report or a reply, is no key.
+				if !r.toldWatch && actionsKeyIn(&r.replies, e.bytes) {
+					r.toldWatch = true
+					r.note("rota: you are watching "+OneLine(actionsName(r.sess))+"; keys are not sent", now)
+				}
+			default:
 				l, b := r.ln, e.bytes
 				r.cur.work.do(func() { _ = l.Type(b) })
 			}
@@ -50,6 +63,39 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 		// The chord the hint was for has ended.
 		r.unlay()
 	}
+}
+
+// actionsKeyIn says whether b, typing a watch dropped, holds a key the
+// person pressed: anything left once what their terminal sends by itself is
+// taken out, the replies to queries ReplyFilter knows, and the CSI
+// sequences that are no key, focus and mouse reports and replies with a
+// private marker (chordNotKey), and mouse reports in the older encodings,
+// ESC [ M and three bytes, or a CSI ending in M. A lone ESC, and a CSI cut
+// short, are keys, as the chord types them. f is the attach's own, so a
+// reply split across reads is still a reply.
+func actionsKeyIn(f *vtscan.ReplyFilter, b []byte) bool {
+	b = f.Strip(b)
+	for i := 0; i < len(b); {
+		if b[i] != 0x1b || i+1 >= len(b) || b[i+1] != '[' {
+			return true
+		}
+		j := i + 2
+		if j < len(b) && b[j] == 'M' {
+			i = j + 4
+			continue
+		}
+		for j < len(b) && (b[j] < 0x40 || b[j] > 0x7e) {
+			j++
+		}
+		if j >= len(b) {
+			return true
+		}
+		if !chordNotKey(b[i:j+1]) && b[j] != 'M' {
+			return true
+		}
+		i = j + 1
+	}
+	return false
 }
 
 // act does the chord's second key, on a session shown.
@@ -120,33 +166,44 @@ func (r *runner) onListed(l runListed, now time.Time) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	// Every other one, in the order n or p reaches them from this one; when
+	// this session is no longer in the list, from the first or the last.
 	at := slices.IndexFunc(live, func(s client.Session) bool { return s.ID == r.sess.ID })
-	var next client.Session
-	switch {
-	case at >= 0 && len(live) > 1:
-		next = live[(at+l.dir+len(live))%len(live)]
-	case at < 0 && len(live) > 0:
-		// This session is no longer in the list: the first or the last.
-		next = live[0]
-		if l.dir < 0 {
-			next = live[len(live)-1]
+	var order []client.Session
+	for k := range len(live) {
+		i := k
+		switch {
+		case at >= 0:
+			i = at + l.dir*(k+1)
+		case l.dir < 0:
+			i = -1 - k
 		}
-	default:
+		if s := live[(i%len(live)+len(live))%len(live)]; s.ID != r.sess.ID {
+			order = append(order, s)
+		}
+	}
+	if len(order) == 0 {
 		r.note("rota: no other live session", now)
 		return
 	}
 	r.phase = runSwitching
-	r.target = next
-	r.start(next.ID)
+	r.target, r.targets = order[0], order[1:]
+	r.start(r.target.ID)
 }
 
-// switchFailed keeps the session shown when the next one cannot be opened.
-// The daemon's no is said in a note. A transport that failed is a lost
+// switchFailed takes the next session the daemon refused to open: the one
+// after it is tried, and once every one has been refused the session shown
+// stays, the last no said in a note. A transport that failed is a lost
 // link, since the daemon may be going: the session shown is redialled, or
 // the attach is lost.
 func (r *runner) switchFailed(op runOpened, now time.Time) {
 	if runRefusal(op.err) == nil {
 		r.lose(op.err, now)
+		return
+	}
+	if len(r.targets) > 0 {
+		r.target, r.targets = r.targets[0], r.targets[1:]
+		r.start(r.target.ID)
 		return
 	}
 	r.phase = runLive

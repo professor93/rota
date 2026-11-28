@@ -253,8 +253,9 @@ func TestLeavingDuringASwitchLeaves(t *testing.T) {
 }
 
 // TestAFailedSwitchKeepsTheSession: a session the daemon will not open is
-// said in a note and the one shown stays; a daemon that cannot be reached
-// is a lost link, and redialled.
+// passed over, and with none other to open it is said in a note and the one
+// shown stays; a daemon that cannot be reached is a lost link, and
+// redialled.
 func TestAFailedSwitchKeepsTheSession(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		runKnobs(t)
@@ -274,6 +275,52 @@ func TestAFailedSwitchKeepsTheSession(t *testing.T) {
 		if a.isClosed() && a.late() {
 			t.Error("a was typed into after closing")
 		}
+	})
+	// One refused is passed over for the one after it, both ways, and the
+	// session shown stays only once every other is refused.
+	t.Run("passed over", func(t *testing.T) {
+		runKnobs(t)
+		term := runNewTerm(80, 24)
+		src := runNewSrc(runSession("a", 0), runSession("b", 1), runSession("c", 2), runSession("d", 3))
+		src.add(runNewLink("a", 80, 24))
+		src.add(runNewLink("c", 80, 24))
+		src.add(runNewLink("a", 80, 24))
+		src.setRefuse("b", &client.Refusal{Status: 409, Message: "b loops"})
+		src.setRefuse("d", &client.Refusal{Status: 409, Message: "d loops"})
+		done := runAttach(context.Background(), term, src, "a", Options{})
+		runWait(t, "a opened", func() bool { return len(src.gotOpens()) == 1 })
+		term.typ(t, "\x1cn")
+		runWait(t, "c opened", func() bool { return len(src.gotOpens()) == 3 })
+		// p from c: b refused, then a.
+		term.typ(t, "\x1cp")
+		runWait(t, "a opened again", func() bool { return len(src.gotOpens()) == 5 })
+		if got := strings.Join(src.gotOpens(), " "); got != "a b c b a" {
+			t.Errorf("opened %s, want a b c b a", got)
+		}
+		if strings.Contains(term.output(), "loops") {
+			t.Errorf("a session passed over was said: %q", term.output())
+		}
+		term.typ(t, "\x1cd")
+		if r := runResult(t, done); r.Why != Detached || r.Session.ID != "a" {
+			t.Errorf("Result = %v on %q, want Detached on a", r.Why, r.Session.ID)
+		}
+
+		// Every other refused: the last no is said, and a stays.
+		term2 := runNewTerm(80, 24)
+		src2 := runNewSrc(runSession("a", 0), runSession("b", 1), runSession("c", 2))
+		a := src2.add(runNewLink("a", 80, 24))
+		src2.setRefuse("b", &client.Refusal{Status: 409, Message: "b loops"})
+		src2.setRefuse("c", &client.Refusal{Status: 409, Message: "c loops"})
+		done2 := runAttach(context.Background(), term2, src2, "a", Options{})
+		term2.typ(t, "\x1cn")
+		runWait(t, "the note", func() bool { return strings.Contains(term2.output(), "rota: s-c: c loops") })
+		if got := strings.Join(src2.gotOpens(), " "); got != "a b c" {
+			t.Errorf("opened %s, want a b c", got)
+		}
+		term2.typ(t, "still a")
+		runWait(t, "typing into a", func() bool { return a.gotTyped() == "still a" })
+		term2.typ(t, "\x1cd")
+		runResult(t, done2)
 	})
 	t.Run("daemon gone", func(t *testing.T) {
 		runKnobs(t)
