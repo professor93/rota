@@ -97,3 +97,40 @@ func TestTheRealRunnersRunNothingInsideATest(t *testing.T) {
 		t.Fatalf("claude must not run from a test: %v", err)
 	}
 }
+
+// A sealed item goes the way Claude Code's own delete takes it: the item, then
+// -overflow-a, then -overflow-b. A slot that is not there is fine; an item that
+// will not go stops it there, and a slot that will not go is said as one, after
+// every slot was tried.
+func TestASealedItemGoesWithBothOverflowSlots(t *testing.T) {
+	t.Cleanup(StandIn)
+	t.Setenv("USER", "ann")
+	var asked []string
+	codes := map[string]int{}
+	Security = func(_ context.Context, args ...string) ([]byte, int, error) {
+		svc := args[len(args)-1]
+		asked = append(asked, args[0]+" "+svc)
+		return nil, codes[svc], nil
+	}
+	if got := Overflow("svc"); got != [2]string{"svc-overflow-a", "svc-overflow-b"} {
+		t.Fatal(got)
+	}
+	want := []string{"delete-generic-password svc", "delete-generic-password svc-overflow-a", "delete-generic-password svc-overflow-b"}
+
+	codes["svc-overflow-a"], codes["svc-overflow-b"] = Absent, 0
+	if err := DeleteSealed(context.Background(), "svc"); err != nil || !slices.Equal(asked, want) {
+		t.Fatalf("%v %v", err, asked)
+	}
+
+	asked, codes = nil, map[string]int{"svc": 36}
+	if err := DeleteSealed(context.Background(), "svc"); err == nil || len(asked) != 1 {
+		t.Fatalf("an item that will not go stops it: %v %v", err, asked)
+	}
+
+	asked, codes = nil, map[string]int{"svc-overflow-a": 36}
+	err := DeleteSealed(context.Background(), "svc")
+	var left *OverflowError
+	if !errors.As(err, &left) || left.Service != "svc-overflow-a" || !slices.Equal(asked, want) {
+		t.Fatalf("every slot is tried, and the one left is named: %v %v", err, asked)
+	}
+}
