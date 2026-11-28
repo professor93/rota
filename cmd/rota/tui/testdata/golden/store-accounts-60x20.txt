@@ -1,4 +1,4 @@
- rota   Accounts  Ask                           ○ no daemon
+ rota   Accounts  Sessions  Ask  Services       ○ no daemon
 #   account       5h               reset     state
 1   work@exampl…  ▕█████░│░▏  62%  1h 3m     ok
 2   home@exampl…  ▕█░░░░░░░▏  12%  4h 10m    ok

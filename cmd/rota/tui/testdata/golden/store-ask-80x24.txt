@@ -1,4 +1,4 @@
- rota   Accounts  Ask                                               ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
 > what is 2+2? check it in a shell
 Let me check.
 · tool Bash

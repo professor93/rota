@@ -1,4 +1,4 @@
- [1mrota[m   [4;4mA[m[4;4mc[m[4;4mc[m[4;4mo[m[4;4mu[m[4;4mn[m[4;4mt[m[4;4ms[m  Ask                                               ○ no daemon
+ [1mrota[m   [4;4mA[m[4;4mc[m[4;4mc[m[4;4mo[m[4;4mu[m[4;4mn[m[4;4mt[m[4;4ms[m  Sessions  Ask  Services                           ○ no daemon
 #   account         5h               7d               reset     state
 [7m1   work@example.…[m  ▕█████[2m░[m│[2m░[m▏  62%  ▕██[2m░░░░[m│[2m░[m▏  21%  1h 3m     ok
 2   home@example.…  ▕█[2m░░░░░░░[m▏  12%  ▕█[2m░░░░░░░[m▏   7%  4h 10m    ok

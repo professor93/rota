@@ -10,8 +10,8 @@ account still under its usage threshold, and moves on to the next when one
 is spent. It is not a proxy: nothing is intercepted, nothing impersonated,
 and the SDK and the server packages have **zero third-party dependencies**;
 the `rota` program uses Bubble Tea, Lip Gloss and Bubbles (with
-colorprofile) for its TUI, x/vt (with ultraviolet and x/ansi), x/crypto/ssh,
-cancelreader and x/sys.
+colorprofile) for its TUI, rsc.io/qr v0.2.0 for an invite's QR code there,
+x/vt (with ultraviolet and x/ansi), x/crypto/ssh, cancelreader and x/sys.
 
 **The name.** A rota is a roster: the list that says whose turn it is.
 This one is a rota of accounts — each takes its turn until it is spent,
@@ -75,7 +75,9 @@ conversations `--resume` could pick up.
 Bare `rota` on a terminal, on Linux or macOS, opens a TUI: every account's
 usage against its own threshold, the queue and every `rota set` setting,
 adding an account or signing a dead one in again without another terminal,
-Enter to open an account's CLI, and an Ask tab. It is answered by rota's own
+Enter to open an account's CLI, an Ask tab, a Sessions tab that previews,
+attaches to, resumes and moves the daemon's held sessions, and a Services
+tab over the daemon itself. It is answered by rota's own
 API inside the same process, which opens no port: only a one-time login
 page, when asked for, listens on the address you pick. `ssh` to the daemon
 opens the same TUI, allowed what the key's user may do. Anywhere else, bare
