@@ -117,7 +117,7 @@ func TestEnterOpensAHeldSessionWhenADaemonRuns(t *testing.T) {
 		{name: "ended badly", end: AttachEnd{Session: "api", Code: 3},
 			want: []toastMsg{{Text: "session api ended (exit 3)", Level: levelWarn}}},
 		{name: "no exit code", end: AttachEnd{Session: "api", Code: -1},
-			want: []toastMsg{{Text: "session api ended with no exit code", Level: levelWarn}}},
+			want: []toastMsg{{Text: "session api was interrupted", Level: levelWarn}}},
 		// Over SSH the attach's own last line goes to the daemon's stderr,
 		// so the TUI says why it was lost itself, once.
 		{name: "lost", end: AttachEnd{Session: "api", Err: errors.New("lost api: the daemon went; rota run --attach api tries again")},

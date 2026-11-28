@@ -23,8 +23,9 @@ import (
 // Nil means no daemon can be reached.
 //
 // Attach makes phase 2's attach to a session on c, the command to hand the
-// terminal to; watch attaches without the keyboard. Nil means attaching is
-// not offered here.
+// terminal to; watch attaches without the keyboard. An error refuses the
+// attach before the terminal is handed over, so nothing blinks: a server
+// with no place left for it, say. Nil means attaching is not offered here.
 //
 // Env is the caller's environment, filtered as `rota run --detach` filters
 // it, which a session starts, resumes or moves with in place of the
@@ -35,7 +36,7 @@ import (
 type SessionsConfig struct {
 	API      *http.Client
 	Dial     func(start bool) (c *client.Client, started bool, err error)
-	Attach   func(c *client.Client, id string, watch bool) Attachment
+	Attach   func(c *client.Client, id string, watch bool) (Attachment, error)
 	Env      func() []string
 	Defaults Defaults
 }
@@ -221,7 +222,11 @@ func (b *sessionsClient) Attach(id string, watch bool) (Attachment, error) {
 	if err != nil {
 		return nil, err
 	}
-	return b.cfg.Attach(c, id, watch), nil
+	a, err := b.cfg.Attach(c, id, watch)
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 func (b *sessionsClient) Defaults() Defaults { return b.cfg.Defaults }

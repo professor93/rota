@@ -92,7 +92,7 @@ func TestLocalAttachCreatesAndAttaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the attach ran %v; it said %q", err, said.String())
 	}
-	if res := x.(tuiAttach).Result(); res.Why != attach.Detached {
+	if res := x.(*tuiAttached).cmd.Result(); res.Why != attach.Detached {
 		t.Fatalf("the attach ended %+v, want Detached", res)
 	}
 

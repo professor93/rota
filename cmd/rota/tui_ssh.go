@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -36,45 +34,64 @@ var sshStartTUI = tui.Run
 // where an Ask with no folder of its own runs (R25). Nothing on that
 // machine is the person's: no rota is run on a terminal of its own and no
 // browser opened there (Exec and OpenURL are nil). ⏎ on an account opens a
-// held session and attaches to it on the channel (sshAttacher). A login
-// put aside and never finished is said on the way out, with where it is
-// finished.
-func sshTUI(ctx context.Context, s sshd.TUISession) error { return sshTUIIn(ctx, s, false) }
-
-// sshTUIFor is the TUI of a daemon that confines its runs to roots ([runs]
-// roots), as sshOptions hands it to the SSH server. With roots, an Ask with
-// no folder of its own sends none, and the API runs it in the first root,
-// where it would refuse the home; with none it is sshTUI.
-func sshTUIFor(roots []string) func(ctx context.Context, s sshd.TUISession) error {
-	if len(roots) == 0 {
-		return sshTUI
-	}
-	return func(ctx context.Context, s sshd.TUISession) error { return sshTUIIn(ctx, s, true) }
+// held session and attaches to it on the channel (sshAttacher). The
+// Sessions and Services tabs reach the daemon it runs in as the person
+// (sshTUIBackends). A login put aside and never finished is said on the
+// way out, with where it is finished.
+//
+// The SSH server is handed sshTUIFor, told its store. sshTUI is that TUI
+// for a daemon with no roots, on the store this process names: a seam the
+// tests open directly, never the server. It drops daemonStore's error,
+// since a test's store is always named.
+func sshTUI(ctx context.Context, s sshd.TUISession) error {
+	home, terminals, _ := daemonStore()
+	return sshTUIIn(ctx, s, false, home, terminals)
 }
 
-// sshTUIIn is sshTUI, its Ask sending no folder of its own when confined.
-func sshTUIIn(ctx context.Context, s sshd.TUISession, confined bool) error {
+// sshTUIFor is the TUI of the daemon whose store is home, with its
+// terminals folder, as sshOptions hands it to the SSH server. A daemon that
+// confines its runs to roots ([runs] roots) sends no folder of its own for
+// an Ask, nor for a new session, and the API runs it in the first root,
+// where it would refuse the home.
+func sshTUIFor(roots []string, home, terminals string) func(ctx context.Context, s sshd.TUISession) error {
+	confined := len(roots) > 0
+	return func(ctx context.Context, s sshd.TUISession) error {
+		return sshTUIIn(ctx, s, confined, home, terminals)
+	}
+}
+
+// sshTUIIn is sshTUI on the store at store, its Ask and its new sessions
+// sending no folder of their own when confined.
+func sshTUIIn(ctx context.Context, s sshd.TUISession, confined bool, store, terminals string) error {
 	host, _ := os.Hostname()
 	home := ""
 	if !confined {
 		home, _ = os.UserHomeDir()
 	}
+	// The channel's sizes are read here, and handed on to the TUI: the
+	// Sessions tab's attaches follow them too.
+	stopWin := make(chan struct{})
+	defer close(stopWin)
+	win, sizes := tuiSessionsWatch(stopWin, s.Cols, s.Rows, s.Resize)
 	b := tui.NewHTTP(s.Client.HTTP(), "http://rota")
-	at := &sshAttacher{s: s, who: b.Who}
+	at := &sshAttacher{s: s, who: b.Who, terminals: terminals, win: win}
 	defer at.release()
+	sessions, services := sshTUIBackends(s, store, terminals, host, home, at)
 	res, err := sshStartTUI(ctx, tui.Options{
-		Backend: b,
-		In:      s.In,
-		Out:     sshNewlines{s.Out},
-		Env:     s.Env,
-		Cols:    s.Cols,
-		Rows:    s.Rows,
-		Resize:  s.Resize,
-		Remote:  true,
-		Host:    host,
-		Cwd:     home,
-		Daemon:  sshDaemon(s.Client),
-		Attach:  at.attach,
+		Backend:  b,
+		Sessions: sessions,
+		Services: services,
+		In:       s.In,
+		Out:      sshNewlines{s.Out},
+		Env:      s.Env,
+		Cols:     s.Cols,
+		Rows:     s.Rows,
+		Resize:   sizes,
+		Remote:   true,
+		Host:     host,
+		Cwd:      home,
+		Daemon:   sshDaemon(s.Client),
+		Attach:   at.attach,
 	})
 	if l := res.Pending; l != nil {
 		// As the local TUI says it (R18), and where: the login is parked in
@@ -104,7 +121,7 @@ func sshTUIIn(ctx context.Context, s sshd.TUISession, confined bool) error {
 // bare newlines. The channel has no pty in between and the person's own
 // terminal is raw, so here each newline gains its return, as a pty's
 // ONLCR would give it. An attach writes to the channel itself
-// (sshAttached.SetStdout): a session's bytes reach the screen as they are.
+// (tuiAttached.SetStdout): a session's bytes reach the screen as they are.
 type sshNewlines struct{ w io.Writer }
 
 func (o sshNewlines) Write(p []byte) (int, error) {
@@ -142,8 +159,10 @@ func sshDaemon(c *rotaclient.Client) func(ctx context.Context) tui.Daemon {
 // `ssh host attach` does, and gives it back when it ends; one never run
 // gives it back when the TUI ends, and one taken after that at once.
 type sshAttacher struct {
-	s   sshd.TUISession
-	who func(ctx context.Context) (tui.Principal, error)
+	s         sshd.TUISession
+	who       func(ctx context.Context) (tui.Principal, error)
+	terminals string             // the daemon's terminals folder
+	win       *tuiSessionsWindow // the channel's window, for the Sessions tab's attaches; sshTUIIn always sets it
 
 	mu       sync.Mutex
 	gives    []func()
@@ -236,26 +255,37 @@ func (a *sshAttacher) release() {
 	}
 }
 
-// command is the attach to the session id on the channel: the server's
-// chord, the first-attach card for a person not yet shown it, the replies
-// the TUI's own queries still owe dropped (Settle), and a watch for a
-// person who may only watch, whose keys are dropped here. give is its
-// place, given back once it has run.
-func (a *sshAttacher) command(id string, watch bool, size func() (cols, rows int), resized <-chan struct{}, give func()) *sshAttached {
-	x := &sshAttached{give: give}
-	x.o = attach.Options{
-		Key:    a.s.Key,
-		Watch:  watch,
-		Settle: true,
-		Teach:  a.s.Taught,
-		// The way back is the SSH server's own, as an SSH attach's last line
-		// says it: what is typed after `ssh -t host`, the session's id for a
-		// name a shell would change or no name finds.
-		Again: func(w string) string { return "attach " + attach.SSHWord(x.session(), w) },
-	}
-	x.cmd = attach.Command(a.s.Client, id, x.o)
-	x.cmd.SetWindow(size, resized)
+// command is Accounts' attach to the session id on the channel, as
+// heldAttach makes every one (I10): the server's chord, the first-attach
+// card for a person not yet shown it, the replies the TUI's own queries
+// still owe dropped (Settle), and a watch for a person who may only watch,
+// whose keys are dropped here. It follows the window the TUI hands it.
+// give is its place, taken already, and given back once it has run.
+func (a *sshAttacher) command(id string, watch bool, size func() (cols, rows int), resized <-chan struct{}, give func()) *tuiAttached {
+	x := heldAttach(a.s.Client, id, a.terminals, watch, &a.s).(*tuiAttached)
+	x.SetWindow(size, resized)
+	x.open = func() (func(), error) { return give, nil }
 	return x
+}
+
+// held is the Sessions tab's attach to the session id on c, the person's
+// client: heldAttach's. It takes one of the server's places now, before
+// the terminal is handed over, so a server with none left refuses it with
+// its own sentence and nothing on the screen moves. The place is given back
+// once the attach has run, or, never run, when the TUI ends (release).
+// While it runs it follows the channel's window.
+func (a *sshAttacher) held(c *rotaclient.Client, id string, watch bool) (tui.Attachment, error) {
+	give, err := a.place()
+	if err != nil {
+		return nil, err
+	}
+	x := heldAttach(c, id, a.terminals, watch, &a.s).(*tuiAttached)
+	x.open = func() (func(), error) {
+		resized, stop := a.win.watch()
+		x.SetWindow(a.win.size, resized)
+		return func() { stop(); give() }, nil
+	}
+	return x, nil
 }
 
 // sshSize is the size a session starts at: the window's, or the channel's
@@ -276,71 +306,4 @@ func sshSize(size func() (cols, rows int), s sshd.TUISession) (cols, rows uint16
 		return uint16(min(n, most))
 	}
 	return hold(c, 120, holdwire.MaxCols), hold(r, 40, holdwire.MaxRows)
-}
-
-// sshAttached is an attach on the channel as the TUI hands the terminal to
-// it (tui.Attached). Bubble Tea gives it the daemon's stderr, which is not
-// the person's: the line the attach ends with is said in Ended instead,
-// for the TUI to show.
-type sshAttached struct {
-	cmd  *attach.Cmd
-	o    attach.Options
-	give func()
-}
-
-// SetStdin is the channel's one reader, which the attach receives from and
-// never reads (attach.Cmd.SetStdin).
-func (x *sshAttached) SetStdin(r io.Reader) { x.cmd.SetStdin(r) }
-
-// SetStdout is the person's screen. The TUI's own, which adds a return to
-// each newline, is the channel's beneath it: a session's bytes reach the
-// screen as they are.
-func (x *sshAttached) SetStdout(w io.Writer) {
-	if n, ok := w.(sshNewlines); ok {
-		w = n.w
-	}
-	x.cmd.SetStdout(w)
-}
-
-func (x *sshAttached) SetStderr(io.Writer) {}
-
-// Run attaches until the person leaves, the session ends or the attach is
-// lost or refused, and then gives its place back.
-func (x *sshAttached) Run() error {
-	defer x.give()
-	return x.cmd.Run()
-}
-
-// session is the session the attach showed last, called as the SSH
-// server's list calls it. A terminal the server runs itself has no name,
-// so it is called by its label, its folder or its id, which an SSH attach
-// finds it by.
-func (x *sshAttached) session() rotaclient.Session {
-	s := x.cmd.Result().Session
-	switch {
-	case s.Name != "":
-	case s.Label != "":
-		s.Name = s.Label
-	case s.Cwd != "":
-		s.Name = filepath.Base(s.Cwd)
-	default:
-		s.Name = s.ID
-	}
-	return s
-}
-
-// Ended is how the attach ended. A lost or refused one says why as the
-// line an attach ends with says it.
-func (x *sshAttached) Ended() tui.AttachEnd {
-	r := x.cmd.Result()
-	r.Session = x.session()
-	end := tui.AttachEnd{Detached: r.Why == attach.Detached, Session: attach.OneLine(r.Session.Name)}
-	switch r.Why {
-	case attach.Detached:
-	case attach.Ended:
-		end.Code = r.Code
-	default:
-		end.Err = errors.New(strings.TrimPrefix(r.Line(x.o), "rota: "))
-	}
-	return end
 }

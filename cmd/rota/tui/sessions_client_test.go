@@ -176,7 +176,7 @@ func sessionsClientRecording(t *testing.T, env func() []string) (SessionBackend,
 	t.Cleanup(stop)
 	d := &sessionsClientDials{c: c}
 	var made []string
-	b := NewSessions(SessionsConfig{Dial: d.dial, Env: env, Attach: func(got *client.Client, id string, watch bool) Attachment {
+	b := NewSessions(SessionsConfig{Dial: d.dial, Env: env, Attach: func(got *client.Client, id string, watch bool) (Attachment, error) {
 		if got != c {
 			t.Errorf("Attach was handed another client than Dial's")
 		}
@@ -185,7 +185,7 @@ func sessionsClientRecording(t *testing.T, env func() []string) (SessionBackend,
 			w = ",watch"
 		}
 		made = append(made, id+w)
-		return &fakeAttachment{}
+		return &fakeAttachment{}, nil
 	}})
 	return b, rec, d, &made
 }
@@ -232,9 +232,9 @@ func TestSessionsListsWhatTheDaemonHolds(t *testing.T) {
 
 func TestNoDaemonIsAnAnswer(t *testing.T) {
 	d := &sessionsClientDials{err: client.ErrNoDaemon}
-	b := NewSessions(SessionsConfig{Dial: d.dial, Attach: func(*client.Client, string, bool) Attachment {
+	b := NewSessions(SessionsConfig{Dial: d.dial, Attach: func(*client.Client, string, bool) (Attachment, error) {
 		t.Error("an attach was made with no daemon")
-		return nil
+		return nil, nil
 	}})
 	ctx := context.Background()
 	if _, err := b.Sessions(ctx); !errors.Is(err, client.ErrNoDaemon) {
@@ -670,7 +670,7 @@ func TestAPanicIsAnError(t *testing.T) {
 	ctx := context.Background()
 	// A Dial that answers neither a client nor why.
 	b := NewSessions(SessionsConfig{Dial: func(bool) (*client.Client, bool, error) { return nil, false, nil },
-		Attach: func(*client.Client, string, bool) Attachment { return &fakeAttachment{} }})
+		Attach: func(*client.Client, string, bool) (Attachment, error) { return &fakeAttachment{}, nil }})
 	if _, err := b.Sessions(ctx); err == nil {
 		t.Fatal("Sessions with no client")
 	}

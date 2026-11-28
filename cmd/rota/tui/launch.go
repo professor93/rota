@@ -128,7 +128,7 @@ func heldEnded(x Attached, err error) tea.Msg {
 	case end.Detached:
 		said = toast(levelInfo, "left session %s; it keeps running", name)
 	case end.Code < 0:
-		said = toast(levelWarn, "session %s ended with no exit code", name)
+		said = toast(levelWarn, "session %s was interrupted", name)
 	case end.Code > 0:
 		said = toast(levelWarn, "session %s ended (exit %d)", name, end.Code)
 	default:

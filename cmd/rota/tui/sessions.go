@@ -378,12 +378,14 @@ func (t *sessionsTab) changed(msg sessionChangedMsg) tea.Cmd {
 }
 
 // follow tells the preview which session to show: the selected one while
-// it is live and Sessions is shown, else none.
+// it is live and Sessions is shown, else none. The session this TUI runs
+// in (Defaults().Inside) is never previewed: it would be shown its own
+// output, without end.
 func (t *sessionsTab) follow() tea.Cmd {
 	want := ""
 	r, ok := t.current()
 	live := ok && r.S != nil && sessionsLive(*r.S)
-	if live && t.place == tabsSessions {
+	if live && t.place == tabsSessions && (t.e.o.Sessions == nil || t.e.o.Sessions.Defaults().Inside != r.S.ID) {
 		want = r.S.ID
 	}
 	if want == t.following {
