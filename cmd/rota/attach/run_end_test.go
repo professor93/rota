@@ -149,6 +149,31 @@ func TestAWatchWhoseInputEndsLeaves(t *testing.T) {
 	}
 }
 
+// TestWhichInputEndsAreALeave: only a watch, only for the input's own end,
+// and only while its context lives.
+func TestWhichInputEndsAreALeave(t *testing.T) {
+	live := context.Background()
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, c := range []struct {
+		name  string
+		ctx   context.Context
+		watch bool
+		err   error
+		want  bool
+	}{
+		{"a watch's input ends", live, true, io.EOF, true},
+		{"its context ended too", gone, true, io.EOF, false},
+		{"an attach's input ends", live, false, io.EOF, false},
+		{"its input failed", live, true, errors.New("input: panic: x"), false},
+	} {
+		r := &runner{ctx: c.ctx, o: Options{Watch: c.watch}}
+		if got := r.watchLeaves(c.err); got != c.want {
+			t.Errorf("%s: watchLeaves = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestALostAttachSaysWhyItsContextEnded: what ends an attach's context
 // gives the reason, and ending it cuts what it ran on: a stopping SSH server
 // closes the link it lent and the connection, whose input ends and whose
