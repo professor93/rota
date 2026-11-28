@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/attach"
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/tui"
 	"github.com/professor93/rota/internal/holdwire"
@@ -157,8 +158,28 @@ func tuiSessionsEnded(t *testing.T, out <-chan [2]int) {
 	}
 }
 
-// Said is one set of words for every tab (M14).
+// Said is one set of words for every tab (M14), the words the Accounts
+// tab's toast says for the same end (tui's launch_held_test pins those):
+// a leave, an end with its code, an end with none, and a lost attach by
+// its own last line.
 func TestEveryAttachSaysItsEndInOneSetOfWords(t *testing.T) {
+	s := rotaclient.Session{ID: "0123456789abcdef", Name: "api"}
+	for _, c := range []struct {
+		r    attach.Result
+		want string
+	}{
+		{attach.Result{Why: attach.Detached, Session: s}, "left session api; it keeps running"},
+		{attach.Result{Why: attach.Ended, Session: s, Code: 0}, "session api ended (exit 0)"},
+		{attach.Result{Why: attach.Ended, Session: s, Code: 3}, "session api ended (exit 3)"},
+		{attach.Result{Why: attach.Ended, Session: s, Code: -1}, "session api was interrupted"},
+		{attach.Result{Why: attach.Lost, Session: s, Err: errors.New("the daemon went")},
+			"lost api: the daemon went; rota run --attach api tries again"},
+	} {
+		if got := tuiSessionsSaid(attachEnd(c.r)); got != c.want {
+			t.Errorf("%+v said %q, want %q", c.r, got, c.want)
+		}
+	}
+
 	x := heldAttach(nil, "0123456789abcdef", t.TempDir(), false, nil).(*tuiAttached)
 	x.refused = errors.New("no place\nleft")
 	if got, want := x.Said(), "no place left"; got != want {

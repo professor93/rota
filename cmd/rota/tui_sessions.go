@@ -49,8 +49,8 @@ func (c *cli) localTUIBackends(home, terminals string, api *http.Client) (tui.Se
 			}
 			return c.tuiSessionsStart(terminals)
 		},
-		Attach: func(cl *rotaclient.Client, id string, watch bool) tui.Attachment {
-			return heldAttach(cl, id, terminals, watch, nil)
+		Attach: func(cl *rotaclient.Client, id string, watch bool) (tui.Attachment, error) {
+			return heldAttach(cl, id, terminals, watch, nil), nil
 		},
 		Env: func() []string {
 			env, err := absoluteDirs(store.HostEnv())
@@ -92,27 +92,18 @@ func (c *cli) tuiSessionsStart(terminals string) (*rotaclient.Client, bool, erro
 // the server picks), and never asks for Remote Control. The daemon is
 // read from the store's files, and its actions are said, not run (R19).
 // at is the channel's attacher: each attach takes one of the server's
-// places, and follows the channel's window.
+// places, and follows the channel's window. s.Client is always set: the
+// SSH server hands every TUI the person's client.
 func sshTUIBackends(s sshd.TUISession, home, terminals, host, cwd string, at *sshAttacher) (tui.SessionBackend, tui.ServiceBackend) {
 	sessions := tui.NewSessions(tui.SessionsConfig{
-		API: s.Client.HTTP(),
-		Dial: func(bool) (*rotaclient.Client, bool, error) {
-			if s.Client == nil {
-				return nil, false, rotaclient.ErrNoDaemon
-			}
-			return s.Client, false, nil
-		},
+		API:      s.Client.HTTP(),
+		Dial:     func(bool) (*rotaclient.Client, bool, error) { return s.Client, false, nil },
 		Attach:   at.held,
 		Defaults: tui.Defaults{Cwd: cwd, Host: host, Store: home},
 	})
 	services := newTUIServices(tuiServicesOptions{
 		Home: home, Terminals: terminals, Host: host, Local: false,
-		Dial: func() (*rotaclient.Client, error) {
-			if s.Client == nil {
-				return nil, rotaclient.ErrNoDaemon
-			}
-			return s.Client, nil
-		},
+		Dial: func() (*rotaclient.Client, error) { return s.Client, nil },
 	})
 	return sessions, services
 }
@@ -259,8 +250,11 @@ func (x *tuiAttached) Ended() tui.AttachEnd {
 // Said is the one line the attach ended with, the same words in every tab
 // (M14): a leave, an end with its code, an end with none, or why it was
 // lost or refused.
-func (x *tuiAttached) Said() string {
-	end := x.Ended()
+func (x *tuiAttached) Said() string { return tuiSessionsSaid(x.Ended()) }
+
+// tuiSessionsSaid is end in Said's words, which are the words the Accounts
+// tab's toast says for the same end (tui's heldEnded).
+func tuiSessionsSaid(end tui.AttachEnd) string {
 	switch {
 	case end.Detached:
 		return fmt.Sprintf("left session %s; it keeps running", end.Session)

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -84,6 +85,15 @@ func TestEveryTabAttachesTheSameWay(t *testing.T) {
 		if a != s || a != want {
 			t.Errorf("Accounts attaches %+v and Sessions %+v; want both %+v", a, s, want)
 		}
+		// w watches: the same attach, without the keyboard.
+		watching, err := sb.Attach(id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Watch = true
+		if w := tuiSessionsShapeOf(watching); w != want {
+			t.Errorf("Sessions' w attaches %+v, want %+v", w, want)
+		}
 		// The session is 100x30 in an 80x24 window: the attach says so.
 		if err := tuiSessionsDetach(t, sessions, "this window 80x24"); err != nil {
 			t.Fatal(err)
@@ -102,12 +112,26 @@ func TestEveryTabAttachesTheSameWay(t *testing.T) {
 		s.Key, s.Slot = attach.DefaultKey, (&tsshPlaces{}).slot
 		s.Taught = func(string) bool { return false }
 		at := &sshAttacher{s: s, who: tui.NewHTTP(s.Client.HTTP(), "http://rota").Who}
-		accounts := at.command(held.ID, false, func() (int, int) { return 80, 24 }, nil, func() {})
-		sessions := at.held(s.Client, held.ID, false)
+		size := func() (int, int) { return 80, 24 }
+		accounts := at.command(held.ID, false, size, nil, func() {})
+		sessions, err := at.held(s.Client, held.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
 		a, ss := tuiSessionsShapeOf(accounts), tuiSessionsShapeOf(sessions)
 		want := tuiSessionsShape{Key: attach.DefaultKey, Settle: true, Teach: true, Again: true}
 		if a != ss || a != want {
 			t.Errorf("Accounts attaches %+v and Sessions %+v; want both %+v", a, ss, want)
+		}
+		// A watch is the same attach, without the keyboard, from either tab.
+		watching, err := at.held(s.Client, held.ID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ww := want
+		ww.Watch = true
+		if a, w := tuiSessionsShapeOf(at.command(held.ID, true, size, nil, func() {})), tuiSessionsShapeOf(watching); a != ww || w != ww {
+			t.Errorf("a watch attaches %+v from Accounts and %+v from Sessions; want both %+v", a, w, ww)
 		}
 		for name, x := range map[string]tui.Attachment{"Accounts": accounts, "Sessions": sessions} {
 			if err := tuiSessionsDetach(t, x, "ready 80x24"); err != nil {
@@ -157,13 +181,17 @@ func TestSSHGetsThemWithoutEnvOrRemoteControl(t *testing.T) {
 }
 
 // A daemon is started only when a session needs one: on its control
-// socket alone, once, however many sessions then start; and both are
-// listed.
+// socket alone, even where server.toml asks for a port and the SSH server,
+// once, however many sessions then start; and both are listed.
 func TestLocalSessionsStartTheDaemonOnce(t *testing.T) {
 	r := newDaemonRig(t)
 	t.Setenv("ROTA_AS_RUN", "1")
 	t.Setenv("PATH", heldRigPath(t, r))
 	t.Chdir(t.TempDir())
+	conf := "[server]\nlisten = \"" + sshwFreePort(t) + "\"\n\n" + sshwFile(sshwFreePort(t), sshwKey(t))
+	if err := os.WriteFile(filepath.Join(r.home, api.ConfigName), []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, running := holdwire.RunningDaemon(r.terminals); running {
 		t.Fatal("a daemon runs before the test")
 	}
@@ -409,7 +437,8 @@ func TestSSHSessionsTabAttachesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := tsshBare(t, r.srv, 120, 40)
-	if !strings.Contains(strings.Join(tsshScreen(a.out.String(), 120, 40), "\n"), "Sessions") {
+	// Task 19's header reads `Accounts  Sessions  Ask  Services`.
+	if !strings.Contains(tsshScreen(a.out.String(), 120, 40)[0], "Accounts  Sessions") {
 		tsshQuit(t, a)
 		t.Skip("the Sessions tab is registered by Task 19")
 	}
@@ -432,5 +461,128 @@ func TestSSHSessionsTabAttachesEndToEnd(t *testing.T) {
 	all, err := r.c.List()
 	if err != nil || len(all) != 1 || all[0].Ended != nil {
 		t.Fatalf("after the TUI over SSH: %v %+v; want api still running", err, all)
+	}
+}
+
+// tsessPanics is a screen that panics at its first write.
+type tsessPanics struct{}
+
+func (tsessPanics) Write([]byte) (int, error) { panic("the screen went") }
+
+// The Sessions tab's attach over SSH counts against the server's places
+// as Accounts' does: one is taken as the attach is made, before the
+// terminal is handed over, held while it runs, and given back once it has
+// ended, a panic included; one never run is given back when the TUI ends.
+// A server with none left refuses the attach with its own sentence before
+// anything is drawn, and once the TUI has ended nothing is attached.
+func TestSSHSessionsAttachHoldsAPlaceWhileItRuns(t *testing.T) {
+	r := tsshTerminals(t)
+	held, err := r.c.Create(rotaclient.Create{Account: 1, Label: "api", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := tsshSession(t, r.as(tsshMe), 80, 24)
+	places := &tsshPlaces{}
+	s.Key, s.Slot = attach.DefaultKey, places.slot
+	s.Taught = func(string) bool { return false }
+	at := &sshAttacher{s: s, terminals: t.TempDir()}
+	count := func(when string, want int32) {
+		t.Helper()
+		if n := places.n.Load(); n != want {
+			t.Errorf("%s: %d places held, want %d", when, n, want)
+		}
+	}
+
+	count("before an attach", 0)
+	x, err := at.held(s.Client, held.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count("made, before the hand-off", 1)
+	pump := &tsshPump{c: make(chan []byte)}
+	var screen tsshOut
+	x.SetStdin(pump)
+	x.SetStdout(&screen)
+	x.SetStderr(io.Discard)
+	ran := make(chan error, 1)
+	go func() { ran <- x.Run() }()
+	tsshWait(t, &screen, "ready 80x24")
+	count("while attached", 1)
+	pump.typ(t, "\x1cd")
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	count("after Ctrl-\\ d", 0)
+
+	// A panic on the attach's screen still gives the place back.
+	x, err = at.held(s.Client, held.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.SetStdin(&tsshPump{c: make(chan []byte)})
+	x.SetStdout(tsessPanics{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_ = x.Run()
+	}()
+	select {
+	case <-panicked:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the attach never ended")
+	}
+	count("after a panic", 0)
+
+	// A server with no place left: refused before anything is handed over.
+	full := s
+	full.Slot = func() (func(), error) { return nil, errors.New("this server holds 16 attaches already") }
+	if x, err := (&sshAttacher{s: full}).held(full.Client, held.ID, false); x != nil || err == nil ||
+		err.Error() != "this server holds 16 attaches already" {
+		t.Errorf("with no place the attach gave %v, %v; want the server's sentence", x, err)
+	}
+
+	// Made and never run: given back as the TUI ends; and after it, refused.
+	if _, err := at.held(s.Client, held.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	count("made, never run", 1)
+	at.release()
+	count("after the TUI ended", 0)
+	if x, err := at.held(s.Client, held.ID, false); x != nil || err == nil {
+		t.Errorf("after the TUI ended the attach gave %v, %v; want it refused", x, err)
+	}
+	count("refused after the TUI ended", 0)
+}
+
+// The local TUI knows the held session it runs in, so the Sessions tab
+// neither previews nor attaches to it, and n and p pass over it.
+func TestTheLocalTUIKnowsTheSessionItRunsIn(t *testing.T) {
+	r := newDaemonRig(t)
+	r.start()
+	api := r.newSession("api")
+	rec := holdwire.Judge(r.terminals, api)
+	if rec.Meta == nil || rec.Meta.HolderPID <= 0 {
+		t.Fatalf("session api's record reads %+v", rec)
+	}
+	self := os.Getpid()
+	wasParent := parentOf
+	t.Cleanup(func() { parentOf = wasParent })
+	parentOf = func(pid int) (int, error) {
+		if pid == self {
+			return rec.Meta.HolderPID, nil
+		}
+		return wasParent(pid)
+	}
+	c := &cli{out: io.Discard, err: io.Discard}
+	sb, _ := c.localTUIBackends(r.home, r.terminals, nil)
+	if got := sb.Defaults().Inside; got != api {
+		t.Errorf("Defaults().Inside is %q, want api's %s", got, api)
+	}
+	x, err := sb.Attach(api, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tuiSessionsShapeOf(x).Inside; got != api {
+		t.Errorf("the attach passes over %q, want api's %s", got, api)
 	}
 }

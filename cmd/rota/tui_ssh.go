@@ -39,7 +39,10 @@ var sshStartTUI = tui.Run
 // (sshTUIBackends). A login put aside and never finished is said on the
 // way out, with where it is finished.
 //
-// The store is the one this process serves, as the daemon reads it.
+// The SSH server is handed sshTUIFor, told its store. sshTUI is that TUI
+// for a daemon with no roots, on the store this process names: a seam the
+// tests open directly, never the server. It drops daemonStore's error,
+// since a test's store is always named.
 func sshTUI(ctx context.Context, s sshd.TUISession) error {
 	home, terminals, _ := daemonStore()
 	return sshTUIIn(ctx, s, false, home, terminals)
@@ -118,7 +121,7 @@ func sshTUIIn(ctx context.Context, s sshd.TUISession, confined bool, store, term
 // bare newlines. The channel has no pty in between and the person's own
 // terminal is raw, so here each newline gains its return, as a pty's
 // ONLCR would give it. An attach writes to the channel itself
-// (sshAttached.SetStdout): a session's bytes reach the screen as they are.
+// (tuiAttached.SetStdout): a session's bytes reach the screen as they are.
 type sshNewlines struct{ w io.Writer }
 
 func (o sshNewlines) Write(p []byte) (int, error) {
@@ -266,16 +269,18 @@ func (a *sshAttacher) command(id string, watch bool, size func() (cols, rows int
 }
 
 // held is the Sessions tab's attach to the session id on c, the person's
-// client: heldAttach's, which takes one of the server's places as it
-// begins and gives it back as it ends, and follows the channel's window
-// meanwhile. With no place to be had it is refused, and says why.
-func (a *sshAttacher) held(c *rotaclient.Client, id string, watch bool) tui.Attachment {
+// client: heldAttach's. It takes one of the server's places now, before
+// the terminal is handed over, so a server with none left refuses it with
+// its own sentence and nothing on the screen moves. The place is given back
+// once the attach has run, or, never run, when the TUI ends (release).
+// While it runs it follows the channel's window.
+func (a *sshAttacher) held(c *rotaclient.Client, id string, watch bool) (tui.Attachment, error) {
+	give, err := a.place()
+	if err != nil {
+		return nil, err
+	}
 	x := heldAttach(c, id, a.terminals, watch, &a.s).(*tuiAttached)
 	x.open = func() (func(), error) {
-		give, err := a.place()
-		if err != nil {
-			return nil, err
-		}
 		if a.win == nil {
 			return give, nil
 		}
@@ -283,7 +288,7 @@ func (a *sshAttacher) held(c *rotaclient.Client, id string, watch bool) tui.Atta
 		x.SetWindow(a.win.size, resized)
 		return func() { stop(); give() }, nil
 	}
-	return x
+	return x, nil
 }
 
 // sshSize is the size a session starts at: the window's, or the channel's
