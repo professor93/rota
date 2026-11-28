@@ -458,6 +458,25 @@ func Match(all []Session, nameOrID string) (Session, error) {
 	return Session{}, noSession(nameOrID)
 }
 
+// Called is what a session is called wherever rota names one to a person:
+// the name the daemon gives a held one, and for a terminal the server runs
+// itself, which has none, its label, its folder or its id, the order the
+// daemon names a held one by. An SSH list prints it, an SSH attach says it
+// and finds the session by it, and an attach's notes say it, so a session
+// is called one thing in each. It is the value as it is: whoever sets it in
+// a line cleans it.
+func Called(s Session) string {
+	switch {
+	case s.Name != "":
+		return s.Name
+	case s.Label != "":
+		return s.Label
+	case s.Cwd != "":
+		return folder(s.Cwd)
+	}
+	return s.ID
+}
+
 // matchNamed says word, with no space at either end, is s's label, name or
 // folder, each read with none at either end either.
 func matchNamed(s Session, word string) bool {

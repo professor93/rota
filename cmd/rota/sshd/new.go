@@ -109,7 +109,7 @@ func newRun(ctx context.Context, ch *Channel, args []string) int {
 	if *asJSON {
 		return listJSON(ch, s)
 	}
-	dispatchText(ch.Out, ch.PTY, "held as session "+attach.OneLine(listName(s))+" ("+attach.OneLine(s.ID)+")\n")
+	dispatchText(ch.Out, ch.PTY, "held as session "+attach.OneLine(client.Called(s))+" ("+attach.OneLine(s.ID)+")\n")
 	return 0
 }
 

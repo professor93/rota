@@ -418,3 +418,23 @@ func TestCreateGetAndARefusedSend(t *testing.T) {
 		t.Fatalf("a refused send: %#v", err)
 	}
 }
+
+// A session is called its name; one the server runs itself, which has none,
+// its label, then its folder's last element, then its id. Each is taken as
+// it is: cleaning it is the line's.
+func TestCalledIsOneRule(t *testing.T) {
+	for _, x := range []struct {
+		s    Session
+		want string
+	}{
+		{Session{ID: "a1b2", Name: "fix", Label: "api", Cwd: "/src/web"}, "fix"},
+		{Session{ID: "a1b2", Label: "api", Cwd: "/src/web"}, "api"},
+		{Session{ID: "a1b2", Cwd: "/src/web/"}, "web"},
+		{Session{ID: "a1b2"}, "a1b2"},
+		{Session{ID: "a1b2", Name: "x\x1b]0;y\x07"}, "x\x1b]0;y\x07"},
+	} {
+		if got := Called(x.s); got != x.want {
+			t.Errorf("Called(%+v) = %q, want %q", x.s, got, x.want)
+		}
+	}
+}
