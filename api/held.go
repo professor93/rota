@@ -172,6 +172,9 @@ type heldTerm struct {
 	convCwd string
 	// convName is the name the CLI gave the conversation, kept the same way.
 	convName string
+	// args are the arguments the session's record keeps (Meta.Args), for
+	// whether it can be resumed: set once, before the session is listed.
+	args []string
 	// stated is the holder having sent a State, and kept what its last one
 	// said of its screen: a screen that comes back is one it said was gone.
 	// Both outlive a relink, which dials the same holder process; a server
@@ -296,9 +299,10 @@ func (h *heldTerm) gone() bool {
 // describe adds what only a held terminal has. Called with the session's mu
 // held.
 //
-// reachable is whether the link to the holder is up now. resumable is an
-// interrupted session whose conversation is known — the one Resume can
-// start again on.
+// reachable is whether the link to the holder is up now. resumable is
+// what its record will say (holdwire.Record.Resumable): a claude session
+// that has stopped, ended or interrupted, on a conversation Resume can take
+// up again, which PATCH resumes.
 func (h *heldTerm) describe(doc map[string]any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -310,7 +314,7 @@ func (h *heldTerm) describe(doc map[string]any) {
 	doc["title"] = vtscan.CleanTitle(h.title)
 	doc["conversation"] = h.conv
 	doc["conversation_cwd"] = h.convCwd
-	doc["resumable"] = h.state == heldInterrupted && h.conv != ""
+	doc["resumable"] = h.resumable()
 	doc["name"] = h.name()
 	doc["status"] = h.status()
 	if h.state == heldLive {
@@ -326,6 +330,22 @@ func (h *heldTerm) describe(doc map[string]any) {
 			doc["ended_at"] = h.stopped.Format(time.RFC3339)
 		}
 	}
+}
+
+// resumable is holdwire.Record.Resumable's rule for the session as this
+// server holds it, so its description and its record, and the PATCH that
+// resumes it, agree. Called with the session's mu and h.mu held.
+func (h *heldTerm) resumable() bool {
+	state := holdwire.StateLive
+	switch h.state {
+	case heldEnded:
+		state = holdwire.StateEnded
+	case heldInterrupted:
+		state = holdwire.StateInterrupted
+	}
+	r := holdwire.Record{ID: h.ts.id, State: state, Meta: &holdwire.Meta{
+		Kind: h.ts.kind, Provider: h.ts.provider, Conversation: h.conv, Args: h.args}}
+	return r.Resumable()
 }
 
 // name is the first of these that there is: what the person called it, the

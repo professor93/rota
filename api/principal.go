@@ -124,6 +124,9 @@ var roleFor = map[string]Role{
 	"GET /v1/terminals/{id}":    RoleWatch,
 	"POST /v1/terminals":        RoleControl,
 	"DELETE /v1/terminals/{id}": RoleControl,
+	// Resuming, moving or forgetting a held session starts a CLI or takes
+	// its record away.
+	"PATCH /v1/terminals/{id}": RoleControl,
 	// Typing a message into a held session is typing.
 	"POST /v1/terminals/{id}/messages": RoleControl,
 	// The sockets. Attaching is reading a run; starting one is running it.
