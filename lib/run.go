@@ -16,7 +16,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/professor93/rota/internal/proc"
 )
 
 // Spec is one headless request to a vendor CLI, in rota's own vocabulary.
@@ -37,7 +40,10 @@ type Spec struct {
 	AddDirs []string `json:"add_dirs,omitempty"`
 	// ScratchDir is where Argv-created temp files land (a grok prompt, a
 	// codex schema). Empty means the system default; a confined server sets
-	// it inside a root, and it is checked like every other path.
+	// it inside a root, and it is checked like every other path. What a run
+	// under limits hands claude by path, its vetted settings, MCP files,
+	// system prompts and agents, never goes here but in the system's
+	// temporary directory.
 	ScratchDir string `json:"scratch_dir,omitempty"`
 	// Give up after this long and kill the CLI.
 	TimeoutSeconds int `json:"timeout_seconds,omitzero"`
@@ -389,7 +395,7 @@ func (s *Spec) planFor(provider string, models []Model, lim *Limits) (*plan, err
 	var argv []string
 	switch flavor {
 	case "claude":
-		argv, err = s.claudeArgv(model, effort, lim)
+		argv, err = s.claudeArgv(model, effort, lim, mediated)
 	case "codex":
 		argv, err = s.codexArgv(model, effort, lim)
 	case "grok":
@@ -706,6 +712,15 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 		if s.Settings, err = s.stageDoc("settings.json", paths[0], doc); err != nil {
 			return err
 		}
+	} else if isNull(s.Settings) {
+		// null is settings not given, which is what it says.
+		s.Settings = nil
+	} else if len(s.Settings) > 0 {
+		// Claude Code reads any other value, true or 123 or an empty
+		// string, as the path of a settings file from the run's directory,
+		// which nothing here has read or vetted.
+		return failf(ErrInvalidRequest,
+			"settings must be a JSON object or the path to a settings file here: Claude Code would read anything else as a path nothing has checked")
 	}
 	for i, m := range s.MCPConfig {
 		doc := inlineObject(m)
@@ -732,6 +747,10 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 			return failf(ErrInvalidRequest,
 				"mcp_config must be a path here: an inline server is a command line with an environment of its own")
 		}
+		// Neither a document nor a path: Claude Code would take it for a
+		// path nothing has checked, as it would such settings.
+		return failf(ErrInvalidRequest,
+			"mcp_config must be a path here: Claude Code would read anything else as a path nothing has checked")
 	}
 	// Which settings files on the machine a run may read is the operator's
 	// call, not the caller's: nil and the explicit empty list pass, anything
@@ -832,45 +851,67 @@ func configTooBig(path string) error {
 }
 
 // stageDoc hands the CLI a vetted config document by path, and returns the
-// path as the value the CLI is given. The document is compact, its keys in a
-// fixed order, in a file called name that only this user can read, in the
-// run's own directory, which nobody else may enter (privateDir). It goes with
-// the run's other scratch files once the CLI has ended, or once a launch that
-// fails has. On the command line the document would be in the process table
-// for every user on the machine to read, and a large one would pass the limit
-// on a command line's length. what names the document in an error: the file
-// it was read from, or "settings" for one sent inline.
+// path as the value the CLI is given: the document compact, its keys in a
+// fixed order, staged as stageFile stages it. what names the document in an
+// error: the file it was read from, or the field it was sent in.
 func (s *Spec) stageDoc(name, what string, doc map[string]json.RawMessage) (json.RawMessage, error) {
 	raw, err := jsonv2.Marshal(doc, jsonv2.Deterministic(true))
 	if err != nil {
 		return nil, failf(ErrInvalidRequest, "config file %q: %v", what, err)
 	}
-	dir, err := s.privateDir()
+	path, err := s.stageFile(name, raw)
 	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, name)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	_, werr := f.Write(raw)
-	if err := errors.Join(werr, f.Close()); err != nil {
-		os.Remove(path)
 		return nil, err
 	}
 	return Encode(path)
 }
 
-// privateDir is the run's own directory for the config documents it hands
-// the CLI by path, made on first use under scratch_dir, or the system's
-// temporary directory, for this user alone (MkdirTemp makes it 0700), and
-// removed with the run's scratch files.
+// stageFile writes what a run under limits hands the CLI by path rather
+// than on its command line, in a file called name that only this user can
+// read, in the run's own directory, which nobody else may enter
+// (privateDir), and returns the file's path. It goes with the run's other
+// scratch files once the CLI has ended, or once a launch that fails has. On
+// the command line it would be in the process table for every user on the
+// machine to read, and a large one would pass the limit on a command line's
+// length.
+func (s *Spec) stageFile(name string, data []byte) (string, error) {
+	dir, err := s.privateDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// privateDirPrefix begins the name of every run's private directory, which
+// goes on with the pid of the process that made it, so that one a killed
+// process left can be told from a live one's (sweepPrivateDirs).
+const privateDirPrefix = "rota-config-"
+
+// privateDir is the run's own directory for what it hands the CLI by path,
+// made on first use in the system's temporary directory, for this user alone
+// (MkdirTemp makes it 0700), and removed with the run's scratch files. Never
+// under scratch_dir: that is a request's field, confined to the roots and no
+// more, and a directory there that another user may write to would let them
+// swap the file between rota writing it and the CLI reading it.
 func (s *Spec) privateDir() (string, error) {
 	if s.private != "" {
 		return s.private, nil
 	}
-	dir, err := os.MkdirTemp(s.ScratchDir, "rota-config-")
+	tmp := os.TempDir()
+	if _, done := privateDirsSwept.LoadOrStore(tmp, true); !done {
+		sweepPrivateDirs(tmp, proc.Alive)
+	}
+	dir, err := os.MkdirTemp(tmp, privateDirPrefix+strconv.Itoa(os.Getpid())+"-")
 	if err != nil {
 		return "", err
 	}
@@ -878,6 +919,37 @@ func (s *Spec) privateDir() (string, error) {
 	s.scratch = append(s.scratch, dir)
 	return dir, nil
 }
+
+// privateDirsSwept is the temporary directories swept already by this
+// process.
+var privateDirsSwept sync.Map
+
+// sweepPrivateDirs takes away the private directories that processes which
+// have ended left in tmp, a rota killed before its run could clean up: a
+// directory of this user's, named for a pid that is not alive and not this
+// process's. Anything else, another user's or a link, is left alone.
+func sweepPrivateDirs(tmp string, alive func(int) bool) {
+	entries, _ := os.ReadDir(tmp)
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), privateDirPrefix)
+		if !ok || !e.IsDir() {
+			continue
+		}
+		pid, _, ok := strings.Cut(rest, "-")
+		n, err := strconv.Atoi(pid)
+		if !ok || err != nil || n <= 0 || n == os.Getpid() || alive(n) {
+			continue
+		}
+		path := filepath.Join(tmp, e.Name())
+		if fi, err := os.Lstat(path); err != nil || !fi.IsDir() || !ownedByMe(fi) {
+			continue
+		}
+		os.RemoveAll(path)
+	}
+}
+
+// isNull reports whether a JSON value is null.
+func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
 
 // vetMCPServers refuses any server entry that names a command or an
 // environment, wherever the document keeps its servers.
@@ -987,7 +1059,10 @@ func (s *Spec) dangerous(lim *Limits, what string) error {
 	return failf(ErrDangerous, "%s is a dangerous option; the caller did not allow it", what)
 }
 
-func (s *Spec) claudeArgv(model, effort string, lim *Limits) ([]string, error) {
+// claudeArgv builds Claude Code's command line. A run under limits, mediated,
+// hands it the system prompts and the agents by path, as files of the run's
+// own (stageFile), and never on the command line, as it does its settings.
+func (s *Spec) claudeArgv(model, effort string, lim *Limits, mediated bool) ([]string, error) {
 	a := []string{"-p"}
 	if s.Stream {
 		a = append(a, "--output-format", "stream-json", "--verbose")
@@ -1047,15 +1122,53 @@ func (s *Spec) claudeArgv(model, effort string, lim *Limits) ([]string, error) {
 	flag("--fork-session", s.ForkSession)
 	flag("--no-session-persistence", s.Ephemeral)
 	str("--name", s.Name)
-	str("--system-prompt", s.SystemPrompt)
-	str("--append-system-prompt", s.AppendSystemPrompt)
+	// Claude Code 2.1.332 reads each system prompt from a file as well, by
+	// --system-prompt-file and --append-system-prompt-file, the text whole.
+	prompt := func(flag, fileFlag, name, v string) error {
+		if v == "" {
+			return nil
+		}
+		if !mediated {
+			a = append(a, flag, v)
+			return nil
+		}
+		path, err := s.stageFile(name, []byte(v))
+		if err != nil {
+			return err
+		}
+		a = append(a, fileFlag, path)
+		return nil
+	}
+	if err := prompt("--system-prompt", "--system-prompt-file", "system-prompt.txt", s.SystemPrompt); err != nil {
+		return nil, err
+	}
+	if err := prompt("--append-system-prompt", "--append-system-prompt-file", "append-system-prompt.txt", s.AppendSystemPrompt); err != nil {
+		return nil, err
+	}
 	// Claude Code takes either a path or an inline JSON document for
 	// --settings and --mcp-config, so both a JSON string and a JSON object
 	// are accepted and reach it in the form it expects.
 	if len(s.Settings) > 0 {
 		a = append(a, "--settings", docArg(s.Settings))
 	}
-	raw("--agents", s.Agents)
+	if mediated && len(s.Agents) > 0 && !isNull(s.Agents) {
+		// Claude Code 2.1.332 reads an --agents value that is not a JSON
+		// object as the path of a file, from the run's directory, which
+		// nothing here has checked. An object goes by a file of the run's
+		// own, which Claude Code reads the same way.
+		doc := inlineObject(s.Agents)
+		if doc == nil {
+			return nil, failf(ErrInvalidRequest,
+				"agents must be a JSON object here: Claude Code would read anything else as a path nothing has checked")
+		}
+		agents, err := s.stageDoc("agents.json", "agents", doc)
+		if err != nil {
+			return nil, err
+		}
+		a = append(a, "--agents", docArg(agents))
+	} else if !mediated {
+		raw("--agents", s.Agents)
+	}
 	str("--agent", s.Agent)
 	if len(s.MCPConfig) > 0 {
 		a = append(a, "--mcp-config")

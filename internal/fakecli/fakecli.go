@@ -34,9 +34,8 @@ import (
 // read, trailing newlines trimmed, the way $(cat) trims), {{args}} (the
 // arguments joined by spaces, like $*), {{env:NAME}} or {{env:NAME|fallback}},
 // {{cwd}} (the working directory with symlinks resolved, like pwd -P), and
-// {{read:FLAG}} (the file the argument after the last FLAG names, read
-// whole, or nothing when there is none or it cannot be read: what a CLI
-// handed a path saw in it while it ran). Values are escaped as JSON string contents, since that is where they go.
+// {{read:FLAG}} (what the file after the last FLAG holds, or nothing).
+// Values are escaped as JSON string contents, since that is where they go.
 // A line that is only {{sleep:1s}} pauses instead of printing.
 type Spec struct {
 	Stdout []string `json:"stdout,omitempty"`
@@ -481,17 +480,38 @@ func run(spec Spec, args []string, stdin io.Reader, stdout, stderr io.Writer) in
 		line = strings.ReplaceAll(line, "{{stdin}}", quote(in))
 		line = strings.ReplaceAll(line, "{{args}}", quote(strings.Join(args, " ")))
 		line = strings.ReplaceAll(line, "{{cwd}}", quote(cwd))
-		// Searched from past each file put in, so what a file holds is
-		// never taken for another substitution.
+		for {
+			start := strings.Index(line, "{{env:")
+			if start < 0 {
+				break
+			}
+			end := strings.Index(line[start:], "}}")
+			if end < 0 {
+				break
+			}
+			name := line[start+len("{{env:") : start+end]
+			// {{env:NAME|fallback}} reads like ${NAME:-fallback}.
+			fallback := ""
+			if n, f, ok := strings.Cut(name, "|"); ok {
+				name, fallback = n, f
+			}
+			value, set := os.LookupEnv(name)
+			if !set || value == "" {
+				value = fallback
+			}
+			line = line[:start] + quote(value) + line[start+end+2:]
+		}
+		// Last, and searched from past each file put in, so that what a
+		// file holds is never taken for a substitution.
 		for from := 0; ; {
 			start := strings.Index(line[from:], "{{read:")
 			if start < 0 {
-				break
+				return line
 			}
 			start += from
 			end := strings.Index(line[start:], "}}")
 			if end < 0 {
-				break
+				return line
 			}
 			flag, read := line[start+len("{{read:"):start+end], ""
 			for i := len(args) - 2; i >= 0; i-- {
@@ -505,27 +525,6 @@ func run(spec Spec, args []string, stdin io.Reader, stdout, stderr io.Writer) in
 			read = quote(read)
 			line = line[:start] + read + line[start+end+2:]
 			from = start + len(read)
-		}
-		for {
-			start := strings.Index(line, "{{env:")
-			if start < 0 {
-				return line
-			}
-			end := strings.Index(line[start:], "}}")
-			if end < 0 {
-				return line
-			}
-			name := line[start+len("{{env:") : start+end]
-			// {{env:NAME|fallback}} reads like ${NAME:-fallback}.
-			fallback := ""
-			if n, f, ok := strings.Cut(name, "|"); ok {
-				name, fallback = n, f
-			}
-			value, set := os.LookupEnv(name)
-			if !set || value == "" {
-				value = fallback
-			}
-			line = line[:start] + quote(value) + line[start+end+2:]
 		}
 	}
 	for _, l := range spec.Stdout {

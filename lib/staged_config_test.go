@@ -5,28 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/professor93/rota/internal/fakecli"
 )
 
-// stagedRun is a claude run under limits whose scratch files land in a
-// directory of the test's own, so what a run leaves behind can be seen: the
-// roots, that scratch directory inside them, a settings file there, and an
-// account to run as.
+// stagedRun is a claude run under limits whose system temporary directory
+// is the test's own, so what a run leaves behind can be seen: the roots, a
+// scratch directory inside them, a settings file there, and an account to
+// run as.
 type stagedRun struct {
-	root, scratch, settings string
-	lim                     *Limits
-	a                       *Account
+	root, scratch, settings, tmp string
+	lim                          *Limits
+	a                            *Account
 }
 
 func newStagedRun(t *testing.T) *stagedRun {
 	t.Helper()
 	root := resolved(t, t.TempDir())
 	r := &stagedRun{root: root, scratch: filepath.Join(root, "scratch"), settings: filepath.Join(root, "settings.json"),
-		lim: &Limits{Roots: []string{root}}, a: &Account{ID: 1, Provider: "claude"}}
+		tmp: resolved(t, t.TempDir()), lim: &Limits{Roots: []string{root}}, a: &Account{ID: 1, Provider: "claude"}}
 	if err := os.Mkdir(r.scratch, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +37,21 @@ func newStagedRun(t *testing.T) *stagedRun {
 		t.Fatal(err)
 	}
 	r.a.Token.Access = "tok"
+	useTempDir(t, r.tmp)
 	return r
 }
 
-// spec is a run of the settings file, from the test's scratch directory.
+// useTempDir makes dir the system's temporary directory for this test.
+func useTempDir(t *testing.T, dir string) {
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	if os.TempDir() != dir {
+		t.Skipf("the system's temporary directory is %s, not the one the test set", os.TempDir())
+	}
+}
+
+// spec is a run of the settings file, with a scratch_dir of its own.
 func (r *stagedRun) spec(t *testing.T) Spec {
 	return Spec{Prompt: "p", Settings: jsonPath(t, r.settings), ScratchDir: r.scratch, flavorOverride: "claude"}
 }
@@ -46,33 +60,41 @@ func (r *stagedRun) spec(t *testing.T) Spec {
 // what the files its --settings and --mcp-config name held while it ran.
 func (r *stagedRun) command(t *testing.T, keepStdin bool) *Command {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp(r.root, "bin-")
+	if err != nil {
+		t.Fatal(err)
+	}
 	bin := fakecli.Install(t, dir, "claude", fakecli.Spec{KeepStdin: keepStdin, Stdout: []string{
 		`{"type":"result","subtype":"success","is_error":false,"session_id":"s","result":"ARGS={{args}} SETTINGS={{read:--settings}} MCP={{read:--mcp-config}}","num_turns":1}`,
 	}})
 	return &Command{Bin: bin, BaseEnv: []string{"PATH=" + dir}}
 }
 
-// leftBehind fails if the run left anything in its scratch directory.
+// leftBehind fails if a run left a private directory in the temporary
+// directory, or anything at all in its scratch_dir.
 func (r *stagedRun) leftBehind(t *testing.T, what string) {
 	t.Helper()
-	entries, err := os.ReadDir(r.scratch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) > 0 {
-		names := make([]string, len(entries))
-		for i, e := range entries {
-			names[i] = e.Name()
+	var left []string
+	for _, dir := range []string{r.tmp, r.scratch} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Fatalf("%s left %v behind", what, names)
+		for _, e := range entries {
+			if dir == r.scratch || strings.HasPrefix(e.Name(), privateDirPrefix) {
+				left = append(left, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	if len(left) > 0 {
+		t.Fatalf("%s left %v behind", what, left)
 	}
 }
 
 // A run under limits hands the CLI its settings by the path of a private
-// copy: the command line names the file and never holds the document, the
-// CLI reads the vetted document from it, and the copy is gone once the run
-// has ended.
+// copy in the system's temporary directory, never in scratch_dir: the command
+// line names the file and never holds the document, the CLI reads the
+// vetted document from it, and the copy is gone once the run has ended.
 func TestARunUnderLimitsHandsItsSettingsOverByPath(t *testing.T) {
 	r := newStagedRun(t)
 	res, err := Run(context.Background(), r.a, "", r.command(t, false), r.spec(t), r.lim, nil)
@@ -83,7 +105,7 @@ func TestARunUnderLimitsHandsItsSettingsOverByPath(t *testing.T) {
 	if strings.Contains(args, "sonnet") {
 		t.Fatalf("the settings document is on the command line: %q", args)
 	}
-	want := filepath.Join(r.scratch, "rota-config-")
+	want := filepath.Join(r.tmp, privateDirPrefix+strconv.Itoa(os.Getpid())+"-")
 	if !strings.Contains(args, "--settings "+want) || strings.Contains(args, r.settings) {
 		t.Fatalf("--settings must name a private copy under %s, not the caller's file: %q", want, args)
 	}
@@ -104,13 +126,17 @@ func TestEveryWayARunEndsTakesItsSettingsCopyAway(t *testing.T) {
 	}
 	r.leftBehind(t, "a check")
 
-	// Staged, then refused: an inline MCP server after the settings, and a
+	// Staged, then refused: an inline MCP server after the settings, an
+	// agents value that is not an object, after the system prompts, and a
 	// model nobody knows, which is resolved after every path.
 	inlineMCP := r.spec(t)
 	inlineMCP.MCPConfig = []json.RawMessage{json.RawMessage(`{"mcpServers":{}}`)}
+	badAgents := r.spec(t)
+	badAgents.SystemPrompt, badAgents.Agents = "sys", json.RawMessage(`123`)
 	badModel := r.spec(t)
 	badModel.Model = "no-such-model"
-	for name, spec := range map[string]Spec{"an inline mcp server": inlineMCP, "an unknown model": badModel} {
+	for name, spec := range map[string]Spec{"an inline mcp server": inlineMCP, "agents that are not an object": badAgents,
+		"an unknown model": badModel} {
 		if _, err := Run(ctx, r.a, "", r.command(t, false), spec, r.lim, nil); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -145,4 +171,143 @@ func TestEveryWayARunEndsTakesItsSettingsCopyAway(t *testing.T) {
 		t.Fatalf("the session's CLI read %q", res.Result)
 	}
 	r.leftBehind(t, "a session")
+}
+
+// Under limits, settings that are neither a JSON object nor a path, agents
+// that are not an object, and an mcp_config entry that is not a path are
+// refused: Claude Code would read true or 123 as the path of a file, from
+// the run's directory, that nothing has vetted. null is the field not given.
+// Without limits every value passes as it was given.
+func TestUnderLimitsAValueClaudeCodeWouldReadAsAPathIsRefused(t *testing.T) {
+	useTempDir(t, resolved(t, t.TempDir()))
+	lim := &Limits{}
+	for _, bad := range []string{`true`, `123`, `[1]`, `""`, `false`} {
+		if _, err := specArgv(t, Spec{Prompt: "p", Settings: json.RawMessage(bad)}, "claude", lim); !errors.Is(err, ErrInvalidRequest) ||
+			!strings.Contains(err.Error(), "settings must be a JSON object or the path to a settings file here") {
+			t.Errorf("settings %s under limits: %v", bad, err)
+		}
+		if _, err := specArgv(t, Spec{Prompt: "p", Agents: json.RawMessage(bad)}, "claude", lim); !errors.Is(err, ErrInvalidRequest) ||
+			!strings.Contains(err.Error(), "agents must be a JSON object here") {
+			t.Errorf("agents %s under limits: %v", bad, err)
+		}
+		if _, err := specArgv(t, Spec{Prompt: "p", MCPConfig: []json.RawMessage{json.RawMessage(bad)}}, "claude", lim); !errors.Is(err, ErrInvalidRequest) ||
+			!strings.Contains(err.Error(), "mcp_config must be a path here") {
+			t.Errorf("mcp_config %s under limits: %v", bad, err)
+		}
+		argv, err := specArgv(t, Spec{Prompt: "p", Settings: json.RawMessage(bad), Agents: json.RawMessage(bad)}, "claude", nil)
+		if err != nil || !hasPair(argv, "--agents", bad) {
+			t.Errorf("%s without limits: %v %v", bad, argv, err)
+		}
+	}
+	if _, err := specArgv(t, Spec{Prompt: "p", MCPConfig: []json.RawMessage{json.RawMessage(`null`)}}, "claude", lim); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("a null mcp_config entry under limits: %v", err)
+	}
+	argv, err := specArgv(t, Spec{Prompt: "p", Settings: json.RawMessage(`null`), Agents: json.RawMessage(` null `)}, "claude", lim)
+	if err != nil || slices.Contains(argv, "--settings") || slices.Contains(argv, "--agents") {
+		t.Errorf("null settings and agents under limits are not given: %v %v", argv, err)
+	}
+}
+
+// Under limits the system prompts and the agents reach Claude Code by files
+// of the run's own too, by --system-prompt-file, --append-system-prompt-file
+// and --agents, holding exactly what was asked; without limits they stay on
+// the command line. json_schema stays there either way: Claude Code has no
+// file for it.
+func TestUnderLimitsSystemPromptsAndAgentsGoByFile(t *testing.T) {
+	useTempDir(t, resolved(t, t.TempDir()))
+	spec := Spec{Prompt: "p", SystemPrompt: "be terse\nalways", AppendSystemPrompt: "and kind",
+		Agents: json.RawMessage(`{"r": {"description":"d","prompt":"p"}}`), JSONSchema: json.RawMessage(`{"type":"object"}`)}
+	argv, err := specArgv(t, spec, "claude", &Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for flag, want := range map[string]string{"--system-prompt-file": "be terse\nalways", "--append-system-prompt-file": "and kind",
+		"--agents": `{"r":{"description":"d","prompt":"p"}}`} {
+		i := slices.Index(argv, flag)
+		if i < 0 || !strings.HasPrefix(argv[i+1], filepath.Join(os.TempDir(), privateDirPrefix)) {
+			t.Fatalf("%s must name a private file: %v", flag, argv)
+		}
+		if raw, err := os.ReadFile(argv[i+1]); err != nil || string(raw) != want {
+			t.Fatalf("%s holds %q (%v), want %q", flag, raw, err, want)
+		}
+		privateMode(t, argv[i+1], 0o600)
+	}
+	for _, a := range argv {
+		if a == "--system-prompt" || a == "--append-system-prompt" || strings.Contains(a, "terse") || strings.Contains(a, "kind") ||
+			strings.Contains(a, `"description"`) {
+			t.Fatalf("a prompt or the agents are on the command line: %v", argv)
+		}
+	}
+	if !hasPair(argv, "--json-schema", `{"type":"object"}`) {
+		t.Fatalf("json_schema has no file form and stays: %v", argv)
+	}
+	argv, err = specArgv(t, spec, "claude", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasPair(argv, "--system-prompt", spec.SystemPrompt) || !hasPair(argv, "--append-system-prompt", "and kind") ||
+		!hasPair(argv, "--agents", string(spec.Agents)) {
+		t.Fatalf("without limits they stay on the command line: %v", argv)
+	}
+}
+
+// The first private directory a process makes sweeps the ones processes that
+// have ended left: this user's directories named for a pid that is not
+// alive. A live process's, this process's own, a file, a link, and a name
+// that is not one of these stay.
+func TestAKilledRunsPrivateDirectoryIsSwept(t *testing.T) {
+	tmp := resolved(t, t.TempDir())
+	mk := func(name string) string {
+		t.Helper()
+		p := filepath.Join(tmp, name)
+		if err := os.MkdirAll(filepath.Join(p, "inner"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	dead, alive := 999991, 999992
+	gone := mk(privateDirPrefix + strconv.Itoa(dead) + "-1")
+	keep := []string{
+		mk(privateDirPrefix + strconv.Itoa(alive) + "-1"),
+		mk(privateDirPrefix + strconv.Itoa(os.Getpid()) + "-1"),
+		mk(privateDirPrefix + "x-1"),
+		mk(privateDirPrefix + strconv.Itoa(dead)),
+		mk("rota-hermetic-" + strconv.Itoa(dead) + "-1"),
+	}
+	file := filepath.Join(tmp, privateDirPrefix+strconv.Itoa(dead)+"-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keep = append(keep, file)
+	if link := filepath.Join(tmp, privateDirPrefix+strconv.Itoa(dead)+"-link"); os.Symlink(keep[0], link) == nil {
+		keep = append(keep, link)
+	}
+	sweepPrivateDirs(tmp, func(pid int) bool { return pid == alive })
+	if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a dead process's directory is still there: %v", err)
+	}
+	for _, p := range keep {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s was swept: %v", p, err)
+		}
+	}
+}
+
+// A run's first private directory in a temporary directory sweeps it: the
+// directory a process that has exited left goes as the next run stages its
+// settings.
+func TestTheNextRunSweepsWhatAKilledOneLeft(t *testing.T) {
+	r := newStagedRun(t)
+	ended := exec.Command(r.command(t, false).Bin, "-fakecli.warm")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(r.tmp, privateDirPrefix+strconv.Itoa(ended.Process.Pid)+"-1")
+	if err := os.MkdirAll(filepath.Join(left, "settings.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.spec(t).Check("claude", r.lim); err != nil {
+		t.Fatal(err)
+	}
+	r.leftBehind(t, "a check after a killed run")
 }

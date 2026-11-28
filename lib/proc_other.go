@@ -2,7 +2,10 @@
 
 package rota
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 // setPgid is a no-op outside Unix.
 func setPgid(*exec.Cmd) {}
@@ -20,3 +23,7 @@ func (s *stopper) stop() {
 }
 
 func (s *stopper) settle() {}
+
+// ownedByMe is true outside Unix, where the system's temporary directory is
+// the user's own already.
+func ownedByMe(os.FileInfo) bool { return true }

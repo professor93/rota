@@ -2251,6 +2251,7 @@ behind `--effort` and `--reasoning-effort`:
 | field | what each CLI is actually given |
 |---|---|
 | `json_schema` | `--json-schema` inline for claude and grok; codex is handed a file and `--output-schema` |
+| `system_prompt` | claude's `--system-prompt`, or under limits a file and `--system-prompt-file` (*[Safety](#safety)*); grok's `--system-prompt-override` |
 | `fork_session` | `--fork-session`, or codex's `exec fork` subcommand |
 | `ephemeral` | `--ephemeral`, or claude's `--no-session-persistence` |
 | `continue` | `-c`, `--continue`, or codex's `resume --last` |
@@ -5049,10 +5050,11 @@ the rest decorative.
 
 **Raw vendor flags** (`args`) — every option rota gates has a flag that undoes
 it, and keeping a deny-list current across vendor releases is a game rota
-loses. **An inline settings or MCP document** — Claude Code's settings may
-carry an `env` block and an MCP server is a command line with an environment,
-either of which sends the OAuth token wherever the request likes; a *path* to
-such a file is still accepted. **Plugin URLs** — a plugin is code fetched from
+loses. **An inline MCP document, and settings carrying those keys** —
+Claude Code's settings may carry an `env` block and an MCP server is a
+command line with an environment, either of which sends the OAuth token
+wherever the request likes; a *path* to an MCP file of URL-only servers is
+still accepted. **Plugin URLs** — a plugin is code fetched from
 wherever the URL points, and a plugin carries hooks, which are the commands
 the settings gate above exists to refuse; `plugin_dirs` inside a `--root`
 stays, because that is content the operator chose. **Config overrides**
@@ -5082,14 +5084,32 @@ A settings or MCP document a caller under limits hands over, a path or
 settings sent inline, is read once and vetted, and what was vetted is what
 Claude Code reads: a compact copy rota writes to a file readable by this
 machine's user alone, in a directory of the run's own that nobody else may
-enter, made under `scratch_dir` or else the system's temporary directory,
-which `--settings` or `--mcp-config` names. The directory goes when the run
-ends, however it ends. Handed the caller's path, Claude Code would read the
-file again later, after it could have been rewritten with the keys the vet
-refuses; handed the document on its command line, it would be in the process
-table for every user on the machine to read, and a large one could pass the
-limit on a command line's length. Without limits, at a person's own
-terminal, a path or a document reaches Claude Code as it was given.
+enter, which `--settings` or `--mcp-config` names. The run's
+`system_prompt` and `append_system_prompt` go the same way, by
+`--system-prompt-file` and `--append-system-prompt-file`, and so do its
+`agents`, by `--agents`, which Claude Code 2.1.332 reads from a file too.
+`json_schema` stays on the command line, since Claude Code has no file for
+it. The directory is made in the system's temporary directory, named for the
+process that made it, and never under `scratch_dir`, a request's own field
+that another user might be able to write in. It goes when the run ends,
+however it ends, and one a killed rota left is swept by the next run that
+makes one. Handed the caller's path, Claude Code would read the file again
+later, after it could have been rewritten with the keys the vet refuses;
+handed the document on its command line, it would be in the process table
+for every user on the machine to read, and a large one could pass the limit
+on a command line's length.
+
+Under limits, `settings` is a JSON object or the path to a settings file,
+`agents` a JSON object, and each `mcp_config` the path to a file; anything
+else, `true` or `123` or an empty string, is `400`, since Claude Code would
+read it as the path of a file nobody checked: *settings must be a JSON object
+or the path to a settings file here: Claude Code would read anything else as
+a path nothing has checked*, *agents must be a JSON object here: Claude Code
+would read anything else as a path nothing has checked* and *mcp_config must
+be a path here: Claude Code would read anything else as a path nothing has
+checked*. A `null` `settings` or `agents` is the field not given. Without
+limits, at a person's own terminal, every value reaches Claude Code as it
+was given.
 
 rota's own secrets never reach the agent: `ROTA_TOKEN` and `ROTA_HOME` are
 removed from the child environment unconditionally, as are the proxy and

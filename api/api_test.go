@@ -146,17 +146,21 @@ func fakeClaude() {
 			}
 		}
 	}
-	// SETTINGS is what the file the last --settings names held as the CLI
-	// ran: a run's vetted settings reach it by path.
-	var settings []byte
-	for i := len(args) - 2; i >= 0; i-- {
-		if args[i] == "--settings" {
-			settings, _ = os.ReadFile(args[i+1])
-			break
+	// SYSTEM, APPEND, AGENTS and SETTINGS are what the files the last of
+	// these flags name held as the CLI ran: a run under limits hands them
+	// over by path.
+	read := func(flag string) []byte {
+		for i := len(args) - 2; i >= 0; i-- {
+			if args[i] == flag {
+				raw, _ := os.ReadFile(args[i+1])
+				return raw
+			}
 		}
+		return nil
 	}
-	summary := fmt.Sprintf("PROMPT=%s ARGS=%s TOKEN=%s FILES=%s CWD=%s SETTINGS=%s", prompt, strings.Join(args, " "),
-		os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"), strings.Join(files, ","), mustCwd(), settings)
+	summary := fmt.Sprintf("PROMPT=%s ARGS=%s TOKEN=%s FILES=%s CWD=%s SYSTEM=%s APPEND=%s AGENTS=%s SETTINGS=%s", prompt,
+		strings.Join(args, " "), os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"), strings.Join(files, ","), mustCwd(),
+		read("--system-prompt-file"), read("--append-system-prompt-file"), read("--agents"), read("--settings"))
 	result := map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": "s-1",
 		"result": summary, "structured_output": map[string]bool{"ok": true}, "num_turns": 1, "total_cost_usd": 0.01,
 		"usage": map[string]int{"input_tokens": 1}}
@@ -613,7 +617,7 @@ func TestRunClaudeMapsEveryFieldAndFeedsPromptOnStdin(t *testing.T) {
 	for _, want := range []string{"PROMPT=hello there", "TOKEN=tok-1", "CWD=" + realSub,
 		"-p --output-format json", "--model claude-opus-5-5", "--effort high", "--fallback-model sonnet", `--json-schema {"type":"object"}`,
 		"--max-budget-usd 1.5", "--session-id 11111111-1111-1111-1111-111111111111", "--fork-session", "--no-session-persistence", "--name n1",
-		"--system-prompt sys", "--append-system-prompt app", `SETTINGS={"a":1,"disableRemoteControl":true}`, `--agents {"r":{"description":"d","prompt":"p"}}`, "--agent r",
+		"SYSTEM=sys", "APPEND=app", `SETTINGS={"a":1,"disableRemoteControl":true}`, `AGENTS={"r":{"description":"d","prompt":"p"}}`, "--agent r",
 		"--strict-mcp-config", "--plugin-url https://x/p.zip", "--autocompact 200000", "--exclude-dynamic-system-prompt-sections",
 		"--setting-sources user,project", "--worktree wt1", "--permission-mode plan", "--allowedTools Bash(git *),Edit", "--disallowedTools WebFetch", "--tools Bash,Edit",
 		"--restricted", "--safe-mode", "--disable-slash-commands", "--include-hook-events", "--forward-subagent-text",
@@ -623,11 +627,20 @@ func TestRunClaudeMapsEveryFieldAndFeedsPromptOnStdin(t *testing.T) {
 			t.Fatalf("missing %q in %q", want, out.Result)
 		}
 	}
-	// The settings reached the CLI as SETTINGS shows them, by the path of a
-	// private copy and never on its command line.
-	if staged := regexp.MustCompile(`--settings \S*rota-config-\S*settings\.json `); !staged.MatchString(out.Result) ||
-		strings.Contains(out.Result, "--settings {") {
-		t.Fatalf("--settings must name the run's own copy: %q", out.Result)
+	// The settings, the system prompts and the agents reached the CLI as
+	// SETTINGS, SYSTEM, APPEND and AGENTS show them, by the paths of private
+	// copies and never on its command line.
+	for flag, name := range map[string]string{"--settings": "settings.json", "--system-prompt-file": "system-prompt.txt",
+		"--append-system-prompt-file": "append-system-prompt.txt", "--agents": "agents.json"} {
+		staged := regexp.MustCompile(regexp.QuoteMeta(flag) + ` \S*rota-config-\S*` + regexp.QuoteMeta(name) + ` `)
+		if !staged.MatchString(out.Result) {
+			t.Fatalf("%s must name the run's own copy: %q", flag, out.Result)
+		}
+	}
+	for _, inline := range []string{"--settings {", "--agents {", "--system-prompt sys", "--append-system-prompt app"} {
+		if strings.Contains(out.Result, inline) {
+			t.Fatalf("%q is on the command line: %q", inline, out.Result)
+		}
 	}
 	if out.SessionID != "s-1" || string(out.Structured) != `{"ok":true}` || out.ExitCode != 0 || !strings.Contains(out.Stderr, "stderr-line") ||
 		out.Account != 1 || out.Provider != "claude" || out.CostUSD != 0.01 || out.NumTurns != 1 || out.IsError {
