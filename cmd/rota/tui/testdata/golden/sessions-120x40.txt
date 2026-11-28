@@ -1,0 +1,10 @@
+Live · 2 · 1 need you                         refactor
+>  refactor   needs you   #12 work@example.…  needs you: waiting for permission
+   audit      running     #3 cdx@example.com  Refactoring the parser
+Stopped · 2                                   #12 work@example.com · claude · login
+   fix-tests  interrupted #12 work@example.…  folder /home/me/api
+   old        ended 0     #3 cdx@example.com  worktree /home/me/api/.claude/worktrees/refactor · c copies it
+Conversations · 1                             conversation c0ffee11
+   docs pass  claude      #13 home@example.…  started 19:14 (1h 3m)
+                                              keyboard local · 1 watching
+                                              size 120×40
