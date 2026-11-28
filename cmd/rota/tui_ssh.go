@@ -162,7 +162,7 @@ type sshAttacher struct {
 	s         sshd.TUISession
 	who       func(ctx context.Context) (tui.Principal, error)
 	terminals string             // the daemon's terminals folder
-	win       *tuiSessionsWindow // the channel's window, for the Sessions tab's attaches
+	win       *tuiSessionsWindow // the channel's window, for the Sessions tab's attaches; sshTUIIn always sets it
 
 	mu       sync.Mutex
 	gives    []func()
@@ -281,9 +281,6 @@ func (a *sshAttacher) held(c *rotaclient.Client, id string, watch bool) (tui.Att
 	}
 	x := heldAttach(c, id, a.terminals, watch, &a.s).(*tuiAttached)
 	x.open = func() (func(), error) {
-		if a.win == nil {
-			return give, nil
-		}
 		resized, stop := a.win.watch()
 		x.SetWindow(a.win.size, resized)
 		return func() { stop(); give() }, nil
