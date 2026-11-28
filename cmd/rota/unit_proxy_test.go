@@ -183,26 +183,32 @@ func TestAHeldCLIGetsNoCarriedProxyButTheNoProxyList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, err := p.Launch(&rota.Account{ID: 1, Provider: "claude", Token: rota.Token{Access: "t"}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]bool{}
-	for _, e := range rota.Environ(daemon, cmd) {
-		k, _, _ := strings.Cut(e, "=")
-		seen[k] = true
-	}
-	for _, k := range carriedVars {
-		keeps := k == "NO_PROXY" || k == "no_proxy"
-		if keeps && !seen[k] {
-			t.Errorf("a held CLI lost %s", k)
+	// A login, and an API key: each launch route drops the same ones.
+	for name, a := range map[string]*rota.Account{
+		"a login":       {ID: 1, Provider: "claude", Token: rota.Token{Access: "t"}},
+		"a Console key": {ID: 2, Provider: "claude", Credential: "apikey", Token: rota.Token{Access: "sk-ant-api03-x"}},
+	} {
+		cmd, err := p.Launch(a, "")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !keeps && seen[k] {
-			t.Errorf("a held CLI is given %s, which a launch drops", k)
+		seen := map[string]bool{}
+		for _, e := range rota.Environ(daemon, cmd) {
+			k, _, _ := strings.Cut(e, "=")
+			seen[k] = true
 		}
-	}
-	if !seen["PATH"] {
-		t.Error("a held CLI lost PATH")
+		for _, k := range carriedVars {
+			keeps := k == "NO_PROXY" || k == "no_proxy"
+			if keeps && !seen[k] {
+				t.Errorf("%s: a held CLI lost %s", name, k)
+			}
+			if !keeps && seen[k] {
+				t.Errorf("%s: a held CLI is given %s, which a launch drops", name, k)
+			}
+		}
+		if !seen["PATH"] {
+			t.Errorf("%s: a held CLI lost PATH", name)
+		}
 	}
 }
 

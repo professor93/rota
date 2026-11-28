@@ -84,10 +84,11 @@ func (c *cli) serveUninstall(args []string) error {
 // could otherwise neither refresh nor read usage nor fetch model lists,
 // while the same commands work from the shell that installed it. A variable
 // set to nothing is carried too: it can cancel its other-case twin. They are
-// the daemon's own: a CLI it holds is launched as any CLI is, with the
-// proxy and certificate variables a launch drops (lib's networkRedirecting)
-// taken out, so only NO_PROXY and no_proxy reach it, and its proxy is the
-// one in Claude Code's own settings (env in its settings.json).
+// the daemon's own: a CLI it holds, on a login or on an API key, is launched
+// as any CLI is, with the proxy and certificate variables a launch drops
+// (lib's networkRedirecting) taken out, so only NO_PROXY and no_proxy reach
+// it, and its proxy is the one in Claude Code's own settings (env in its
+// settings.json).
 var carriedVars = []string{
 	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
 	"NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
