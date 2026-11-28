@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -730,41 +731,121 @@ func TestServicesNeverDrawAKey(t *testing.T) {
 		k + "\x1b[2J",
 	}
 	for i, form := range forms {
-		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			s := servicesRunning()
-			s.Audit = append(s.Audit, AuditLine{At: servicesAt(-time.Minute), Text: "terminal typed " + form})
-			s.Sinks[1].LastError = "the hook said " + form
-			s.Sinks[0].Name = "tg " + form
-			s.Err = "server.toml: " + form
-			s.Version, s.Host, s.SSHKey = form, form, form
-			s.Store = "/x/" + form
-			s.HTTP = "http://box:8787/" + form
-			sv := servicesServing(&s)
-			sv.ActFn = func(context.Context, string) (string, error) { return "", errors.New("act " + form) }
-			sv.TestSinkFn = func(_ context.Context, sink string) ([]SinkOutcome, error) {
-				return []SinkOutcome{{Sink: sink, Answered: true, Error: "502 " + form}}, nil
-			}
-			sv.InviteFn = func(context.Context, time.Duration) (Invite, error) { return Invite{}, errors.New("inv " + form) }
-			m, _ := servicesModel(t, sv, "control")
-			sess := servicesViewers()
-			sess.List[0].Viewers[0].Name = "ana " + form
-			sess.List[0].Holder = "ana " + form
-			sess.List[0].Name = form
-			run(t, m, size(80, 40), sess)
-			servicesNoKey(t, "state", servicesScreen(m))
-			run(t, m, press("t")...)
-			servicesNoKey(t, "test toast", servicesScreen(m))
-			run(t, m, press("s", "y")...)
-			servicesNoKey(t, "act toast", servicesScreen(m))
-			run(t, m, press("v")...)
-			servicesNoKey(t, "invite toast", servicesScreen(m))
-			sv.ServiceFn = func(context.Context) (Service, error) { return Service{}, errors.New("read " + form) }
-			run(t, m, serviceMsg{Err: errors.New("read " + form)})
-			servicesNoKey(t, "read failure", servicesScreen(m))
-			run(t, m, actedMsg{Act: "start", Said: "ok\nstarted " + form + "\n"})
-			servicesNoKey(t, "act said", servicesScreen(m))
-		})
+		for _, local := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%d-local=%v", i, local), func(t *testing.T) {
+				servicesNeverDrawsKey(t, form, local)
+			})
+		}
 	}
+}
+
+// servicesNeverDrawsKey is TestServicesNeverDrawAKey's run for one form of
+// a key, locally or over SSH, where the Daemon section names the host and
+// its config, and the Audit the log.
+func servicesNeverDrawsKey(t *testing.T, form string, local bool) {
+	s := servicesRunning()
+	s.Audit = append(s.Audit, AuditLine{At: servicesAt(-time.Minute), Text: "terminal typed " + form})
+	s.Sinks[1].LastError = "the hook said " + form
+	s.Sinks[0].Name = "tg " + form
+	s.Sinks[0].Type, s.Sinks[1].State = "t "+form, "s "+form
+	s.Err = "server.toml: " + form
+	s.Version, s.Host, s.SSHKey = form, form, form
+	s.Store, s.Unit, s.Log, s.Config = "/x/"+form, "/u/"+form, "/l/"+form, "/c/"+form
+	s.HTTP, s.SSH = "http://box:8787/"+form, "box:2222/"+form
+	if !local {
+		s.Local, s.Audit = false, nil
+	}
+	sv := servicesServing(&s)
+	sv.ActFn = func(context.Context, string) (string, error) { return "", errors.New("act " + form) }
+	sv.TestSinkFn = func(_ context.Context, sink string) ([]SinkOutcome, error) {
+		return []SinkOutcome{{Sink: sink, Answered: true, Error: "502 " + form}}, nil
+	}
+	sv.InviteFn = func(context.Context, time.Duration) (Invite, error) { return Invite{}, errors.New("inv " + form) }
+	m, _ := servicesModel(t, sv, "control")
+	sess := servicesViewers()
+	sess.List[0].Viewers[0].Name = "ana " + form
+	sess.List[0].Viewers[1].Role = "r " + form
+	sess.List[0].Holder = "ana " + form
+	sess.List[0].Name = form
+	run(t, m, size(80, 40), sess)
+	servicesNoKey(t, "state", servicesScreen(m))
+	run(t, m, press("t")...)
+	servicesNoKey(t, "test toast", servicesScreen(m))
+	run(t, m, press("s", "y")...)
+	servicesNoKey(t, "act toast", servicesScreen(m))
+	run(t, m, press("v")...)
+	servicesNoKey(t, "invite toast", servicesScreen(m))
+	sv.ServiceFn = func(context.Context) (Service, error) { return Service{}, errors.New("read " + form) }
+	run(t, m, serviceMsg{Err: errors.New("read " + form)})
+	servicesNoKey(t, "read failure", servicesScreen(m))
+	run(t, m, actedMsg{Act: "start", Said: "ok\nstarted " + form + "\n"})
+	servicesNoKey(t, "act said", servicesScreen(m))
+}
+
+// servicesSetAll sets every string field of the struct v points at to its
+// name, a space and form, into slices of structs too.
+func servicesSetAll(v reflect.Value, form, prefix string) {
+	v = reflect.Indirect(v)
+	if v.Kind() != reflect.Struct {
+		return
+	}
+	for i := range v.NumField() {
+		f := v.Field(i)
+		if !f.CanSet() {
+			continue
+		}
+		name := prefix + v.Type().Field(i).Name
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString(name + " " + form)
+		case reflect.Slice:
+			for j := range f.Len() {
+				servicesSetAll(f.Index(j).Addr(), form, fmt.Sprintf("%s%d", name, j))
+			}
+		}
+	}
+}
+
+// servicesAllClean fails for every string reachable from v that still
+// holds the key's body or an escape.
+func servicesAllClean(t *testing.T, v reflect.Value, path string) {
+	t.Helper()
+	switch v.Kind() {
+	case reflect.String:
+		if strings.Contains(v.String(), servicesKeyBody) || strings.Contains(v.String(), "\x1b") {
+			t.Errorf("%s is not cleaned: %q", path, v.String())
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			servicesAllClean(t, v.Field(i), path+"."+v.Type().Field(i).Name)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			servicesAllClean(t, v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+		}
+	}
+}
+
+// What View draws is cleaned field by field when it is read: every string
+// field of Service, Sink and AuditLine (Unit, SSH, Log, Config, Host, a
+// sink's Type and State among them), and of every viewer, Role included.
+// A field added later and not cleaned fails here.
+func TestServicesCleansEveryStringField(t *testing.T) {
+	hostile := "\x1b]52;c;ZXZpbA==\x07 sk-ant-api03-" + servicesKeyBody
+	s := servicesRunning()
+	servicesSetAll(reflect.ValueOf(&s), hostile, "")
+	servicesAllClean(t, reflect.ValueOf(servicesCleaned(s)), "Service")
+
+	sess := servicesViewers()
+	for i := range sess.List {
+		servicesSetAll(reflect.ValueOf(&sess.List[i]), hostile, "")
+		sess.List[i].State = "live"
+	}
+	viewers := servicesViewersOf(sess)
+	if len(viewers) == 0 {
+		t.Fatal("no viewers were read")
+	}
+	servicesAllClean(t, reflect.ValueOf(viewers), "viewers")
 }
 
 func TestWatchSeesNoActions(t *testing.T) {
