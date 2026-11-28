@@ -120,6 +120,8 @@ func (t *sessionsTab) lines(cols []col, width int) []sessionsViewText {
 		say(th.Over, "the sessions could not be read: "+t.failed)
 	case !t.seen:
 		say(th.Muted, "reading the sessions…")
+	case len(t.list) > 0:
+		// A session held through a no-daemon poll is listed: no line.
 	case t.noDaemon && ctl:
 		say(th.Text, sessionsViewNoDaemon)
 	case t.noDaemon:
@@ -256,7 +258,7 @@ func (t *sessionsTab) accountCell(r sessRow, w int) string {
 		case kind == "shell":
 			return sessionsViewCell(th.Muted, "shell", w)
 		case r.C != nil && r.C.Shared:
-			return sessionsViewCell(th.Muted, "shared", w)
+			return sessionsViewCell(th.Muted, sessionsViewWord([]string{"shared", "shrd"}, w), w)
 		}
 		return strings.Repeat(" ", max(w, 0))
 	}
@@ -370,7 +372,7 @@ func (t *sessionsTab) details(r sessRow, width int) []string {
 	}
 	if s.Conversation != "" {
 		add(th.Text, "conversation "+sessionsShort(s.Conversation))
-	} else if s.Provider == "claude" && sessionsLive(s) {
+	} else if s.Provider == "claude" && sessionsLive(s) && t.e.control() {
 		add(th.Muted, "m cannot move it: its conversation is not known")
 	}
 	switch {

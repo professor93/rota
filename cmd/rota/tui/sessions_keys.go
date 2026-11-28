@@ -77,6 +77,8 @@ func (t *sessionsTab) arm() {
 		enter = "watch"
 	case stopped && sessionsLeads(*r.S), conv:
 		enter = "resume"
+	case stopped && r.S.Resumable:
+		enter = "r resumes"
 	case stopped:
 		enter = "why not"
 	}
@@ -179,8 +181,10 @@ func (t *sessionsTab) key(msg tea.KeyPressMsg) tea.Cmd {
 // says r does it, and on any other stopped one why it cannot be.
 func (t *sessionsTab) enter(r sessRow) tea.Cmd {
 	switch {
-	case r.C != nil:
+	case r.C != nil && r.C.Provider == "claude":
 		return t.do.resume(t, r)
+	case r.C != nil:
+		return nil
 	case sessionsLive(*r.S):
 		return t.do.attach(t, *r.S, !t.e.control())
 	case sessionsLeads(*r.S):

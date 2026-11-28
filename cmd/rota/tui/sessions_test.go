@@ -468,6 +468,9 @@ func TestDetailsSayAccountCredentialAndWorktree(t *testing.T) {
 	if got := details("old"); !strings.Contains(got, "ended, exit 0 · codex resumes with its own CLI's arguments") {
 		t.Errorf("old's details:\n%s", got)
 	}
+	if got := details("notes"); !strings.Contains(got, "shared home · claude") || strings.Contains(got, "#0") {
+		t.Errorf("a shared conversation's details:\n%s", got)
+	}
 	list := sessionsListing()
 	list.Accounts[0].Credential = "apikey"
 	host.e.list = list
@@ -541,6 +544,12 @@ func TestSessionsWatchSeesNoChangeKeys(t *testing.T) {
 	if h := help(); !slices.Equal(h, []string{"/", "c", "↑/k", "↓/j"}) {
 		t.Errorf("watch on a stopped session is offered %q", h)
 	}
+	// Watch has no m, so it is not told why m does not move a session.
+	run(t, host, sessionsMsg{List: sessionsMore()})
+	sessionsSelect(t, s, "bare")
+	if r, _ := s.current(); strings.Contains(ansi.Strip(strings.Join(s.details(r, 200), "\n")), "m cannot move") {
+		t.Errorf("watch is told why m does not move bare")
+	}
 	sessionsSelect(t, s, "refactor")
 	run(t, host, press("enter")...)
 	if g := got(); !slices.Equal(g, []string{"attach refactor true"}) {
@@ -588,7 +597,7 @@ func TestEnterDoesWhatTheRowAllows(t *testing.T) {
 		return ""
 	}
 	for name, want := range map[string]string{"refactor": "attach", "fix-tests": "resume", "docs pass": "resume",
-		"done": "why not", "old": "why not"} {
+		"done": "r resumes", "old": "why not"} {
 		if got := enterSays(name); got != want {
 			t.Errorf("⏎ on %s says %q, not %q", name, got, want)
 		}
@@ -723,11 +732,14 @@ func TestPollingFollowsWhatIsShown(t *testing.T) {
 	// The conversations' minute comes while Sessions is hidden: nothing is
 	// read then, and Sessions shown again reads them at once.
 	step(36*time.Second, 8, 1, "a minute after the first show")
+	// Shown again at 70 s, out of step with the minute's chain (due at
+	// 120 s), so a second chain started by the show would read at 130 s.
+	step(10*time.Second, 8, 1, "70 s after the first show")
 	run(t, host, shownMsg{Place: tabsSessions})
 	step(0, 9, 2, "Sessions again")
 	step(2*time.Second, 10, 2, "2 s into Sessions again")
-	// One minute chain runs, however often Sessions is shown.
-	step(58*time.Second, 11, 3, "two minutes after the first show")
+	step(48*time.Second, 11, 3, "two minutes after the first show")
+	step(10*time.Second, 12, 3, "a minute after Sessions was shown again")
 	run(t, host, sessionChangedMsg{Session: client.Session{ID: "t-x", Name: "x", State: "live"}})
 	if n := count("Conversations()"); n != 4 {
 		t.Errorf("a change's answer read the conversations %d times in all, not 4", n)
@@ -818,6 +830,22 @@ func TestOneConversationInTwoHomesIsTwoRows(t *testing.T) {
 	if g := got(); !slices.Equal(g, []string{"resume docs pass"}) {
 		t.Errorf("r reached %q", g)
 	}
+	// Two copies written at the same moment are ordered by their key,
+	// whatever order the listing gave them in.
+	tie13 := Conversation{Account: 13, Provider: "claude", ID: "71e00000-1111-4222-8333-444455556666", Name: "tie",
+		At: sessionsAgo(time.Hour)}
+	tie12 := tie13
+	tie12.Account = 12
+	for _, list := range [][]Conversation{{tie13, tie12}, {tie12, tie13}} {
+		run(t, host, conversationsMsg{List: list})
+		var keys []string
+		for _, r := range s.rows() {
+			keys = append(keys, sessionsKey(r))
+		}
+		if want := []string{"c:12:" + tie12.ID, "c:13:" + tie13.ID}; !slices.Equal(keys, want) {
+			t.Errorf("tied copies are ordered %q, not %q", keys, want)
+		}
+	}
 }
 
 // A poll that says no daemon, answered after n started one and its
@@ -830,6 +858,9 @@ func TestANoDaemonPollKeepsASessionJustStarted(t *testing.T) {
 	run(t, host, sessionChangedMsg{Session: fresh})
 	if s.sel != "s:t-fresh" || !slices.Contains(sessionsNames(s), "fresh") {
 		t.Errorf("a no-daemon poll dropped the session just started: %q, rows %q", s.sel, sessionsNames(s))
+	}
+	if v := ansi.Strip(s.View(60, 20)); strings.Contains(v, "No rota daemon") {
+		t.Errorf("the no-daemon line is drawn above the session it holds:\n%s", v)
 	}
 }
 
