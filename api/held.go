@@ -36,8 +36,9 @@ import (
 var (
 	// holdBeat is how often this end pings a holder, and a third of how long
 	// a link may say nothing before it is treated as gone: the holder's own
-	// Beat, so both ends judge a link alike.
-	holdBeat = 10 * time.Second
+	// Beat, so both ends judge a link alike. A server reads it once, as it
+	// starts (Server.beat).
+	holdBeat = holdBeatUsual
 	// holdHandshake bounds dialling a holder and its first frames.
 	holdHandshake = 2 * time.Second
 	// holdRedial is how often a lost link to a holder that is still alive
@@ -53,6 +54,10 @@ var (
 	// termKillAfter, and must have the time to record that ending.
 	holdKillLater = 2 * time.Second
 )
+
+// holdBeatUsual is holdBeat as rota ships it, and the beat of a Server
+// that New did not make.
+const holdBeatUsual = 10 * time.Second
 
 const (
 	// heldTyped is how many keystroke frames are remembered by sequence
@@ -82,13 +87,13 @@ var heldFeatures = []string{holdwire.FeatScreen, holdwire.FeatState, holdwire.Fe
 /* ---------------------------------------------------------------- the link --- */
 
 // linkHolder dials a holder, agrees a major and asks for output from the
-// offset since picks, given the welcome.
-func linkHolder(dir string, since func(*holdwire.WelcomeMsg) int64) (*share.Conn, *holdwire.WelcomeMsg, error) {
+// offset since picks, given the welcome. beat is the link's beat.
+func linkHolder(dir string, beat time.Duration, since func(*holdwire.WelcomeMsg) int64) (*share.Conn, *holdwire.WelcomeMsg, error) {
 	c, err := net.DialTimeout("unix", holdwire.SockPath(dir), holdHandshake)
 	if err != nil {
 		return nil, nil, err
 	}
-	conn := share.NewConn(c, holdBeat)
+	conn := share.NewConn(c, beat)
 	conn.Deadline(time.Now().Add(holdHandshake))
 	fail := func(err error) (*share.Conn, *holdwire.WelcomeMsg, error) {
 		conn.Close()
@@ -172,6 +177,18 @@ type heldTerm struct {
 	convCwd string
 	// convName is the name the CLI gave the conversation, kept the same way.
 	convName string
+	// args are the arguments the session's record keeps (Meta.Args), for
+	// whether it can be resumed: set once, before the session is listed.
+	args []string
+	// resuming is a stopped session on its way back (heldChangeClaim): it
+	// is described as resuming until its next life replaces it, or the
+	// resume does not start and it is as it was.
+	resuming bool
+	// stated is the holder having sent a State, and kept what its last one
+	// said of its screen: a screen that comes back is one it said was gone.
+	// Both outlive a relink, which dials the same holder process; a server
+	// that adopts the session starts them afresh.
+	stated, kept bool
 	// said is the state frame everyone attached was last told
 	// (termSession.tellState). It is guarded by the session's mu, not this
 	// one.
@@ -185,6 +202,23 @@ type heldTerm struct {
 	// sends are the sends waiting for the holder's answer, by sequence.
 	sendSeq uint64
 	sends   map[uint64]*sending
+
+	// attn is whether the session wants its person (attention.go), from
+	// what the holder last said, from stated above and from these: bells is
+	// how many bells it has rung; keyAt is the last keystroke typed into it
+	// and typedAt the last a viewer typed; fitAt is the last resize it took,
+	// linkedAt when its output began here, and activeAt the last output that
+	// was activity. adopted is a session this server took up rather than
+	// started, whose output below replayTo is what its holder replayed.
+	attn     attention
+	bells    uint64
+	keyAt    time.Time
+	typedAt  time.Time
+	fitAt    time.Time
+	linkedAt time.Time
+	activeAt time.Time
+	adopted  bool
+	replayTo int64
 }
 
 func (h *heldTerm) link() *share.Conn {
@@ -213,6 +247,13 @@ func (h *heldTerm) typeFrom(tc *termConn, p []byte) error {
 	h.seq++
 	seq := h.seq
 	h.typed[seq%heldTyped] = typist{seq: seq, tc: tc}
+	// A keystroke's echo is not activity, and a viewer typing is somebody
+	// there, whom nothing is said to for a while (attention.go). Focus and
+	// mouse reports are their terminal's, not their typing.
+	h.keyAt = h.s.now()
+	if tc != nil && !attnReportsOnly(p) {
+		h.typedAt = h.keyAt
+	}
 	h.mu.Unlock()
 	if err := conn.Send(holdwire.Input, holdwire.PutInput(seq, p)); err != nil {
 		return errHeldAway
@@ -266,9 +307,10 @@ func (h *heldTerm) gone() bool {
 // describe adds what only a held terminal has. Called with the session's mu
 // held.
 //
-// reachable is whether the link to the holder is up now. resumable is an
-// interrupted session whose conversation is known — the one Resume can
-// start again on.
+// reachable is whether the link to the holder is up now. resumable is
+// what its record will say (holdwire.Record.Resumable): a claude session
+// that has stopped, ended or interrupted, on a conversation Resume can take
+// up again, which PATCH resumes.
 func (h *heldTerm) describe(doc map[string]any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -280,7 +322,10 @@ func (h *heldTerm) describe(doc map[string]any) {
 	doc["title"] = vtscan.CleanTitle(h.title)
 	doc["conversation"] = h.conv
 	doc["conversation_cwd"] = h.convCwd
-	doc["resumable"] = h.state == heldInterrupted && h.conv != ""
+	doc["resumable"] = h.resumable()
+	if h.resuming {
+		doc["state"], doc["resumable"] = string(heldChangeResuming), false
+	}
 	doc["name"] = h.name()
 	doc["status"] = h.status()
 	if h.state == heldLive {
@@ -296,6 +341,22 @@ func (h *heldTerm) describe(doc map[string]any) {
 			doc["ended_at"] = h.stopped.Format(time.RFC3339)
 		}
 	}
+}
+
+// resumable is holdwire.Record.Resumable's rule for the session as this
+// server holds it, so its description and its record, and the PATCH that
+// resumes it, agree. Called with the session's mu and h.mu held.
+func (h *heldTerm) resumable() bool {
+	state := holdwire.StateLive
+	switch h.state {
+	case heldEnded:
+		state = holdwire.StateEnded
+	case heldInterrupted:
+		state = holdwire.StateInterrupted
+	}
+	r := holdwire.Record{ID: h.ts.id, State: state, Meta: &holdwire.Meta{
+		Kind: h.ts.kind, Provider: h.ts.provider, Conversation: h.conv, Args: h.args}}
+	return r.Resumable()
 }
 
 // name is the first of these that there is: what the person called it, the
@@ -373,8 +434,17 @@ func (h *heldTerm) run(termSink) int {
 	}
 }
 
+// linkBeat is the beat s's links to holders go by: the one New read, or
+// holdBeatUsual for a Server New did not make, which has none.
+func (s *Server) linkBeat() time.Duration {
+	if s.beat > 0 {
+		return s.beat
+	}
+	return holdBeatUsual
+}
+
 func (h *heldTerm) ping(stop chan struct{}) {
-	t := time.NewTicker(holdBeat)
+	t := time.NewTicker(h.s.linkBeat())
 	defer t.Stop()
 	for {
 		select {
@@ -408,6 +478,7 @@ func (h *heldTerm) read(conn *share.Conn) (code int, ended bool) {
 				now := h.s.now()
 				wasQuiet := now.Sub(h.lastOut) >= heldQuiet
 				h.lastOut = now
+				h.noteOutput(off, now)
 				h.mu.Unlock()
 				h.ts.outputAt(off, p)
 				if wasQuiet {
@@ -417,6 +488,9 @@ func (h *heldTerm) read(conn *share.Conn) (code int, ended bool) {
 		case holdwire.Resized:
 			var msg holdwire.SizeMsg
 			if share.Unmarshal(payload, &msg) == nil {
+				h.mu.Lock()
+				h.fitAt = h.s.now() // what the CLI prints next is its redraw
+				h.mu.Unlock()
 				h.ts.resizedBy(msg.Cols, msg.Rows)
 			}
 		case holdwire.Exit:
@@ -427,8 +501,8 @@ func (h *heldTerm) read(conn *share.Conn) (code int, ended bool) {
 			return msg.Code, true
 		case holdwire.State:
 			var msg holdwire.StateMsg
-			if share.Unmarshal(payload, &msg) == nil {
-				h.noteState(&msg)
+			if share.Unmarshal(payload, &msg) == nil && h.noteState(&msg) {
+				h.ts.repaintViewers()
 			}
 		case holdwire.Screen:
 			h.screened(payload)
@@ -472,7 +546,7 @@ func (h *heldTerm) relink() (code int, back bool) {
 			}
 			return -1, false
 		}
-		conn, w, err := linkHolder(h.dir, func(*holdwire.WelcomeMsg) int64 { return h.ts.end() })
+		conn, w, err := linkHolder(h.dir, h.s.linkBeat(), func(*holdwire.WelcomeMsg) int64 { return h.ts.end() })
 		if err == nil {
 			h.mu.Lock()
 			h.conn, h.features = conn, w.Features
@@ -540,16 +614,24 @@ func (h *heldTerm) setState(state string, code int) {
 
 // noteState keeps what the holder last said about the session, and tells
 // everyone attached if that changed how it is. A registry that has gone
-// keeps the conversation it last named.
-func (h *heldTerm) noteState(msg *holdwire.StateMsg) {
-	h.keepState(msg)
+// keeps the conversation it last named. cameBack is the holder's screen
+// kept again after it said it was retired, on this link or one before it.
+// The first State this server has from the holder says only what is so, and
+// a holder older than the field never says it keeps one, so neither ever
+// comes back.
+func (h *heldTerm) noteState(msg *holdwire.StateMsg) (cameBack bool) {
+	cameBack = h.keepState(msg)
 	h.ts.tellState() // once h.mu is let go: the lock order is ts.mu, then h.mu
+	return cameBack
 }
 
-func (h *heldTerm) keepState(msg *holdwire.StateMsg) {
+func (h *heldTerm) keepState(msg *holdwire.StateMsg) (cameBack bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	cameBack = h.stated && !h.kept && msg.Screen
+	h.stated, h.kept = true, msg.Screen
 	h.title = msg.Title
+	h.bells = msg.Bells
 	if msg.Registry != nil {
 		h.reg = *msg.Registry
 		if msg.Registry.SessionID != "" {
@@ -560,6 +642,29 @@ func (h *heldTerm) keepState(msg *holdwire.StateMsg) {
 		}
 		if msg.Registry.Cwd != "" {
 			h.convCwd = msg.Registry.Cwd
+		}
+	}
+	return cameBack
+}
+
+// repaintViewers repaints every viewer of a held session from its screen,
+// by the path a viewer that fell behind takes: the output still in its
+// queue is dropped, and once that is gone it is sent repaint, the screen and
+// the output after it. A viewer behind already is repainted anyway. Its
+// writer is woken with a piece of output holding nothing, which a viewer
+// that is behind never sees.
+func (ts *termSession) repaintViewers() {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	for _, tc := range ts.conns {
+		if tc.catchUp == nil || tc.behind.Swap(true) {
+			continue
+		}
+		tc.queued.Add(1)
+		select {
+		case tc.out <- termFrame{op: opBinary}:
+		default:
+			tc.queued.Add(-1) // a writer with a full queue is awake
 		}
 	}
 }

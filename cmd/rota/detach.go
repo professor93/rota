@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/professor93/rota/cmd/rota/attach"
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/pty"
@@ -46,7 +47,8 @@ const (
 // --remote-control with an account named is readied here, as a run that
 // opens the CLI readies it, and its flag added to the arguments. With none
 // named the account is not known until the daemon has chosen it, so the
-// daemon is asked to ready whichever it chooses.
+// daemon is asked to ready whichever it chooses. Remote Control asked for
+// in the CLI's own arguments, after -- or -i, is the daemon's to ready.
 func (c *cli) detach(id int, rest []string, ask shareAsk, remote remoteAsk) error {
 	if ask.on {
 		return usageErr("%s", detachWithShare)
@@ -81,6 +83,10 @@ func (c *cli) detach(id int, rest []string, ask shareAsk, remote remoteAsk) erro
 	case remote.on:
 		req.RemoteControl, req.RemoteControlName = true, remote.name
 		off = c.remoteControlOff()
+	case asksRemoteControl(req.Args, req.Cwd):
+		// Claude Code's own flag or subcommand among the CLI's arguments,
+		// which the daemon readies as it readies the option.
+		off = c.remoteControlOff()
 	}
 
 	// What a start found is said in this command's own words, on stderr:
@@ -95,7 +101,8 @@ func (c *cli) detach(id int, rest []string, ask shareAsk, remote remoteAsk) erro
 	switch {
 	case spawned == nil:
 	case spawned.started != nil:
-		fmt.Fprintf(c.err, "rota: started the rota daemon for %s (control socket only; rota serve stop ends it)\n", oneLine(spawned.home))
+		fmt.Fprintf(c.err, "rota: started the rota daemon for %s (control socket only; rota serve stop ends it)%s\n",
+			oneLine(spawned.home), eventsTo(spawned.sinks))
 	default:
 		fmt.Fprintf(c.err, "rota: a rota daemon is already running for %s%s\n", oneLine(spawned.home), pidOf(spawned.running))
 	}
@@ -131,13 +138,9 @@ func heldAccount(s *rotaclient.Session) string { return heldCell(s.Provider + "/
 // sendWord is what to type after rota send to reach s: its name, quoted for
 // a shell where it needs it, or its id when the name has a character
 // heldCell would print as something else, since the name as printed would
-// then match nothing.
-func sendWord(s *rotaclient.Session) string {
-	if s.Name == "" || heldCell(s.Name) != s.Name {
-		return heldCell(s.ID)
-	}
-	return shellWord(s.Name)
-}
+// then match nothing. It is the word an attach says to come back with, so
+// every line of rota's names a session alike.
+func sendWord(s *rotaclient.Session) string { return attach.Word(*s) }
 
 // detachArgs is what --detach hands the CLI: what follows --, or what is
 // left around -i, or nothing at all. Anything else is a prompt, which a
@@ -193,7 +196,7 @@ func (c *cli) remoteControlFor(id int, remote remoteAsk) ([]string, error) {
 		return nil, err
 	}
 	defer s.Close()
-	a, err := account(s, id)
+	a, err := account(s, id, "")
 	if err != nil {
 		return nil, err
 	}
@@ -217,15 +220,4 @@ func (c *cli) remoteControlOff() map[int]bool {
 		}
 	}
 	return off
-}
-
-// shellWord is s as one word a shell reads back as s: as it is when nothing
-// in it means anything to a shell, and in single quotes otherwise.
-func shellWord(s string) string {
-	if s != "" && !strings.ContainsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-/@%+=:,", r))
-	}) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

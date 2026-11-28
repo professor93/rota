@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/professor93/rota/api"
+	"github.com/professor93/rota/cmd/rota/notify"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/termenv"
 	"github.com/professor93/rota/store"
@@ -34,10 +35,13 @@ takes up the ones a daemon before it left; linux and macOS only:
   rota serve stop [--all] [--yes]                 stop it; its sessions go on
   rota serve status                               whether it runs; 3 if not
 
-It listens on <store>/terminals/ctl.sock, which only you can reach, and on a
-TCP port only where server.toml sets [server] listen and --ctl-only is not
-given. It logs to <store>/daemon.log, or to [server] log_file. stop --all ends
-every session too, and asks first; off a terminal it needs --yes.
+It listens on <store>/terminals/ctl.sock, which only you can reach; on a TCP
+port only where server.toml sets [server] listen; and runs the SSH server only
+where it sets [ssh] enabled. --ctl-only forbids both, and a daemon started by
+itself, as rota run --detach starts one, is always --ctl-only: serve stop and
+serve start to have the file's port and SSH. It logs to <store>/daemon.log,
+or to [server] log_file. stop --all ends every session too, and asks first;
+off a terminal it needs --yes.
 
   rota serve install     make it a systemd user unit or a launchd agent
   rota serve uninstall   take that away; its sessions go on
@@ -103,7 +107,7 @@ func (f *inFlight) wait(until time.Time) bool {
 func (c *cli) serveStart(args []string) error {
 	fs := flag.NewFlagSet("serve start", flag.ContinueOnError)
 	foreground := fs.Bool("foreground", false, "be the daemon in this process, as a supervisor runs it")
-	ctlOnly := fs.Bool("ctl-only", false, "serve the control socket alone, whatever server.toml says about a port")
+	ctlOnly := fs.Bool("ctl-only", false, "serve the control socket alone: no port, no SSH, whatever the file says")
 	conf := fs.String("config", "", "read this file, not <store dir>/server.toml")
 	if ok, err := c.daemonFlags(fs, args); !ok {
 		return err
@@ -129,13 +133,14 @@ func (c *cli) serveStop(args []string) error {
 }
 
 // serveStatus is `rota serve status`: 0 when a daemon runs, 3 when none
-// does.
+// does. --test sends a test event to the sink it names, or to every sink.
 func (c *cli) serveStatus(args []string) error {
 	fs := flag.NewFlagSet("serve status", flag.ContinueOnError)
+	test := fs.String("test", "", "send a test event to `SINK`, or to every sink for all; say what each did")
 	if ok, err := c.daemonFlags(fs, args); !ok {
 		return err
 	}
-	return c.daemonStatus()
+	return c.daemonStatus(*test)
 }
 
 // daemonFlags parses one daemon verb's flags. Asked for help, it prints what
@@ -163,10 +168,12 @@ func (c *cli) daemonFlags(fs *flag.FlagSet, args []string) (ok bool, err error) 
 // daemonStart is which daemon serves the store once a start is over: the
 // one it started, once that one answered as the process the start made, or
 // the one already running, found before anything started or having won the
-// store from the start's own daemon. Exactly one of the two is set.
+// store from the start's own daemon. Exactly one of the two is set. sinks is
+// what the sinks a daemon it started sends events to are called.
 type daemonStart struct {
 	home, sock       string
 	started, running *holdwire.Daemon
+	sinks            []string
 }
 
 // pidOf is " (pid N)" for a daemon whose record names it, and nothing for
@@ -279,8 +286,13 @@ func daemonConfig(conf, home string) (*api.Config, api.Options, api.Listener, er
 		return nil, api.Options{}, api.Listener{}, err
 	}
 	// The control socket's principal is local, so no user or token of a
-	// daemon may be; foreground serve's may.
-	if err := api.ReservedNames(opts.Users, opts.Tokens); err != nil {
+	// daemon may be; foreground serve's may. Every [[users]] entry counts,
+	// those who sign in by key alone too, whom opts.Users leaves out.
+	people := make([]api.User, len(cfg.Users))
+	for i, u := range cfg.Users {
+		people[i] = api.User{Name: u.Name}
+	}
+	if err := api.ReservedNames(people, opts.Tokens); err != nil {
 		return nil, api.Options{}, api.Listener{}, err
 	}
 	if dir := opts.Dir; dir != "" {
@@ -417,7 +429,9 @@ func logTail(path string, from int64, n int) []string {
 }
 
 // statusDoc is `rota serve status --json`. Started and HTTP are null when
-// there is no daemon, or no port.
+// there is no daemon, or no port. SSH is left out altogether where no SSH
+// server runs, so that a store with no [ssh] says what it always said, and
+// Sinks is absent when the daemon sends events to none.
 type statusDoc struct {
 	Running  bool       `json:"running"`
 	PID      int        `json:"pid"`
@@ -426,10 +440,19 @@ type statusDoc struct {
 	Store    string     `json:"store"`
 	Ctl      string     `json:"ctl"`
 	HTTP     *string    `json:"http"`
+	SSH      *statusSSH `json:"ssh,omitempty"`
 	Sessions struct {
 		Live    int `json:"live"`
 		Stopped int `json:"stopped"`
 	} `json:"sessions"`
+	Sinks []notify.Status `json:"sinks,omitempty"`
+}
+
+// statusSSH is where the daemon's SSH server listens, and its host key's
+// SHA256 fingerprint, which a client asked to trust it is compared with.
+type statusSSH struct {
+	Addr    string `json:"addr"`
+	HostKey string `json:"host_key"`
 }
 
 // sayStatus prints a status, as JSON or as lines a person reads. In the
@@ -461,9 +484,16 @@ func (c *cli) sayStatus(doc *statusDoc) error {
 		if doc.HTTP != nil {
 			fmt.Fprintf(c.out, "http on %s\n", oneLine(*doc.HTTP))
 		}
+		if doc.SSH != nil {
+			fmt.Fprintf(c.out, "ssh on %s, host key %s\n", oneLine(doc.SSH.Addr), oneLine(doc.SSH.HostKey))
+		}
 	}
 	if s := doc.Sessions; s.Live+s.Stopped > 0 || doc.Running {
 		fmt.Fprintf(c.out, "sessions: %d running, %d stopped\n", s.Live, s.Stopped)
+	}
+	now := time.Now()
+	for _, s := range doc.Sinks {
+		fmt.Fprintln(c.out, sinkLine(s, now))
 	}
 	return nil
 }

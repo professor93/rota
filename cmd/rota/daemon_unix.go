@@ -24,6 +24,7 @@ import (
 	"github.com/professor93/rota/api"
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/hold"
+	"github.com/professor93/rota/cmd/rota/sshd"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/wire"
 )
@@ -37,6 +38,10 @@ import (
 func holderKillAfter() time.Duration { return hold.StopAfter + 2*time.Second }
 
 func stopAllWait() time.Duration { return holderKillAfter() + time.Second }
+
+// daemonHintWait is how long serve start asks a daemon it found running
+// whether it serves SSH, for the hint it may add to its line.
+const daemonHintWait = 2 * time.Second
 
 /* ---------------------------------------------------------------- start --- */
 
@@ -53,15 +58,44 @@ func (c *cli) startDaemon(ctlOnly bool, conf string) error {
 	}
 	if r.running != nil {
 		fmt.Fprintf(c.out, "rota daemon already running for %s%s\n", oneLine(r.home), pidOf(r.running))
+		// A file that turns SSH on, which the daemon running does not serve:
+		// it was most likely started on its control socket alone, as rota
+		// run --detach starts one, and it never will. Judged only from a
+		// daemon that answers on its control socket, which it listens on
+		// only once its record names its SSH server: one still starting may
+		// be about to serve it. The question waits daemonHintWait at most,
+		// since its answer only adds a hint: a daemon that does not answer
+		// by then gets none, and the try still out is left to finish.
+		if !ctlOnly && r.running.PID != 0 {
+			if cfg, _, _, err := daemonConfig(conf, r.home); err == nil && cfg.SSH.Enabled {
+				asked := make(chan *holdwire.Daemon, 1)
+				go func() { asked <- daemonAnswering(filepath.Dir(r.sock)) }()
+				var d *holdwire.Daemon
+				select {
+				case d = <-asked:
+				case <-time.After(daemonHintWait):
+				}
+				if d != nil && d.PID == r.running.PID && d.SSH == "" {
+					fmt.Fprintln(c.out, "it does not run the SSH server [ssh] turns on: a daemon started with --ctl-only, as rota run --detach starts one, never does; rota serve stop, then rota serve start, runs it")
+				}
+			}
+		}
 		return nil
 	}
 	line := fmt.Sprintf("rota daemon started for %s (pid %d); control socket %s", oneLine(r.home), r.started.PID, oneLine(r.sock))
 	if r.started.HTTP != "" {
 		line += "; http on " + oneLine(r.started.HTTP)
 	}
+	if r.started.SSH != "" {
+		line += "; ssh on " + oneLine(r.started.SSH)
+	}
 	fmt.Fprintln(c.out, line)
 	return nil
 }
+
+// daemonBinary is the rota serve start runs as the daemon: invokedAs. A
+// variable so a test can name one that cannot be run.
+var daemonBinary = invokedAs
 
 // spawnDaemon starts the daemon in a session of its own, in /, on the store
 // this command names, written down by absolute path, with nothing of this
@@ -108,7 +142,7 @@ func (c *cli) spawnDaemon(ctlOnly bool, conf string) (*daemonStart, error) {
 		from = fi.Size()
 	}
 
-	exe, err := invokedAs()
+	exe, err := daemonBinary()
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +165,7 @@ func (c *cli) spawnDaemon(ctlOnly bool, conf string) (*daemonStart, error) {
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting the rota daemon: %w", err)
+		return nil, fmt.Errorf("starting the rota daemon: %w", oneLineError{err})
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
@@ -158,7 +192,7 @@ func (c *cli) spawnDaemon(ctlOnly bool, conf string) (*daemonStart, error) {
 			return nil, fmt.Errorf("the rota daemon did not start, and wrote nothing to %s", oneLine(logPath))
 		case d := <-tried:
 			if d != nil && d.PID == pid {
-				return &daemonStart{home: home, sock: sock, started: d}, nil
+				return &daemonStart{home: home, sock: sock, started: d, sinks: sinkNames(cfg)}, nil
 			}
 		case <-deadline.C:
 			// Another daemon answering, which this one is slow to lose the
@@ -212,12 +246,15 @@ func daemonOf(terminals string) (*holdwire.Daemon, bool) {
 //
 // It claims the store (api.New, for a server with HoldCommand) — and exits
 // 0, saying so in the log, when another daemon already has — opens a TCP
-// port only where server.toml asks and --ctl-only does not forbid, and
-// serves ctl.sock until SIGTERM or an interrupt. A hangup is not a stop. On
-// the way out, all within serveGrace, both listeners close, then Stop ends
-// their WebSockets and lets go of every session, still running, for the
-// next daemon to take up, and of the claim last; then the WebSockets' goodbyes
-// are waited for.
+// port, and the SSH server, only where server.toml asks and --ctl-only does
+// not forbid, and serves ctl.sock until SIGTERM or an interrupt, sending its
+// events to the sinks server.toml names. A hangup is not a stop. On the way
+// out, all within serveGrace, the SSH server closes first, ending each
+// attach over it with its line; then both listeners close; the sinks get
+// until eventsDrain, also from the start of the shutdown, to send what they
+// have, daemon.stopped last; then Stop ends the WebSockets and lets go of
+// every session, still running, for the next daemon to take up, and of the
+// claim last; then the WebSockets' goodbyes are waited for.
 func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 	home, terminals, err := daemonStore()
 	if err != nil {
@@ -290,7 +327,7 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 	// pid file and socket would be another store's.
 	if !srv.HoldsDaemon(terminals) {
 		srv.Stop()
-		return failed(fmt.Errorf("the server did not claim %s", holdwire.DaemonLock(terminals)))
+		return failed(fmt.Errorf("the server did not claim %s", oneLine(holdwire.DaemonLock(terminals))))
 	}
 	requests := &inFlight{}
 	port, err := daemonPort(cfg, ctlOnly, listener, srv, requests, log)
@@ -306,26 +343,55 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 			log.Info(note)
 		}
 	}
+	// The SSH server only where the file turns it on, and never for a
+	// daemon a session started by itself: bound, and its host key read,
+	// before the daemon says it has started, as the port is.
+	var sshSrv *sshd.Server
+	if cfg.SSH.Enabled && !ctlOnly {
+		if sshSrv, err = sshwireListen(cfg, home, terminals, srv, log); err != nil {
+			if port != nil {
+				port.ln.Close()
+			}
+			srv.Stop()
+			return failed(err)
+		}
+		if err := holdwire.Update(terminals, func(d *holdwire.Daemon) {
+			d.SSH, d.SSHHostKey = sshSrv.Addr(), sshSrv.Fingerprint()
+		}); err != nil {
+			log.Warn("daemon.pid could not say where this daemon serves ssh", "err", err)
+		}
+		log.Info("rota daemon serves ssh", "addr", sshSrv.Addr(), "fingerprint", sshSrv.Fingerprint())
+	}
 	stopCtl, err := listenCtl(srv, terminals, log, requests)
 	if err != nil {
+		if sshSrv != nil {
+			sshSrv.Close()
+		}
 		if port != nil {
 			port.ln.Close()
 		}
 		srv.Stop()
 		return failed(err)
 	}
+	ev := startEvents(cfg, terminals, log)
 	served := make(chan error, 1)
 	said := []any{"version", wire.Version, "store", home, "ctl", holdwire.CtlSock(terminals)}
 	if port != nil {
 		go func() { served <- port.serve() }()
 		said = append(said, "http", port.addr)
 	}
+	sshServed := make(chan error, 1)
+	if sshSrv != nil {
+		go func() { sshServed <- sshSrv.Serve() }()
+		said = append(said, "ssh", sshSrv.Addr())
+	}
 	log.Info("rota daemon started", said...)
 
-	var portErr error
+	var portErr, sshErr error
 	select {
 	case <-ctx.Done():
 	case portErr = <-served:
+	case sshErr = <-sshServed:
 	}
 	stop()
 	began := time.Now()
@@ -334,7 +400,12 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 	// for a foreground serve; Stop, below, waits for any refresh still under
 	// way before this process is gone.
 	srv.StopRefreshing()
-	// The listeners first, together: neither takes another connection, and
+	// SSH first: each attach over it is told the daemon is going and ends
+	// lost, saying so, while the session it showed goes on.
+	if sshSrv != nil {
+		sshSrv.Close()
+	}
+	// Then the listeners, together: neither takes another connection, and
 	// what each is serving has serveGrace, less the goodbye, to finish. The
 	// control socket goes while this daemon still holds the claim, so no
 	// successor finds it answering there.
@@ -351,16 +422,32 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 	}
 	stopCtl()
 	wg.Wait()
+	// Then the sinks, which StopRefreshing handed daemon.stopped and the end
+	// of the stream: what they have is sent while this daemon still holds
+	// the store, so serve stop, which waits for the claim, returns once it
+	// has been, and no successor's sinks.json is written over.
+	if !ev.Wait(began.Add(eventsDrain)) {
+		log.Warn("events were still being sent as the rota daemon stopped")
+	}
 	// Then the server, which ends every WebSocket either listener handed
 	// over, lets go of every held session, still running, and lets go of
 	// the claim last; and what it ended has the rest of serveGrace to say
-	// goodbye before this process is gone.
+	// goodbye before this process is gone, and daemonGoodbye at least: a
+	// drain that ran out has taken the rest.
+	bye := began.Add(serveGrace)
+	if least := time.Now().Add(daemonGoodbye); least.After(bye) {
+		bye = least
+	}
 	srv.Stop()
-	if !requests.wait(began.Add(serveGrace)) {
+	if !requests.wait(bye) {
 		log.Warn("requests were still open as the rota daemon stopped")
 	}
 	if portErr != nil && !errors.Is(portErr, nethttp.ErrServerClosed) {
 		log.Error("rota daemon stopped: its port did", "err", unsecret(portErr.Error()))
+		return exitCode(1)
+	}
+	if sshErr != nil {
+		log.Error("rota daemon stopped: its SSH server did", "err", unsecret(sshErr.Error()))
 		return exitCode(1)
 	}
 	log.Info("rota daemon stopped")
@@ -393,7 +480,7 @@ func daemonPort(cfg *api.Config, ctlOnly bool, listener api.Listener, srv *api.S
 	if listener.Cert != "" {
 		pair, err := tls.LoadX509KeyPair(listener.Cert, listener.Key)
 		if err != nil {
-			return nil, fmt.Errorf("tls: %w", err)
+			return nil, fmt.Errorf("tls: %w", oneLineError{err})
 		}
 		server.TLSConfig.Certificates = []tls.Certificate{pair}
 	}
@@ -584,10 +671,11 @@ func (c *cli) stopHolders(home, terminals string, yes bool) error {
 /* --------------------------------------------------------------- status --- */
 
 // daemonStatus is `rota serve status`: what daemon.pid says of the daemon,
-// and what the daemon says of its sessions, or with no daemon what their
-// records say. A daemon that holds the store and does not answer is an
-// error, never no daemon.
-func (c *cli) daemonStatus() error {
+// what the daemon says of its sessions and its sinks.json of its sinks, or
+// with no daemon what the sessions' records say. A daemon that holds the
+// store and does not answer is an error, never no daemon. With test, it is
+// `serve status --test`, which with no daemon says what status says.
+func (c *cli) daemonStatus(test string) error {
 	home, terminals, err := daemonStore()
 	if err != nil {
 		return err
@@ -606,6 +694,9 @@ func (c *cli) daemonStatus() error {
 			return err
 		}
 		return exitCode(3)
+	}
+	if test != "" {
+		return c.testSinks(terminals, test)
 	}
 	cl, err := rotaclient.Dial(terminals)
 	if err == nil {
@@ -629,6 +720,9 @@ func (c *cli) daemonStatus() error {
 	if d.HTTP != "" {
 		doc.HTTP = &d.HTTP
 	}
+	if d.SSH != "" {
+		doc.SSH = &statusSSH{Addr: d.SSH, HostKey: d.SSHHostKey}
+	}
 	for _, s := range all {
 		if s.Ended == nil {
 			doc.Sessions.Live++
@@ -636,5 +730,6 @@ func (c *cli) daemonStatus() error {
 			doc.Sessions.Stopped++
 		}
 	}
+	doc.Sinks = statusSinks(terminals, d.PID)
 	return c.sayStatus(doc)
 }

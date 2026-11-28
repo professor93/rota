@@ -23,6 +23,10 @@ import (
 	"time"
 
 	"github.com/professor93/rota/api"
+	"github.com/professor93/rota/cmd/rota/sshd"
+	"github.com/professor93/rota/internal/askmodel"
+	"github.com/professor93/rota/internal/logins"
+	"github.com/professor93/rota/internal/pty"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/message"
 	"github.com/professor93/rota/rotation"
@@ -37,15 +41,21 @@ Usage:
   rota "<prompt>"               ask, with no verb at all — the usual thing
   rota <id> "<prompt>"          ask that account instead
 
-  rota login [provider]         start a new account: prints a login id and a URL
+  rota login [provider]         start a new account: prints a URL and, on a
+                                terminal, waits for the code from it
   rota login --long             ...ask instead for a token that lasts a year
   rota login --key [--label name]   an account on a Claude Console API key,
                                 read hidden from the terminal or one line of
                                 stdin; it starts out of the rotation
   rota login <account-id> --token   a token from ` + "`claude setup-token`" + `,
                                 read the same way, as that account's long one
-  rota login <login-id> [code]  finish that login (no code for device flows)
-  rota login <account-id>       sign an existing account in through its own CLI
+  rota login <login-id> [code]  finish a login later, or one begun off a
+                                terminal or with --json (no code for device flows)
+  rota login <account-id>       sign that account in again: a login only its
+                                approval finishes, or its own CLI's if that
+                                keeps its credentials
+  rota login ... --web [addr]   take the code, key or token from a one-time
+                                page on addr instead of the terminal
   rota list [provider] [-r]     accounts with usage (-r forces a quota refresh)
   rota list --sessions          ...and what the CLIs are running or could resume
   rota run [id] <prompt>        ask an account and print the answer
@@ -58,6 +68,7 @@ Usage:
                                 Remote Control on, as this account
   rota run [id] --detach        hand the CLI to a session the daemon holds,
                                 which runs on with no terminal open
+  rota run --attach <session>   look at and type into a held session here
   rota send <run-or-session> "..."   send into a --input run, or type into
                                 a held session
   rota set <id> [flags]         where an account sits and what it reads:
@@ -134,6 +145,9 @@ type cli struct {
 	// cols is the width a listing fits, when it is known without asking;
 	// 0 asks out whether it is a terminal and how wide (see termWidth).
 	cols int
+	// web is `rota login --web`: what finishes the login comes from a
+	// one-time page rather than the terminal (see login_web.go).
+	web *webAsk
 }
 
 // width is how wide a terminal the listing is drawn on, or 0 for none.
@@ -166,6 +180,11 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		c.json, argv = true, argv[1:]
 	}
 	if len(argv) == 0 {
+		// On a terminal, the TUI; anywhere else, and for --json, the short
+		// usage exactly as before.
+		if !c.json && tuiTerminal(c.in, stdout) {
+			return c.report(c.openTUI())
+		}
 		fmt.Fprintln(stdout, shortUsage)
 		return 0
 	}
@@ -346,7 +365,8 @@ func looksLikeLoginID(s string) bool {
 //	rota login codex             start one there instead
 //	rota login --long            ask for a year-long token for an account already here
 //	rota login 4f2a1b [code]     finish the login with that id
-//	rota login 2 [options]       hand account 2 to its own CLI's login
+//	rota login 2                 sign account 2 in again, approved as account 2
+//	rota login 6 [options]       hand delegated account 6 to its own CLI's login
 //
 // This used to be two commands, auth and login, divided by something that is
 // rota's business rather than the person's: whether rota holds the account's
@@ -358,6 +378,14 @@ func (c *cli) login(args []string) error {
 	args, paste, err := takePasted(args)
 	if err != nil {
 		return err
+	}
+	// --web next, so that its address is never read as anything else; the
+	// word after it is the address only when it reads as one (takeWeb).
+	if args, c.web, err = takeWeb(args); err != nil {
+		return err
+	}
+	if c.web != nil && c.json {
+		return usageError(webUsage)
 	}
 	// A provider name is taken out first because it can also be written
 	// --provider=x, and because naming one always means "start a new one".
@@ -382,6 +410,11 @@ func (c *cli) login(args []string) error {
 			return err
 		} else if len(rest) > 0 {
 			return usageError(loginUsage)
+		}
+		if c.web != nil {
+			if err := c.readyWeb(); err != nil {
+				return err
+			}
 		}
 		s, err := c.openStore()
 		if err != nil {
@@ -409,10 +442,26 @@ func (c *cli) login(args []string) error {
 	if err != nil {
 		return err
 	}
-	if numeric && s.Find(id) != nil {
+	if a := s.Find(id); numeric && a != nil {
+		// --web needs a login rota begins: an account whose own CLI signs
+		// it in has none, and is refused before anything is asked. Its
+		// address is settled before the login begins, except where signIn
+		// refuses anyway: words after the id, or an account on a key.
+		_, delegated := rota.LoginPlanFor(a, s.Home(a))
+		if c.web != nil && delegated {
+			s.Close()
+			return usageErr("account %d signs in through its own CLI, which takes nothing from a page; `rota login %d` runs that CLI's login", id, id)
+		}
+		begins := len(rest) == 1 && !a.APIKey()
 		// The delegated flow runs a vendor CLI a person will sit in front
-		// of, and takes the lock again afterwards, so it owns its own store.
+		// of, and takes the lock again afterwards, so signIn owns its own
+		// store, whichever kind of account this turns out to be.
 		s.Close()
+		if c.web != nil && begins {
+			if err := c.readyWeb(); err != nil {
+				return err
+			}
+		}
 		return c.signIn(id, rest[1:])
 	}
 	defer s.Close()
@@ -421,6 +470,25 @@ func (c *cli) login(args []string) error {
 			return err
 		} else if len(rest) > 1 {
 			return usageError(loginUsage)
+		}
+		if c.web != nil {
+			// The page brings the code, so none is written here.
+			if len(rest) > 1 {
+				return usageError(webUsage)
+			}
+			l, err := s.PendingLogin(rest[0])
+			if err != nil {
+				return err
+			}
+			if l == nil {
+				return rota.WrapNoLogin(rest[0])
+			}
+			// Account 0: which account a parked login was begun for is the
+			// store's own record, which it does not export, and the SDK
+			// gains nothing here. The store still holds the login to that
+			// account; only the page's "approve as" and the line that
+			// begins it again name no account.
+			return c.webWait(s, l, 0)
 		}
 		return c.finish(s, rest[0], strings.Join(rest[1:], ""))
 	}
@@ -435,8 +503,13 @@ const loginUsage = `usage: rota login [provider]             start a new account
        rota login --long                 a year-long token for an account already here
        rota login --key [--label name]   an account on a Claude Console API key, read from stdin
        rota login <account-id> --token   a token from ` + "`claude setup-token`" + `, as its long-lived one
-       rota login <login-id> [code]      finish that login
-       rota login <account-id> [options] sign it in through its own CLI
+       rota login <login-id> [code]      finish a login later, or one begun off a terminal or with --json
+       rota login <account-id>           sign it in again; only that account's approval finishes it
+       rota login <account-id> [options] one whose CLI keeps its own credentials, through that CLI
+       rota login ... --web [addr]       the code, key or token from a one-time page on addr instead
+
+At a terminal, a login started here waits for the code from the page.
+After --web, an address is an IP address, localhost or :port, so --web 12 is account 12.
 
 `
 
@@ -462,7 +535,7 @@ func (c *cli) begin(s *store.Store, provider string, long bool) error {
 		return err
 	}
 	if c.json {
-		return c.emit(l)
+		return c.emit(logins.ReplyOf(l, 0))
 	}
 	if long {
 		// Which account is approved is the whole of this flow: the token is
@@ -471,9 +544,41 @@ func (c *cli) begin(s *store.Store, provider string, long bool) error {
 		fmt.Fprintf(c.out, "Open this and approve as the %s account the token is for — it must already be in `rota list`:\n\n  %s\n\n", l.Provider, l.URL)
 		fmt.Fprintf(c.out, "Then: rota login %s <code>\n"+
 			"  — stores a token that lasts a year, so a window or a daemon outlives the 8-hour one.\n", l.ID)
-		return nil
+		return c.afterBegin(s, l, 0)
 	}
 	fmt.Fprintf(c.out, "Open this and approve access as your %s account:\n\n  %s\n\n", l.Provider, l.URL)
+	c.thenFinish(l)
+	if l.Delegated {
+		fmt.Fprintf(c.out, "Or, without a key: rota login %s\n"+
+			"  — registers the account and prints one command that signs %s in itself,\n"+
+			"    keeping its own credentials in a directory rota reserves for it.\n", l.ID, l.Provider)
+	}
+	return c.afterBegin(s, l, 0)
+}
+
+// beginFor starts a login that only this account's approval can finish. Which
+// account that is goes on the screen, because the browser it is opened in may
+// well be signed in as another.
+func (c *cli) beginFor(s *store.Store, a *rota.Account) error {
+	l, err := s.BeginLoginFor(context.Background(), a.ID)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.emit(logins.ReplyOf(l, a.ID))
+	}
+	who := oneLine(a.Email)
+	if who == "" {
+		who = labelOf(a)
+	}
+	fmt.Fprintf(c.out, "Open this and approve access as %s, which is %s account %d; no other account's approval will finish it:\n\n  %s\n\n",
+		who, oneLine(a.Provider), a.ID, l.URL)
+	c.thenFinish(l)
+	return c.afterBegin(s, l, a.ID)
+}
+
+// thenFinish says how a login of this kind is finished.
+func (c *cli) thenFinish(l *rota.Login) {
 	switch l.Kind {
 	case "device":
 		fmt.Fprintf(c.out, "Then, once approved: rota login %s\n", l.ID)
@@ -484,34 +589,49 @@ func (c *cli) begin(s *store.Store, provider string, long bool) error {
 	default:
 		fmt.Fprintf(c.out, "Then: rota login %s <code>\n", l.ID)
 	}
-	if l.Delegated {
-		fmt.Fprintf(c.out, "Or, without a key: rota login %s\n"+
-			"  — registers the account and prints one command that signs %s in itself,\n"+
-			"    keeping its own credentials in a directory rota reserves for it.\n", l.ID, l.Provider)
-	}
-	return nil
 }
 
 func (c *cli) finish(s *store.Store, id, code string) error {
+	waiting, err := c.finishOnce(context.Background(), s, id, code)
+	if err != nil || !waiting {
+		return err
+	}
+	if c.json {
+		return c.emit(map[string]any{"id": id, "status": "pending"})
+	}
+	fmt.Fprintln(c.out, "Not approved yet. Approve in the browser, then run this again.")
+	return nil
+}
+
+// finishOnce asks once whether the login with this id is finished, and says
+// what became of the account when it is. waiting reports that the provider
+// has not been approved yet, and nothing is printed for that: what to do
+// next depends on who asked, a person running the command again or a wait
+// asking again by itself.
+//
+// ctx bounds the provider's answer: a wait at the terminal passes one that
+// never ends, the one-time page one that ends with the page.
+func (c *cli) finishOnce(ctx context.Context, s *store.Store, id, code string) (waiting bool, err error) {
 	// What kind of login this is was settled when it began; the person
 	// finishing it says nothing but the code, so the answer they get has to
 	// be looked up rather than asked for.
 	pending, err := s.PendingLogin(id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	long := pending != nil && pending.Long
-	a, added, err := s.FinishLogin(context.Background(), id, code)
+	a, added, err := s.FinishLogin(ctx, id, code)
 	if errors.Is(err, rota.ErrAuthPending) {
-		if c.json {
-			return c.emit(map[string]any{"id": id, "status": "pending"})
-		}
-		fmt.Fprintln(c.out, "Not approved yet. Approve in the browser, then run this again.")
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
+	return false, c.finished(s, a, added, long)
+}
+
+// finished says what a finished login did to its account.
+func (c *cli) finished(s *store.Store, a *rota.Account, added, long bool) error {
 	if long {
 		if c.json {
 			return c.emit(map[string]any{"id": a.ID, "provider": a.Provider, "email": a.Email,
@@ -773,7 +893,7 @@ func (c *cli) sayLongNotes(shown []*rota.Account, width int) {
 		if note := wire.LongNote(a); note != "" {
 			say(c.out, width, fmt.Sprintf("\n%s: %s\n", nameOf(a), note))
 		}
-		if note := wire.LoginNote(a); note != "" {
+		if note := loginNote(a); note != "" {
 			say(c.out, width, fmt.Sprintf("\n%s: %s\n", nameOf(a), note))
 		}
 		// Here too, because --short has no STATUS to say it in.
@@ -781,6 +901,38 @@ func (c *cli) sayLongNotes(shown []*rota.Account, width int) {
 			say(c.out, width, fmt.Sprintf("\n%s: %s\n", nameOf(a), note))
 		}
 	}
+}
+
+// loginNoteLead is how close to its end a login has to be before rota list's
+// note says so: a week, not the three days of wire.LoginSoon. With several
+// accounts there is a login to make again every few days, and three days'
+// notice is too little to plan them. The STATUS cell keeps its three days,
+// when Claude Code's own warning starts.
+const loginNoteLead = 7 * 24 * time.Hour
+
+// loginNote is what rota list says under its table about when an account's
+// login ends, or "" when that is more than loginNoteLead away or unknown: in
+// whole days and hours, "5d 12h", and in hours alone in its last day, never
+// fewer than one. The date is UTC's, as wire.LoginNote gives it, and a login
+// that is over is said as wire says it.
+func loginNote(a *rota.Account) string {
+	t := a.LoginUntil()
+	if t.IsZero() || a.Dead {
+		return ""
+	}
+	// The clock the end is kept by, as wire's note and STATUS cell read it.
+	left := t.Sub(rota.Now())
+	if left <= 0 {
+		return wire.LoginNote(a)
+	}
+	if left >= loginNoteLead {
+		return ""
+	}
+	in := fmt.Sprintf("%dh", max(int(left.Hours()), 1))
+	if h := int(left.Hours()); h >= 24 {
+		in = fmt.Sprintf("%dd %dh", h/24, h%24)
+	}
+	return fmt.Sprintf("login ends in %s (%s); rota login %d before then", in, t.UTC().Format(time.DateOnly), a.ID)
 }
 
 // showSessions prints what the CLIs are doing: what is running now, and what
@@ -1016,6 +1168,7 @@ conversation, which every provider can find without being told its id, and
   rota run --share=watch --label api offered to be read, under that name
   rota run 2 --remote-control=laptop open it, controllable from claude.ai
   rota run 2 --detach --label api    held by the daemon, with no terminal open
+  rota run --attach api              show held session api here; Ctrl-\ d leaves
 
 Flags:
 `
@@ -1045,8 +1198,8 @@ func (c *cli) run(args []string) error {
 		rest = rest[1:]
 	}
 
-	// --share, --detach and --label are rota's own and belong to the
-	// handover, so they are taken out here rather than in the flag set a
+	// --share, --detach, --attach and --label are rota's own and belong to
+	// the handover, so they are taken out here rather than in the flag set a
 	// question is parsed with: two of the three ways to open a CLI never
 	// reach one.
 	rest, ask, err := takeShareFlags(rest)
@@ -1056,6 +1209,9 @@ func (c *cli) run(args []string) error {
 	rest, remote, err := takeRemoteControl(rest)
 	if err != nil {
 		return err
+	}
+	if ask.attach != "" {
+		return c.attachTo(id, rest, ask, remote)
 	}
 	if ask.detach {
 		return c.detach(id, rest, ask, remote)
@@ -1087,13 +1243,15 @@ func (c *cli) run(args []string) error {
 
 // account resolves what the command line named — an id, or nothing at all,
 // which means the rotation's choice — and adds the one hint that only a
-// terminal can act on.
-func account(s *store.Store, id int) (*rota.Account, error) {
+// terminal can act on. model is the one the request named with --model, or
+// "": the rotation passes by an account that has spent that model's own
+// window.
+func account(s *store.Store, id int, model string) (*rota.Account, error) {
 	var (
 		a   *rota.Account
 		err error
 	)
-	if interruptedDuring(func(ctx context.Context) { a, err = rotation.Choose(ctx, s, id) }) {
+	if interruptedDuring(func(ctx context.Context) { a, err = rotation.Choose(askmodel.With(ctx, model), s, id) }) {
 		return nil, errInterrupted
 	}
 	if errors.Is(err, rota.ErrNoAccount) {
@@ -1164,13 +1322,18 @@ func (c *cli) handOver(id int, args []string, ask shareAsk, remote remoteAsk) (e
 		return err
 	}
 	defer s.Close()
-	a, err := account(s, id)
+	a, err := account(s, id, "")
 	if err != nil {
 		return err
 	}
 	// An account another run has is named with the held session that has
 	// it, when that is what does.
 	defer func() { err = heldBusy(s, a, err) }()
+	if rota.Flavor(a.Provider) == "claude" {
+		if err := remoteOwnArgs(s, args); err != nil {
+			return err
+		}
+	}
 	more, err := c.remoteControl(s, a, remote)
 	if err != nil {
 		return err
@@ -1394,7 +1557,7 @@ func (c *cli) answer(id int, args []string) error {
 		return err
 	}
 	defer s.Close()
-	a, err := account(s, id)
+	a, err := account(s, id, spec.Model)
 	if err != nil {
 		return err
 	}
@@ -2143,8 +2306,12 @@ func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	return positional, nil
 }
 
-// signIn hands an account whose vendor CLI holds its own credentials to that
-// CLI's own login.
+// signIn signs an existing account in again, and how depends on who keeps its
+// credential. When rota does, this starts an ordinary login that only that
+// account's approval finishes (beginFor), which is how a dead one comes back
+// by the id rota's own messages give. What has no sign-in to start, an API key
+// above all, is refused in words that say what to do instead. When the vendor
+// CLI keeps it, the account goes to that CLI's own login.
 //
 // rota runs the CLI's own login rather than printing it, because the part
 // that must not go wrong — pointing it at this account's private directory
@@ -2157,7 +2324,8 @@ func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 // so the account has a name instead of a random handle.
 func (c *cli) signIn(id int, extra []string) error {
 	// extra belongs to the vendor's login, which has options rota has no
-	// business knowing about — which region to sign in to, say.
+	// business knowing about — which region to sign in to, say. Without a
+	// vendor's login it belongs to nobody.
 	s, err := c.openStore()
 	if err != nil {
 		return err
@@ -2169,8 +2337,11 @@ func (c *cli) signIn(id int, extra []string) error {
 	}
 	plan, ok := rota.LoginPlanFor(a, s.Home(a))
 	if !ok {
-		return fmt.Errorf("account %d does not sign itself in: rota holds its credential, so it is signed in already",
-			id)
+		if len(extra) > 0 {
+			// Not repeated: it may be a credential typed in the wrong place.
+			return usageErr("usage: rota login <account-id> — account %d signs in through rota, so there is no vendor CLI to pass anything after the id to", id)
+		}
+		return c.beginFor(s, a)
 	}
 	// The same claim a run takes. This hands the home to the vendor's own
 	// login, which writes a new credential file over whatever is there — so of
@@ -2381,9 +2552,17 @@ func (c *cli) serve(args []string) (err error) {
 	if (cfg.TLS.Cert == "" || cfg.TLS.Key == "") && given["tls-cert"] != given["tls-key"] {
 		return usageErr("--tls-cert and --tls-key go together")
 	}
+	// Where there is no SSH server that is the one thing to say, before
+	// what else the file would need for one, and before serving anything.
+	if cfg.SSH.Enabled && !pty.Supported {
+		return usageErr("%v", sshwireNotHere)
+	}
 	opts, listener, err := cfg.Serve()
 	if err != nil {
 		return usageErr("%v", err)
+	}
+	if cfg.SSH.Enabled && !opts.Routes.Terminal {
+		return usageErr("[ssh] enabled needs [routes] terminal in rota serve: SSH reaches the terminals and nothing else; rota serve start serves held sessions without it")
 	}
 	// Everything the server says from here on goes to out, through say for
 	// its own plain lines: stderr, exactly as it always was, or the log
@@ -2438,6 +2617,23 @@ func (c *cli) serve(args []string) (err error) {
 	for _, note := range serveNotes(&opts, listener, false) {
 		say(note)
 	}
+	for _, note := range eventNotes(cfg) {
+		say(note)
+	}
+	// The SSH server, where the file turns it on, reaches this server's own
+	// terminals, and goes before them on the way out: each attach over it
+	// is told the server is stopping, and says so.
+	var sshSrv *sshd.Server
+	sshErrs := make(chan error, 1)
+	if cfg.SSH.Enabled {
+		if sshSrv, err = sshwireServe(cfg, opts.Dir, srv, logger); err != nil {
+			srv.Stop()
+			return err
+		}
+		defer sshSrv.Close()
+		go func() { sshErrs <- sshSrv.Serve() }()
+		say(fmt.Sprintf("rota %s serving ssh on %s (host key %s)", wire.Version, sshSrv.Addr(), sshSrv.Fingerprint()))
+	}
 	server := newHTTPServer(listener.Addr, srv.Handler(), logger)
 
 	// Shut down on the first signal and wait for work in flight; a second
@@ -2458,6 +2654,18 @@ func (c *cli) serve(args []string) (err error) {
 			return nil
 		}
 		return err
+	case err := <-sshErrs:
+		// Serve ends by itself only when its listener fails under it. The
+		// SSH server is then gone, and so is this server, saying why, as
+		// it does for its port. SSH is closed before the server stops, as on
+		// every other way out, so an attach still over it ends with its line.
+		_ = server.Close()
+		sshSrv.Close()
+		srv.Stop()
+		if err == nil {
+			err = errors.New("its listener closed")
+		}
+		return fmt.Errorf("the SSH server stopped: %w", err)
 	case <-ctx.Done():
 		stop()
 		say("\nrota: shutting down; waiting for runs in flight (interrupt again to stop now)")
@@ -2465,6 +2673,9 @@ func (c *cli) serve(args []string) (err error) {
 		defer cancel()
 		// No sweep starts while the runs in flight are waited for.
 		srv.StopRefreshing()
+		if sshSrv != nil {
+			sshSrv.Close()
+		}
 		err := server.Shutdown(shutdown)
 		// Shutdown waits for handlers but cannot cancel them, and each
 		// vendor CLI is in its own process group. Stop ends the runs, so

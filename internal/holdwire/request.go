@@ -24,10 +24,23 @@ type Request struct {
 	Kind    string   `json:"kind"`
 	Account int      `json:"account"`
 	Args    []string `json:"args"`
-	Cwd     string   `json:"cwd"`
-	Name    string   `json:"name"`
-	Cols    uint16   `json:"cols"`
-	Rows    uint16   `json:"rows"`
+	// Keep is what the session's record keeps of its arguments (Meta.Args,
+	// through StoredArgs): the ones it was asked for, exactly as given,
+	// before the guard against Remote Control that Args may carry. Each
+	// launch decides the guard afresh, so the record never holds it, a
+	// --settings file stays a path, and a later launch from the record
+	// carries no guard onto an account whose Remote Control is on by then.
+	// Nil keeps Args.
+	Keep []string `json:"keep,omitzero"`
+	// Guard, when set, is the guard document against Remote Control that
+	// Args name by path, GuardFile in the session's directory: the holder
+	// writes it there, readable by this user alone, before the CLI starts,
+	// and removes it when the CLI ends. It never goes on a command line.
+	Guard string `json:"guard,omitempty"`
+	Cwd   string `json:"cwd"`
+	Name  string `json:"name"`
+	Cols  uint16 `json:"cols"`
+	Rows  uint16 `json:"rows"`
 	// Env, when set, is the environment the session starts from — the
 	// caller's own, already filtered of anything that is a credential — in
 	// place of the daemon's.
@@ -36,6 +49,16 @@ type Request struct {
 	// Caller, when set, is who asked for the session, by the name the refresh
 	// journal knows it by: CallerDetach, or nothing for "holder".
 	Caller string `json:"caller,omitempty"`
+	// Conversation and ConversationCwd, when set, are the conversation a
+	// resumed or moved session is on and the folder it lives in. The record
+	// starts with them, and the CLI's own registry replaces them once it
+	// names a conversation.
+	Conversation    string `json:"conversation,omitempty"`
+	ConversationCwd string `json:"conversation_cwd,omitempty"`
+	// Offset is where the session's output goes on from: the offset the
+	// session it takes up had reached, so that offsets for one id never go
+	// backwards. Zero for a new session; a negative one is refused.
+	Offset int64 `json:"offset,omitzero"`
 }
 
 // CallerHeader is the request header a client names itself in when it asks a

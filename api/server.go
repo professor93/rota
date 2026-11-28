@@ -26,7 +26,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/professor93/rota/internal/events"
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/logins"
 	"github.com/professor93/rota/internal/pty"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/rotation"
@@ -83,10 +85,11 @@ type Options struct {
 	Tokens []TokenPrincipal
 	// SessionTTL is how long a page sign-in lasts. Zero is twelve hours.
 	SessionTTL time.Duration
-	// LocalUser is which of Users the control socket's principal, local,
-	// counts as for the keyboard of a held session when more than one of
-	// them may control. Empty with exactly one control user is that user,
-	// and with more is local, a person of its own.
+	// LocalUser is the person the control socket's principal, local,
+	// counts as for the keyboard of a held session. It may name a person
+	// Users does not hold, one who signs in elsewhere, or be "local" itself,
+	// and when it is set it is the answer. Empty with exactly one control
+	// user is that user, and with more is local, a person of its own.
 	LocalUser string
 	// Terminal is everything about the terminals this server holds. It does
 	// nothing unless Routes.Terminal is on.
@@ -100,6 +103,12 @@ type Options struct {
 	// terminals instead of ending them. Nil runs every terminal in this
 	// process, as a server always has.
 	HoldCommand func() *exec.Cmd
+
+	// keepEnded is how long a finished run or terminal stays addressable
+	// (default keepEndedDefault). It is a field of the server's own, set
+	// before the server exists, so a test that shortens it shares it with
+	// no other server.
+	keepEnded time.Duration
 }
 
 // Terminal configures the terminals a server may hold: how many, how much of
@@ -244,13 +253,25 @@ type Server struct {
 	// the running sessions a DELETE is stopping by signal, so another
 	// DELETE meanwhile signals nothing more. labels are the accounts' own
 	// names by id as the last sweep read them, for the sessions a record
-	// names by id alone, so describing one never waits on the store. All
-	// of these are termsMu's.
-	pending   map[string]bool
-	unlinked  map[string]bool
-	signalled map[string]bool
-	labels    map[int]string
-	stopping  bool
+	// names by id alone, so describing one never waits on the store, and
+	// creds what their credentials were then, for the sessions it takes up.
+	// cancelled are the stopped sessions on their way back (heldChangeClaim)
+	// that a stop cancelled meanwhile, by who stopped each (cancelPending).
+	// resumingRecords are the ones on their way back that were known only
+	// from their records, each record as it was claimed (heldChangeClaim),
+	// which describes them until their next life is listed. resumeClaims
+	// are the conversations a new terminal's resume has claimed while it
+	// starts, by the name of the session starting on each (terminalsClaim).
+	// All of these are termsMu's.
+	pending         map[string]bool
+	cancelled       map[string]string
+	resumingRecords map[string]holdwire.Record
+	resumeClaims    map[string]string
+	unlinked        map[string]bool
+	signalled       map[string]bool
+	labels          map[int]string
+	creds           map[int]accountCred
+	stopping        bool
 	// share is the socket a terminal somebody is sitting at is offered
 	// over, or nil where the file said not to hold one.
 	share *shareSocket
@@ -265,6 +286,10 @@ type Server struct {
 	heldDone chan struct{}
 	// killHolderAfter is holdKillAfter, read once as the server starts.
 	killHolderAfter time.Duration
+	// beat is holdBeat, read once as the server starts: what its links to
+	// holders go by, so a test may shorten the beat for its own server while
+	// an earlier test's sessions still go by theirs.
+	beat time.Duration
 	// sweeps is what the background refresher sweeps under. It ends when the
 	// server stops, or earlier, when its shutdown begins (StopRefreshing).
 	sweeps     context.Context
@@ -286,6 +311,22 @@ type Server struct {
 	decoy    *password
 	sessions *sessionTable
 	invites  *inviteTable
+	// events is the ring of what this server says has happened, which
+	// GET /v1/events streams (events.go). It is made before anything that
+	// could publish, and closed once as shutdown begins (closeEvents).
+	// accounts is what the account events are computed against, the
+	// sweeps' alone. streams is how many streams are open from anybody but
+	// the local principal, which eventStreams caps; streamsBy is the same
+	// by sign-in, which eventStreamsEach caps, under streamsMu. tested is
+	// when a test event was last posted for each sink, under testedMu.
+	events    *events.Ring
+	closeOnce sync.Once
+	accounts  accountWatch
+	streams   atomic.Int32
+	streamsMu sync.Mutex
+	streamsBy map[string]int
+	testedMu  sync.Mutex
+	tested    map[string]time.Time
 }
 
 // New validates options and builds a server. It refuses to start without a
@@ -376,7 +417,9 @@ func New(opts Options) (*Server, error) {
 		invites:  newInvites(),
 	}
 	s.sweeps, s.stopSweeps = context.WithCancel(ctx)
+	s.events = newEventRing(eventRing, s.now)
 	s.killHolderAfter = holdKillAfter()
+	s.beat = holdBeat
 	// Before anything else starts: a server that may not be this store's
 	// daemon must leave nothing running behind its refusal.
 	if opts.HoldCommand != nil {
@@ -388,6 +431,8 @@ func New(opts Options) (*Server, error) {
 		// here, and every stopped session is listed, before the first
 		// request can ask.
 		s.sweepRecords()
+		// What it found is the baseline, said once in so many words.
+		s.daemonStarted()
 	}
 	if opts.RefreshEvery > 0 {
 		s.keeperDone = make(chan struct{})
@@ -396,6 +441,7 @@ func New(opts Options) (*Server, error) {
 	if opts.HoldCommand != nil {
 		s.heldDone = make(chan struct{})
 		go s.keepHeldFresh(heldLookEvery())
+		go s.keepAttending()
 	}
 	// A daemon holds terminals whatever its routes say: they are reached
 	// over more than the routes this file registers.
@@ -517,6 +563,7 @@ func (s *Server) nextReset() time.Time {
 		return time.Time{}
 	}
 	defer st.Close()
+	s.lookAtAccounts(st) // the account events' baseline
 	return st.NextReset()
 }
 
@@ -582,21 +629,23 @@ func (s *Server) lookAtHeld() {
 	}
 }
 
-// heldAccounts is the accounts of the held sessions still running.
+// heldAccounts is the accounts of the held sessions still running, each
+// read under its session's mu (far, on), since a live move changes both.
 func (s *Server) heldAccounts() []int {
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
 	var ids []int
 	for _, ts := range s.terms {
-		h, held := ts.back.(*heldTerm)
-		if !held || ts.account == 0 {
+		h, held := ts.far().(*heldTerm)
+		account, _, _ := ts.on()
+		if !held || account == 0 {
 			continue
 		}
 		h.mu.Lock()
 		live := h.state == heldLive
 		h.mu.Unlock()
 		if live {
-			ids = append(ids, ts.account)
+			ids = append(ids, account)
 		}
 	}
 	slices.Sort(ids)
@@ -622,6 +671,7 @@ func (s *Server) maintain() (reset time.Time) {
 		sweeps = store.WithCaller(sweeps, "daemon") // and a foreground serve's are serve's
 	}
 	errs := st.Maintain(sweeps)
+	s.lookAtAccounts(st)
 	for _, e := range errs {
 		s.log.Warn("background refresh", "err", e)
 	}
@@ -650,10 +700,17 @@ func (s *Server) maintain() (reset time.Time) {
 // A held terminal is the exception: it is let go of, still running, for the
 // next daemon on the store to take up — and the daemon's claim on the store
 // goes last, once nothing of this one is left to compete with that daemon.
+//
+// A caller that mounts Handler on its own http.Server calls StopRefreshing,
+// which ends every open GET /v1/events stream, before http.Server.Shutdown,
+// as rota serve does; otherwise Shutdown waits for those streams.
 func (s *Server) Stop() {
 	s.termsMu.Lock()
 	s.stopping = true
 	s.termsMu.Unlock()
+	// The events first, while the sessions that go on are still listed to
+	// be counted (StopRefreshing, below, would close them after).
+	s.closeEvents()
 	// The socket first, so nothing new is offered to a server that is
 	// stopping, and the file it left behind goes with it.
 	if s.share != nil {
@@ -677,7 +734,15 @@ func (s *Server) Stop() {
 // begins, before it waits for the requests in flight, which can take as long
 // as a run does: a sweep started meanwhile would be one more refresh for a
 // second interrupt to cut short. Stop calls it too; once is enough.
-func (s *Server) StopRefreshing() { s.stopSweeps() }
+//
+// It is also where the server's events end, for good: a daemon says it is
+// stopping, the ring takes nothing more, and every GET /v1/events stream
+// ends after the events it has not yet read. So it is no pause: a caller
+// that uses it to stop the sweeps for a while has no events after it.
+func (s *Server) StopRefreshing() {
+	s.stopSweeps()
+	s.closeEvents()
+}
 
 // stopMargin is how much longer than store.RefreshTimeout Stop waits. The
 // bound ends the work that was under way; the margin is for what follows it,
@@ -726,6 +791,9 @@ func (s *Server) settle() {
 }
 
 // Handler returns the router. Mount it on any net/http server.
+// A GET /v1/events stream lasts until StopRefreshing (or Stop), so call
+// StopRefreshing before that server's Shutdown, or Shutdown waits for every
+// open stream.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -852,6 +920,10 @@ func (s *Server) guardedIn(terminal bool) map[string]http.HandlerFunc {
 		"POST /v1/auth/{id}": s.loginFinish,
 		// A link for somebody who should see and not touch.
 		"POST /v1/invites": s.makeInvite,
+		// What this server says has happened, as a stream, and the test
+		// button's own event (events.go).
+		"GET /v1/events":  s.streamEvents,
+		"POST /v1/events": s.postEvent,
 	}
 	// A group that is off is not registered at all, so its paths answer 404
 	// like any path this server never had.
@@ -860,6 +932,7 @@ func (s *Server) guardedIn(terminal bool) map[string]http.HandlerFunc {
 		routes["GET /v1/terminals/{id}"] = s.describeTerminal
 		routes["POST /v1/terminals"] = s.createTerminal
 		routes["DELETE /v1/terminals/{id}"] = s.killTerminal
+		routes["PATCH /v1/terminals/{id}"] = s.changeTerminal
 		routes["POST /v1/terminals/{id}/messages"] = s.sendTerminal
 	}
 	return routes
@@ -923,11 +996,17 @@ func (t *trackingWriter) Write(b []byte) (int, error) {
 	return t.ResponseWriter.Write(b)
 }
 
-func (t *trackingWriter) Flush() {
-	if f, ok := t.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+func (t *trackingWriter) Flush() { _ = t.FlushError() }
+
+// FlushError is Flush that says when it failed, which is how a stream
+// (http.ResponseController) learns that its reader has gone.
+func (t *trackingWriter) FlushError() error {
+	return http.NewResponseController(t.ResponseWriter).Flush()
 }
+
+// Unwrap is the writer underneath, so that http.ResponseController reaches
+// the connection's deadlines through this one.
+func (t *trackingWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 
 // Hijack hands the connection over, which is how a request becomes a
 // WebSocket. Nothing may be written as a response afterwards, so the
@@ -1147,9 +1226,14 @@ func (s *Server) accountSchema(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("refresh")
 	force := q == "1" || q == "true"
-	if force {
-		// A forced refresh goes to the network, so it takes a run slot —
-		// and takes it before the store, so waiting for one holds nothing.
+	// ?refresh=stale reads what `rota list` would: every reading past the
+	// cache's age or a reset it reports, and nothing younger. It skips no
+	// cache, so it needs no cooldown, and a client may ask for it on opening
+	// and after a login without forcing every account.
+	stale := q == "stale"
+	if force || stale {
+		// A refresh goes to the network, so it takes a run slot — and takes
+		// it before the store, so waiting for one holds nothing.
 		if !s.acquire(r.Context()) {
 			return
 		}
@@ -1172,6 +1256,13 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 			for _, err := range st.Refresh(store.WithCaller(ctx, "api"), true, accounts...) {
 				s.log.Warn("refreshing usage", "err", err)
 			}
+		}
+	}
+	if stale {
+		ctx, cancel := joinContexts(r.Context(), s.ctx)
+		defer cancel()
+		for _, err := range st.Refresh(store.WithCaller(ctx, "api"), false, st.Accounts...) {
+			s.log.Warn("refreshing usage", "err", err)
 		}
 	}
 	// Rotation order is the listing's order, so a client that renders the
@@ -1234,6 +1325,7 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 		Long      *string        `json:"long"`
 		// RemoteControl gives a claude account its own .claude.json, which
 		// Claude Code's Remote Control reads the identity it acts as from.
+		// It is taken only over the control socket.
 		RemoteControl *bool `json:"remote_control"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -1281,6 +1373,15 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 	defer st.Close()
 	a, ok := s.account(w, r, st)
 	if !ok {
+		return
+	}
+	// The identity an account's Remote Control acts as is this machine's own
+	// user's to change, on or off, as a terminal's remote_control is. A
+	// remote_control that is what the setting already is changes nothing,
+	// so it is taken from anybody: a client that sends back what it read is
+	// not refused for it.
+	if body.RemoteControl != nil && *body.RemoteControl != a.RemoteControl && !localPrincipal(r) {
+		fail(w, http.StatusForbidden, remoteLocal)
 		return
 	}
 	// The account is edited on a copy first: a config directory that would
@@ -1441,6 +1542,12 @@ func (s *Server) loginBegin(w http.ResponseWriter, r *http.Request) {
 	case body.Key == "" && body.Label != "":
 		fail(w, http.StatusBadRequest, "label names an account a key makes; it takes a key")
 		return
+	case body.Account < 0:
+		fail(w, http.StatusBadRequest, "account is an account's id, as GET /v1/accounts lists it")
+		return
+	case body.Token == "" && body.Account != 0 && (body.Long || body.Provider != ""):
+		fail(w, http.StatusBadRequest, "account begins a login for that account, on its own provider; it takes no long or provider")
+		return
 	}
 	st, ok := s.open(w)
 	if !ok {
@@ -1455,16 +1562,25 @@ func (s *Server) loginBegin(w http.ResponseWriter, r *http.Request) {
 		s.pasteLong(w, r, st, body.Account, body.Token)
 		return
 	}
-	beginning := st.BeginLogin
-	if body.Long {
-		beginning = st.BeginLongLogin
+	var (
+		l   *rota.Login
+		err error
+	)
+	switch {
+	case body.Account != 0:
+		// The same login `rota login <id>` begins: only that account's
+		// approval finishes it.
+		l, err = st.BeginLoginFor(r.Context(), body.Account)
+	case body.Long:
+		l, err = st.BeginLongLogin(r.Context(), body.Provider)
+	default:
+		l, err = st.BeginLogin(r.Context(), body.Provider)
 	}
-	l, err := beginning(r.Context(), body.Provider)
 	if err != nil {
-		s.report(w, r, err)
+		s.loginRefused(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, l)
+	writeJSON(w, http.StatusOK, logins.ReplyOf(l, body.Account))
 }
 
 // loginKey makes or updates the account an API key belongs to. A key the API
@@ -1529,7 +1645,7 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 		// Not a failure: the person has not approved it yet.
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "pending"})
 	case err != nil:
-		s.report(w, r, err)
+		s.loginRefused(w, r, err)
 	case long:
 		s.log.Info("long-lived token stored", "account", a.ID, "provider", a.Provider,
 			"until", a.LongUntil().UTC().Format(time.RFC3339))
@@ -1549,6 +1665,38 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Info("login finished", "account", a.ID, "provider", a.Provider, "status", status)
 		writeJSON(w, http.StatusOK, doc)
+	}
+}
+
+// loginRefused is report for a login's two halves, which add what a client
+// acts on beside the sentence: "reason":"unfinishable" for a refusal no
+// approval can put right, so nobody is sent back to the browser for it, and
+// "reason":"delegated" for an account whose own CLI signs it in, which is
+// where to send the person instead.
+//
+// The provider turning the code down is the caller's mistake, not this
+// server's, so it is a 400 in the provider's own words rather than a 500. The
+// login stays parked, so the next step is the same login again, not a new one.
+func (s *Server) loginRefused(w http.ResponseWriter, r *http.Request, err error) {
+	var oe *rota.OAuthError
+	switch {
+	case logins.Unfinishable(err):
+		writeJSON(w, statusFor(err), map[string]any{"error": err.Error(), "reason": "unfinishable"})
+	case logins.Delegated(err):
+		writeJSON(w, statusFor(err), map[string]any{"error": err.Error(), "reason": "delegated"})
+	case errors.As(err, &oe) && errors.Unwrap(oe) == nil:
+		// One with a verdict beneath it, a dead token say, is that verdict.
+		msg := oe.Error()
+		if oe.Code == "invalid_grant" || oe.Code == "refresh_token_reused" {
+			msg = "authorization code was rejected (expired, already used, or mismatched)"
+			if oe.Description != "" {
+				msg += ": " + oe.Description
+			}
+			msg += "; try the code again, or approve again at the same link"
+		}
+		fail(w, http.StatusBadRequest, msg)
+	default:
+		s.report(w, r, err)
 	}
 }
 

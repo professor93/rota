@@ -98,7 +98,7 @@ func (s *Server) sweepRecords() {
 	}
 	now := s.now()
 	records := holdwire.Scan(s.terminals)
-	s.readLabels(records)
+	s.readAccounts(records)
 	var live []holdwire.Record
 	running := map[string]bool{}
 	for _, r := range records {
@@ -111,6 +111,17 @@ func (s *Server) sweepRecords() {
 		case holdwire.StateUnreadable:
 			// Another rota's, running: listed, and left alone.
 		default:
+			// A stopped session this server is taking up again (a resume
+			// on its way) is its own: a sweep never takes its lock, not even
+			// for a moment, which its new holder would find held.
+			if s.known(r.ID) {
+				continue
+			}
+			// A guard against Remote Control a holder that is gone did not
+			// take away with its CLI.
+			if !r.Locked {
+				_ = os.Remove(holdwire.GuardFile(r.Dir))
+			}
 			s.tidy(&r, now)
 		}
 	}
@@ -177,10 +188,12 @@ func (s *Server) readopt(records []holdwire.Record) {
 	if len(records) == 0 {
 		return
 	}
-	labels := s.accountLabels()
+	s.termsMu.Lock()
+	labels, creds := s.labels, s.creds
+	s.termsMu.Unlock()
 	var wg sync.WaitGroup
 	for i := range records {
-		wg.Go(func() { s.adopt(&records[i], labels) })
+		wg.Go(func() { s.adopt(&records[i], labels, creds) })
 	}
 	wg.Wait()
 }
@@ -191,11 +204,16 @@ func (s *Server) readopt(records []holdwire.Record) {
 // the daemon before means the same bytes now. A link that fails is said
 // once in the log; the record goes on being listed, and the next sweep
 // tries again.
-func (s *Server) adopt(r *holdwire.Record, labels map[int]string) {
+//
+// What its credential is comes from its record's end and its account as
+// the sweep read it (creds), as for a session a holder has just answered
+// for: an account since removed tells nothing, and one logged in again
+// since makes a session on its stored login read as one on a token.
+func (s *Server) adopt(r *holdwire.Record, labels map[int]string, creds map[int]accountCred) {
 	if s.isStopping() || !s.pend(r.ID, false) {
 		return
 	}
-	conn, w, err := linkHolder(r.Dir, func(*holdwire.WelcomeMsg) int64 { return 0 })
+	conn, w, err := linkHolder(r.Dir, s.linkBeat(), func(*holdwire.WelcomeMsg) int64 { return 0 })
 	if err != nil {
 		s.unpend(r.ID)
 		if s.unlinkedOnce(r.ID) {
@@ -206,9 +224,12 @@ func (s *Server) adopt(r *holdwire.Record, labels map[int]string) {
 	m := r.Meta
 	h := &heldTerm{s: s, dir: r.Dir, pid: m.HolderPID, start: m.HolderStart, ticks: m.HolderStartTicks, boot: m.BootID,
 		conn: conn, features: w.Features, state: heldLive, lastOut: s.now(),
-		conv: m.Conversation, convName: m.ConversationName, convCwd: m.ConversationCwd,
+		conv: m.Conversation, convName: m.ConversationName, convCwd: m.ConversationCwd, args: m.Args,
 		reg:  holdwire.Registry{SessionID: m.Conversation, Name: m.ConversationName, Cwd: m.ConversationCwd},
-		asks: map[uint64]chan *heldScreen{}, left: make(chan struct{})}
+		asks: map[uint64]chan *heldScreen{}, left: make(chan struct{}),
+		// What it is doing already is where its attention starts from, and
+		// what its holder replays is not activity.
+		adopted: true, replayTo: w.End, linkedAt: s.now()}
 	kind, started := m.Kind, m.Started
 	if kind == "" {
 		kind = termKindAccount
@@ -220,10 +241,12 @@ func (s *Server) adopt(r *holdwire.Record, labels map[int]string) {
 	ts := &termSession{
 		s: s, id: r.ID, log: s.log.Info,
 		kind: kind, account: m.Account, label: labels[m.Account], provider: m.Provider,
-		name: m.Name, cwd: m.Cwd, started: started, tokenUntil: m.TokenUntil,
+		name: m.Name, cwd: m.Cwd, started: started,
 		back: h, cols: cols, rows: rows, ring: ring.NewAt(s.opts.Terminal.Scrollback, w.Oldest),
 	}
+	ts.runsOn(creds[m.Account], m.TokenUntil)
 	ts.idleAt = s.now()
+	ts.adoptedAt = ts.idleAt
 	h.ts = ts
 	s.recordTerminalFrom(ts, true)
 	if !s.keepHeld(ts) {
@@ -271,13 +294,15 @@ func (s *Server) isStopping() bool {
 	return s.stopping
 }
 
-// readLabels reads each account's own name from the store, for the
+// readAccounts reads each account's own name from the store, for the
 // sessions whose records name only the account's id, and keeps them for
-// describing those. Only a sweep opens the store for them, and only when a
-// record names an account — never a request, which would otherwise wait on
-// the store's lock to say what is on disk. A store that cannot be read
-// keeps the names already known: the records say everything else.
-func (s *Server) readLabels(records []holdwire.Record) {
+// describing those, with what each account's credential is (accountCred)
+// for the sessions it takes up. Only a sweep opens the store for them, and
+// only when a record names an account — never a request, which would
+// otherwise wait on the store's lock to say what is on disk. A store that
+// cannot be read keeps what is already known: the records say everything
+// else.
+func (s *Server) readAccounts(records []holdwire.Record) {
 	if !slices.ContainsFunc(records, func(r holdwire.Record) bool { return r.Meta != nil && r.Meta.Account != 0 }) {
 		return
 	}
@@ -286,12 +311,13 @@ func (s *Server) readLabels(records []holdwire.Record) {
 		return
 	}
 	labels := make(map[int]string, len(st.Accounts))
+	creds := make(map[int]accountCred, len(st.Accounts))
 	for _, a := range st.Accounts {
-		labels[a.ID] = a.Label()
+		labels[a.ID], creds[a.ID] = a.Label(), credOf(a)
 	}
 	st.Close()
 	s.termsMu.Lock()
-	s.labels = labels
+	s.labels, s.creds = labels, creds
 	s.termsMu.Unlock()
 }
 
@@ -325,6 +351,10 @@ func (s *Server) everySession() ([]*termSession, []holdwire.Record) {
 	}
 	var records []holdwire.Record
 	for _, r := range scanned {
+		if claimed, on := s.resumingRecords[r.ID]; on && s.terms[r.ID] == nil {
+			records = append(records, claimed) // on its way back
+			continue
+		}
 		if s.describedFrom(&r) {
 			records = append(records, r)
 		}
@@ -344,6 +374,9 @@ func (s *Server) lookup(id string) (*termSession, *holdwire.Record) {
 	defer s.termsMu.Unlock()
 	if ts := s.terms[id]; ts != nil {
 		return ts, nil // taken up while its record was being read
+	}
+	if claimed, on := s.resumingRecords[id]; on {
+		return nil, &claimed // on its way back
 	}
 	if !s.describedFrom(&r) {
 		return nil, nil

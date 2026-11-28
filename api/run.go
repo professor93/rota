@@ -11,9 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/professor93/rota/internal/askmodel"
+	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/logins"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/message"
 	"github.com/professor93/rota/rotation"
@@ -134,6 +138,66 @@ type prepared struct {
 	streaming bool
 }
 
+// runArgs is what a run hands Claude Code that could ask for Remote Control:
+// its raw args, then the --settings the spec's settings become, a path when
+// it is a JSON string and the document inline otherwise, as lib builds it.
+func runArgs(spec *rota.Spec) []string {
+	args := slices.Clone(spec.Extra)
+	if len(spec.Settings) > 0 {
+		var path string
+		if rota.UnmarshalLenient(spec.Settings, &path) == nil {
+			return append(args, "--settings", path)
+		}
+		args = append(args, "--settings", string(spec.Settings))
+	}
+	return args
+}
+
+// guardRun puts a run behind Claude Code's own guard against Remote Control
+// (holdwire.GuardRemoteControl), checked and resolved already. Claude Code
+// reads only the last --settings. The settings a run asks for come first on
+// its command line, and its raw args last. So where there are raw args the
+// guard goes at both ends of them, as the file place makes, never inline: it
+// folds in their own --settings in a flag's position, or, failing one, the
+// run's settings, and a raw --settings may name any file the server can
+// read. The run's settings are left as they are. A run with no raw args,
+// which is every run a server that allows none takes, has its settings gain
+// the guard. Those are inline already, since every settings document a
+// caller under limits sends is vetted and handed over inline by the run
+// itself, so the guard adds nothing to its command line that was not there.
+// A --managed-settings that would lift the guard refuses the run, and so
+// does a --settings that cannot be read.
+func guardRun(spec *rota.Spec, place func() (string, error)) error {
+	if holdwire.ReadManaged(spec.Extra).Reenables {
+		return refuse(http.StatusBadRequest, managedReenables)
+	}
+	value, have := "", len(spec.Settings) > 0
+	if have && rota.UnmarshalLenient(spec.Settings, &value) != nil {
+		value = string(spec.Settings)
+	}
+	if len(spec.Extra) > 0 {
+		path, err := place()
+		if err != nil {
+			return err
+		}
+		guarded, doc, err := holdwire.GuardRemoteControlOver(spec.Extra, spec.Cwd, value, have, path)
+		if err != nil {
+			return refuse(http.StatusBadRequest, guardUnread)
+		}
+		if err := holdwire.WriteGuard(path, doc); err != nil {
+			return err
+		}
+		spec.Extra = guarded
+		return nil
+	}
+	doc, err := holdwire.GuardedSettings(value, have, spec.Cwd)
+	if err != nil {
+		return refuse(http.StatusBadRequest, guardUnread)
+	}
+	spec.Settings = doc
+	return nil
+}
+
 // errGone is a caller that stopped waiting while its run was queued. Nothing
 // is answered: there is nobody left to answer.
 var errGone = errors.New("the caller went away")
@@ -195,7 +259,9 @@ func (s *Server) prepare(r *http.Request, req *request, hold *held) (*prepared, 
 	// joined in: a start that arrives once Stop was called refreshes nothing.
 	ctx, cancel := joinContexts(r.Context(), s.ctx)
 	defer cancel()
-	a, err := rotation.Choose(ctx, st, id)
+	// A run that names its model is not handed an account that has spent
+	// that model's own window.
+	a, err := rotation.Choose(askmodel.With(ctx, req.Model), st, id)
 	if err != nil {
 		return nil, err
 	}
@@ -260,6 +326,36 @@ func (s *Server) prepare(r *http.Request, req *request, hold *held) (*prepared, 
 	// does not include.
 	if err := req.CheckFor(a, st.Home(a), lim); err != nil {
 		return nil, err
+	}
+	// A claude account's raw args, and the --settings its settings become,
+	// are held to a terminal's rule (remoteArgs). That happens only once the
+	// request is known to be allowed, so a refused one leaves the account's
+	// setting as it was.
+	remote, err := remoteArgs(r, a, runArgs(&req.Spec), req.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	if remote {
+		if err := s.readyRemoteControl(r, st, a); err != nil {
+			return nil, err
+		}
+	}
+	// Every claude process the server starts for an account whose remote
+	// control setting is off runs behind Claude Code's own guard, a run as
+	// much as a terminal: one that stays open takes messages from whoever
+	// sent it.
+	if rota.Flavor(a.Provider) == "claude" && !a.RemoteControl {
+		// The guard's file, should there be one, goes when the run does.
+		place := func() (string, error) {
+			path, remove, err := guardPlace(st)
+			if err == nil {
+				hold.add(remove)
+			}
+			return path, err
+		}
+		if err := guardRun(&req.Spec, place); err != nil {
+			return nil, err
+		}
 	}
 	if req.Resume != "" && req.Resume != "last" {
 		// The conversation may live in a sibling account's home; copy it in
@@ -354,9 +450,7 @@ func (s *Server) beginInput(p *prepared, hold *held) (*liveRun, error) {
 			// What the readings are read from, beyond the result: the stream's
 			// tally, the account, and a fresh quota reading when one was asked for.
 			src := message.Sources{Tally: tally, Account: a, Threshold: rotation.Cutoff(a)}
-			// Read before anybody can see the run has ended, so whoever
-			// waited for that and then changed keepEnded changed it after.
-			keep := keepEnded
+			keep := s.keepEnded()
 			if with.Quota {
 				for _, e := range st.Refresh(s.ctx, true, a) {
 					s.log.Warn("quota reading failed", "account", a.ID, "err", e)
@@ -701,6 +795,11 @@ func statusFor(err error) int {
 		// Conflict rather than 503: the account is in a state this request
 		// cannot have, and waiting for the server will not change it. Naming
 		// another account, or the same one later, will.
+		return http.StatusConflict
+	case errors.Is(err, logins.ErrDamagedBindings):
+		// The same, for the server's own record of which logins were begun
+		// for an account: nothing finishes until the operator puts it right,
+		// and the answer says how.
 		return http.StatusConflict
 	case errors.Is(err, rota.ErrNoAccount), errors.Is(err, rota.ErrNoLogin):
 		return http.StatusNotFound

@@ -19,6 +19,15 @@ const (
 	testKey      = "sk-ant-api03-TESTONLY-not-a-real-key-0000000000-WXYZ"
 	testOtherKey = "sk-ant-api03-TESTONLY-another-made-up-key-1111-ABCD"
 	testSetup    = "sk-ant-oat01-TESTONLY-not-a-real-setup-token-2222"
+	// A Console personal key and another kind of Console key in a shape of
+	// its own (made-up shapes: the code reads no prefix of either); then a
+	// refresh token, a claude.ai session cookie and an Admin API key, none of
+	// which is a key Claude Code runs on or a setup token.
+	testUserKey    = "sk-ant-usr-TESTONLY-not-a-real-personal-key-3333"
+	testServiceKey = "sk-ant-svc01-TESTONLY-not-a-real-service-key-4444"
+	testRefresh    = "sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555"
+	testSession    = "sk-ant-sid01-TESTONLY-not-a-real-session-cookie-6666"
+	testAdminKey   = "sk-ant-admin01-TESTONLY-not-a-real-admin-key-7777"
 )
 
 // noSecret fails when a credential appears in something a person or a log
@@ -174,6 +183,103 @@ func TestClaudePasteRefusesWhatIsNeither(t *testing.T) {
 		if _, _, err := Paste(context.Background(), "codex", s); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("a provider that takes nothing pasted says so: %v", err)
 		}
+	}
+}
+
+// Every Console key is a key, whatever follows "sk-ant-": a personal key and
+// any other kind but a setup token's or a refresh token's go to the model
+// list as a key does, are named by their fingerprint, and are refused only by
+// the API's own 401 or 403 — never repeated, whatever the API answered.
+func TestEveryKindOfConsoleKeyIsAKey(t *testing.T) {
+	for _, key := range []string{testUserKey, testServiceKey} {
+		f := newFakeServer(t, false)
+		setURL(t, &ClaudeModelsEndpoint, f.URL+"/v1/models")
+		f.reply["/v1/models"] = func(r *http.Request, _ map[string]any) (int, any) {
+			if r.Header.Get("x-api-key") != key || r.Header.Get("anthropic-version") == "" || r.Header.Get("Authorization") != "" {
+				t.Errorf("the key must travel as x-api-key with a version and no bearer")
+			}
+			return 200, map[string]any{"data": []any{}}
+		}
+		tok, unverified, err := Paste(context.Background(), "claude", " "+key+"\n")
+		if err != nil || unverified != nil {
+			t.Fatalf("a Console key must be taken: %v %v", err, unverified)
+		}
+		if tok.Access != key || tok.Credential != credentialAPIKey || tok.Refresh != "" || tok.ExpiresAt != 0 ||
+			tok.Identity == nil || tok.Identity.UUID != "apikey-"+fingerprint(key) {
+			t.Fatalf("a Console key is an API key like any other: %+v", tok)
+		}
+		if n := f.count("/v1/models"); n != 1 {
+			t.Fatalf("one question, got %d", n)
+		}
+		if a := NewAccount(3, "claude", tok); !a.APIKey() || a.Label() != "api key ..."+key[len(key)-4:] {
+			t.Fatalf("it makes an account on a key: %v %q", a.APIKey(), a.Label())
+		}
+
+		for _, status := range []int{401, 403, 500} {
+			f.reply["/v1/models"] = func(*http.Request, map[string]any) (int, any) {
+				return status, `{"type":"error","error":{"message":"invalid x-api-key ` + key + `"}}`
+			}
+			tok, unverified, err := Paste(context.Background(), "claude", key)
+			switch {
+			case status == 500 && (err != nil || tok == nil || unverified == nil):
+				t.Fatalf("500 takes the key unchecked: %+v %v %v", tok, unverified, err)
+			case status == 500:
+				noSecret(t, "the warning", unverified.Error(), key)
+			case tok != nil || !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "refused"):
+				t.Fatalf("%d refuses the key: %+v %v", status, tok, err)
+			default:
+				noSecret(t, "the refusal", err.Error(), key)
+			}
+		}
+
+		tok, err = PasteLong("claude", key)
+		if tok != nil || !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "Console API key") {
+			t.Fatalf("a Console key is no setup token: %v", err)
+		}
+		noSecret(t, "the refusal", err.Error(), key)
+	}
+}
+
+// A refresh token, a claude.ai session cookie and an Admin API key are none of
+// them a key Claude Code runs on nor a setup token, and each is refused by
+// its prefix, whatever the case of its kind, in a sentence that names it,
+// wherever it is pasted, before it goes anywhere. So is a paste of two
+// credentials run together.
+func TestWhatIsNeitherAKeyNorASetupTokenIsRefusedBeforeItGoesAnywhere(t *testing.T) {
+	f := newFakeServer(t, false)
+	setURL(t, &ClaudeModelsEndpoint, f.URL+"/v1/models")
+	refresh := "this is a refresh token, not a key or a setup token"
+	session := "this is a claude.ai session cookie, not a key or a setup token"
+	admin := "this is an Admin API key, which cannot run Claude Code; use a Console API key"
+	two := "that holds two keys; paste one"
+	for in, want := range map[string]string{
+		testRefresh:  refresh,
+		testSession:  session,
+		testAdminKey: admin,
+		// Whatever the case of the kind.
+		"sk-ant-ORT01-TESTONLY-not-a-real-refresh-token-5555":  refresh,
+		"sk-ant-SID01-TESTONLY-not-a-real-session-cookie-6666": session,
+		"sk-ant-Admin01-TESTONLY-not-a-real-admin-key-7777":    admin,
+		// Two credentials run together, whichever comes first.
+		testUserKey + testKey:                    two,
+		testKey + "-" + testSetup:                two,
+		testSetup + "_" + testKey:                two,
+		testSetup + "SK-ANT-api03-TESTONLY-tail": two,
+		testRefresh + testKey:                    two,
+	} {
+		tok, _, pasteErr := Paste(context.Background(), "claude", " "+in+"\n")
+		long, longErr := PasteLong("claude", in)
+		if tok != nil || long != nil {
+			t.Fatalf("%s… must not be taken: %+v %+v", in[:12], tok, long)
+		}
+		for name, err := range map[string]error{"Paste": pasteErr, "PasteLong": longErr} {
+			if !errors.Is(err, ErrInvalidRequest) || err.Error() != want {
+				t.Fatalf("%s must refuse %s… by name: %v", name, in[:12], err)
+			}
+		}
+	}
+	if n := f.count("/v1/models"); n != 0 {
+		t.Fatalf("none of them may go anywhere: %d requests", n)
 	}
 }
 

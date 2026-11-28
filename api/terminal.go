@@ -221,6 +221,7 @@ type termFrame struct {
 type termConn struct {
 	id    string
 	name  string
+	via   string // how the principal signed in (Principal.Via): with name, the person a viewer event is about
 	role  Role
 	watch bool // this connection may never hold the keyboard
 	// refusal is the sentence a change this role does not cover is refused
@@ -248,6 +249,10 @@ type termConn struct {
 	// to be sent: those are on its screen already. Zero is nothing to skip.
 	// It belongs to the session's mu.
 	skip int64
+	// resumed is a connection that said where it got to (since), as a page
+	// coming back does after a hello, and not one opening the terminal for
+	// the first time (viewerCame). It belongs to the session's mu.
+	resumed bool
 
 	// The rest is a held session's viewer's alone (repainting), and stays
 	// empty for every other terminal, whose rules do not change.
@@ -284,7 +289,7 @@ func newTermConn(c *wsConn, p *Principal, watch bool, at time.Time) *termConn {
 		depth = 1
 	}
 	return &termConn{
-		id: runID(), name: p.Name, role: p.Role, watch: watch, since: at, refusal: watchOnlyFor(p),
+		id: runID(), name: p.Name, via: p.Via, role: p.Role, watch: watch, since: at, refusal: watchOnlyFor(p),
 		c: c, out: make(chan termFrame, depth),
 		gone: make(chan struct{}), drained: make(chan struct{}),
 	}
@@ -466,7 +471,9 @@ func (tc *termConn) write() {
 			continue
 		}
 		if f.op == opBinary && !f.alone {
-			f.data = tc.join(f.data)
+			if f.data = tc.join(f.data); len(f.data) == 0 {
+				continue // a wake (repaintViewers) that found nothing to join
+			}
 		}
 		if err := tc.c.send(f.op, f.data); err != nil {
 			tc.stop()
@@ -509,6 +516,8 @@ func (tc *termConn) goodbye(late []termFrame) {
 			switch {
 			case behind && f.op == opBinary:
 				continue
+			case f.op == opBinary && !f.alone && len(f.data) == 0:
+				continue // a wake (repaintViewers): no output in it
 			case behind && f.late:
 				late = append(late, f)
 				continue
@@ -750,6 +759,60 @@ type termSession struct {
 	// left is a held terminal this server has let go of, still running: it
 	// is the next daemon's, and nothing here ends it any more.
 	left bool
+
+	// What its events need (events_sessions.go). stoppedBy is who asked it
+	// to end, and stoppedIdle that it was the idle timeout (stop); endWhy
+	// and endText are how it is to say it ended (endingAs). unsaid is a
+	// session never said to have started, which says nothing of its end
+	// either. present is who is attached, by person (viewerCame). tokenSaid
+	// is its token's end having been said, or having been over when it was
+	// taken up. onToken is a claude session on a token rather than on its
+	// account's stored login, and longToken one on a long-lived token: both
+	// are set once when the session is made, and say whether and in which
+	// words its token's end is said (hardEnd). adoptedAt is when this server
+	// took the session up from a daemon before, zero for one it started, and
+	// set before it is listed: the start of viewerCame's window for pages
+	// coming back. seen is every person attached to such a session within
+	// that window, whom it no longer covers; it goes once the window has
+	// passed.
+	stoppedBy   string
+	stoppedIdle bool
+	endWhy      string
+	endText     string
+	unsaid      bool
+	present     map[string]*presence
+	tokenSaid   bool
+	onToken     bool
+	longToken   bool
+	adoptedAt   time.Time
+	seen        map[string]bool
+	// endSaid is this life's ending having been said already (sayEnded), so
+	// it is said once: a live move says it as its CLI goes, and a move that
+	// then fails ends the session without saying it again.
+	endSaid bool
+
+	// hand is the live move under way (held_handover.go), nil for none. It
+	// is set and cleared under mu. While it is set nothing is typed into the
+	// session, and when its far end returns, run hands the session over to
+	// the account it moves to rather than ending it.
+	hand *handover
+}
+
+// far is the session's far end, read under mu: a live move replaces it
+// (takeOver), so whatever reads it outside run's goroutine reads it here,
+// or under mu itself.
+func (ts *termSession) far() termBackend {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.back
+}
+
+// on is the account the session runs on, read under mu, since a live move
+// changes it.
+func (ts *termSession) on() (account int, label, provider string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.account, ts.label, ts.provider
 }
 
 /* ------------------------------------------------------------ the keyboard --- */
@@ -776,6 +839,13 @@ func (ts *termSession) typeInto(tc *termConn, p []byte) error {
 	if ts.ended {
 		ts.mu.Unlock()
 		return errTermEnded
+	}
+	if ts.hand != nil {
+		// Its CLI is going away, and the next is not there yet: no
+		// keystroke may reach either.
+		err := heldHandoverTyping(ts.hand)
+		ts.mu.Unlock()
+		return err
 	}
 	if ts.lookOnly {
 		ts.mu.Unlock()
@@ -842,6 +912,12 @@ func (ts *termSession) resizeTo(tc *termConn, cols, rows uint16) error {
 	if ts.ended {
 		ts.mu.Unlock()
 		return errTermEnded
+	}
+	if ts.hand != nil {
+		// The next CLI starts at the size the session has now.
+		err := heldHandoverTyping(ts.hand)
+		ts.mu.Unlock()
+		return err
 	}
 	if ts.lookOnly {
 		ts.mu.Unlock()
@@ -966,6 +1042,14 @@ func (ts *termSession) letSendIn(h *heldTerm, person, name string) (*sending, ho
 	switch {
 	case ts.ended:
 		return nil, holdwire.SentMsg{Code: holdwire.SentEnded}
+	case ts.hand != nil:
+		// Moving: nothing is typed into it until it has (I4).
+		return nil, holdwire.SentMsg{Code: heldHandoverSent, Message: heldHandoverTyping(ts.hand).Error()}
+	case ts.back != h:
+		h.mu.Lock()
+		name := h.name()
+		h.mu.Unlock()
+		return nil, holdwire.SentMsg{Code: heldHandoverSent, Message: heldHandoverSentAgain(name)}
 	case !ts.free() && (person == "" || person != ts.holderPerson):
 		return nil, holdwire.SentMsg{Code: sentKeyboard, Message: ts.heldBy()}
 	}
@@ -1162,10 +1246,18 @@ func (ts *termSession) lapse() {
 // can take holdScreenWait, and the output pump needs the lock meanwhile.
 func (ts *termSession) attach(tc *termConn, since int64, replayAll bool) {
 	var scr *heldScreen
-	if h, ok := ts.back.(*heldTerm); ok && replayAll {
+	h, held := ts.far().(*heldTerm)
+	if held && replayAll {
+		// A screen that comes back between this ask and the lock is
+		// missed (accepted as rare): this viewer is not yet among those
+		// repaintViewers repaints, and keeps the replay until it falls
+		// behind.
 		scr = h.screen()
 	}
 	ts.mu.Lock()
+	if held && ts.back != h {
+		scr = nil // a far end a move has replaced since: it is repainted
+	}
 	ts.idleAt = time.Time{}
 	// The keyboard is taken before this connection joins the others, so
 	// they are told as they always were, and this one only after its hello,
@@ -1177,6 +1269,8 @@ func (ts *termSession) attach(tc *termConn, since int64, replayAll bool) {
 		ts.audit("keyboard taken", "to", tc.name)
 	}
 	ts.conns = append(ts.conns, tc)
+	tc.resumed = !replayAll
+	ts.viewerCame(tc)
 	from := since
 	if replayAll {
 		from = ts.ring.Oldest()
@@ -1245,6 +1339,9 @@ func (ts *termSession) attach(tc *termConn, since int64, replayAll bool) {
 // grace, so a reconnect gets it back rather than finding somebody typing.
 func (ts *termSession) detach(tc *termConn) {
 	ts.mu.Lock()
+	if ts.attached(tc) {
+		ts.viewerWent(tc)
+	}
 	out := ts.conns[:0]
 	for _, c := range ts.conns {
 		if c != tc {
@@ -1312,7 +1409,7 @@ func (ts *termSession) keyboardDoc() map[string]any {
 // them which of them it is. null is none — nobody, or the grace. Called with
 // mu held.
 func (ts *termSession) holderConn(doc map[string]any) {
-	if !ts.held() {
+	if _, held := ts.back.(*heldTerm); !held {
 		return
 	}
 	doc["holder_conn"] = nil
@@ -1419,13 +1516,20 @@ func (ts *termSession) outputAt(off int64, p []byte) {
 // with its own deadline.
 func (ts *termSession) catchUp(tc *termConn) []termFrame {
 	var scr *heldScreen
-	if h, ok := ts.back.(*heldTerm); ok {
+	h, held := ts.far().(*heldTerm)
+	if held {
+		// A screen that comes back between this ask and the lock is
+		// missed (accepted as rare): repaintViewers skips a viewer behind
+		// already, and this one keeps the replay until it falls behind.
 		if scr = h.screen(); scr == nil {
 			scr = h.screen()
 		}
 	}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
+	if held && ts.back != h {
+		scr = nil // the far end a move replaced since, whose screen is gone
+	}
 	oldest := ts.ring.Oldest()
 	screened := scr != nil && scr.head.Offset >= oldest
 	paint, from := []byte(termReset), max(oldest, ts.ring.End()-termTail)
@@ -1473,24 +1577,76 @@ func (ts *termSession) over() bool {
 // recording, the account, the sockets — happens after both, once, here.
 //
 // A held terminal this server let go of returns from its far end without an
-// ending: it has not ended, it has stopped being this server's.
+// ending: it has not ended, it has stopped being this server's, and a move
+// waiting on it is told the server is stopping. One whose far end returns
+// while it moves (hand) is handed over to its next far end (takeOver), and
+// goes on with that one; a move that does not get that far ends it here,
+// as its own exit would have.
 func (ts *termSession) run() {
-	code := ts.back.run(ts)
+	// A token already over as the session is taken up — an adopted one's,
+	// that ended under the daemon before or while none ran — is where this
+	// server starts from, not news (R6).
 	ts.mu.Lock()
-	left := ts.left
-	ts.mu.Unlock()
-	if left {
-		if ts.rec != nil {
-			ts.rec.close(ts.view())
-		}
-		return
+	if !ts.tokenUntil.IsZero() && !ts.s.now().Before(ts.tokenUntil) {
+		ts.tokenSaid = true
 	}
-	ts.finish(code)
+	ts.mu.Unlock()
+	for {
+		code := ts.far().run(ts)
+		ts.mu.Lock()
+		left, moving := ts.left, ts.hand != nil
+		ts.mu.Unlock()
+		switch {
+		case left:
+			if hand := ts.heldHandoverTake(); hand != nil {
+				hand.done <- heldHandoverStopping(hand)
+			}
+			ts.letGone()
+			return
+		case !moving:
+			terminalFinishing(ts.id)
+			ts.finish(code)
+			return
+		case !ts.takeOver(code):
+			if ts.isLeft() {
+				ts.letGone()
+				return
+			}
+			ts.finish(code)
+			return
+		}
+		// Handed over: a server that let go of it meanwhile runs no far
+		// end of it again.
+		if ts.isLeft() {
+			ts.letGone()
+			return
+		}
+	}
+}
+
+// terminalFinishing is called with a terminal's id once its far end has
+// returned with no move under way, right before it finishes. A test's seam
+// for a move asked in that moment; nothing otherwise.
+var terminalFinishing = func(string) {}
+
+// isLeft reports whether this server has let go of the terminal.
+func (ts *termSession) isLeft() bool {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.left
+}
+
+// letGone is what a terminal this server let go of leaves behind: its
+// recording, finished with here and taken up by the next daemon.
+func (ts *termSession) letGone() {
+	if ts.rec != nil {
+		ts.rec.close(ts.view())
+	}
 }
 
 // held reports whether this terminal's CLI is in a holder of its own.
 func (ts *termSession) held() bool {
-	_, ok := ts.back.(*heldTerm)
+	_, ok := ts.far().(*heldTerm)
 	return ok
 }
 
@@ -1499,8 +1655,9 @@ func (ts *termSession) held() bool {
 func (ts *termSession) leave() {
 	ts.mu.Lock()
 	ts.left = true
+	back := ts.back
 	ts.mu.Unlock()
-	ts.back.detach()
+	back.detach()
 }
 
 // finish is the process having gone: everyone is told how, the account is
@@ -1519,12 +1676,23 @@ func (ts *termSession) finish(code int) {
 		return
 	}
 	ts.ended, ts.exit = true, code
+	// A move that came while the CLI was ending by itself is answered with
+	// that ending first.
+	hand := ts.hand
+	ts.hand = nil
+	if hand != nil {
+		ts.endWhy, ts.endText = "", "" // it never moved
+	}
 	ts.tell(map[string]any{"type": "exit", "code": code})
 	conns := append([]*termConn(nil), ts.conns...)
 	// Read before anybody can see this terminal has ended, so whoever
 	// waited for that and then changed keepEnded changed it after.
-	keep := keepEnded
+	keep := ts.s.keepEnded()
+	back := ts.back
 	ts.mu.Unlock()
+	if hand != nil {
+		hand.done <- heldHandoverFailed(hand, fmt.Sprintf("its CLI ended first, with exit %d", code))
+	}
 
 	ts.audit("terminal ended", "exit", code)
 	if ts.kind == termKindShared {
@@ -1533,6 +1701,7 @@ func (ts *termSession) finish(code int) {
 		// had been offered.
 		ts.audit("terminal unshared", "exit", code)
 	}
+	ts.sessionEnded(code)
 	// The pump has returned, so everything this terminal printed is in the
 	// ring and in the recording; both are finished with here.
 	if ts.rec != nil {
@@ -1541,11 +1710,13 @@ func (ts *termSession) finish(code int) {
 	if ts.release != nil {
 		ts.release()
 	}
-	ts.back.close()
+	back.close()
 	for _, tc := range conns {
 		tc.settle()
 	}
-	time.AfterFunc(keep, func() { ts.s.dropTerminal(ts.id) })
+	// Only while it is still this one: a held session resumed in the
+	// meantime is listed under the same id, and stays.
+	time.AfterFunc(keep, func() { ts.s.dropTerminalIf(ts) })
 }
 
 // kill asks the terminal to end and makes sure it does: a hangup first,
@@ -1556,7 +1727,42 @@ func (ts *termSession) finish(code int) {
 // server has no process to signal — and the sharer hangs up the child it is
 // holding. The insisting ending is this server letting go of the link, which
 // is all it can do to a machine it does not own.
-func (ts *termSession) kill(by string) {
+func (ts *termSession) kill(by string) { ts.stop(by, false) }
+
+// stop is kill, saying whether it is the idle timeout's: a fact of its own,
+// set with killing, since by is a name and anybody may be called idle.
+//
+// A stop by somebody while the session moves ends the move: the session is
+// stopped as by them, and no next CLI is started, or the one started is
+// hung up (takeOver). Its CLI is being hung up already, by the move.
+func (ts *termSession) stop(by string, idle bool) {
+	ts.mu.Lock()
+	cancelled := false
+	if hand := ts.hand; hand != nil && by != "" && hand.cancel == "" && !ts.ended && !ts.left {
+		hand.cancel, ts.stoppedBy, ts.stoppedIdle = by, by, idle
+		cancelled = true
+	}
+	if ts.ended || ts.killing || ts.left {
+		ts.mu.Unlock()
+		if cancelled {
+			ts.audit("terminal killed", "by", by)
+		}
+		return
+	}
+	ts.killing, ts.stoppedBy, ts.stoppedIdle = true, by, idle
+	back := ts.back
+	ts.mu.Unlock()
+	if by != "" {
+		ts.audit("terminal killed", "by", by)
+	}
+	ts.terminalHangUp(back)
+}
+
+// hangUpForMove is a stop's hang-up and its insisting ending, for a live
+// move (moveLive): the session is killing from here on, so it is not hung
+// up twice, but nobody stopped it, and the audit says moving rather than
+// killed.
+func (ts *termSession) hangUpForMove() {
 	ts.mu.Lock()
 	if ts.ended || ts.killing || ts.left {
 		ts.mu.Unlock()
@@ -1565,18 +1771,22 @@ func (ts *termSession) kill(by string) {
 	ts.killing = true
 	back := ts.back
 	ts.mu.Unlock()
-	if by != "" {
-		ts.audit("terminal killed", "by", by)
-	}
+	ts.terminalHangUp(back)
+}
+
+// terminalHangUp hangs back up, and ends it outright if the session is still
+// running on it a while later. Only on it: a move may have handed the
+// session over to another far end meanwhile, which this never touches.
+func (ts *termSession) terminalHangUp(back termBackend) {
 	back.hangUp()
 	wait := termKillAfter
-	if ts.held() {
+	if _, held := back.(*heldTerm); held {
 		// A holder kills its own CLI at termKillAfter, and records it: it
 		// is given the time to, so the session reads ended, not interrupted.
 		wait += holdKillLater
 	}
 	time.AfterFunc(wait, func() {
-		if !ts.over() {
+		if !ts.over() && ts.far() == back {
 			back.end()
 		}
 	})
@@ -1613,6 +1823,9 @@ func (ts *termSession) describe() map[string]any {
 	// answering for it, whether it may be typed into, and whether the rota
 	// holding it is still there.
 	ts.back.describe(doc)
+	if ts.hand != nil {
+		heldHandoverDescribe(doc)
+	}
 	if ts.ended {
 		doc["exit"] = ts.exit
 	}
@@ -1673,12 +1886,24 @@ func newRecorder(dir, id string, max int64, resume bool) (*recorder, error) {
 			f.Close()
 			return nil, err
 		}
-		r.n, r.full, r.end = fi.Size(), fi.Size() >= max, fi.Size()
-		if at, from, ok := lastGap(r.gaps); ok && at <= r.n {
-			r.end = from + r.n - at
-		}
+		r.n, r.full, r.end = fi.Size(), fi.Size() >= max, recordedEnd(dir, id)
 	}
 	return r, nil
+}
+
+// recordedEnd is where in a terminal's output its recording in dir has got
+// to: the file's size, from the place its <id>.gaps last says it skips to.
+// No recording is 0.
+func recordedEnd(dir, id string) int64 {
+	fi, err := os.Stat(filepath.Join(dir, id+".out"))
+	if err != nil {
+		return 0
+	}
+	n := fi.Size()
+	if at, from, ok := lastGap(filepath.Join(dir, id+".gaps")); ok && at <= n {
+		return from + n - at
+	}
+	return n
 }
 
 // lastGap is the last place a recording's <id>.gaps says its file skips
@@ -1789,6 +2014,19 @@ func (s *Server) dropTerminal(id string) {
 	delete(s.terms, id)
 }
 
+// dropTerminalIf is dropTerminal only while ts is the terminal listed under
+// its id, so the end of one life of a held session never unlists the next,
+// and not while that session is on its way back (heldChangeClaim): it stays
+// listed until its next life replaces it, or is listed a while longer again
+// if the resume does not start (heldChangeDone).
+func (s *Server) dropTerminalIf(ts *termSession) {
+	s.termsMu.Lock()
+	defer s.termsMu.Unlock()
+	if s.terms[ts.id] == ts && !s.pending[ts.id] {
+		delete(s.terms, ts.id)
+	}
+}
+
 func (s *Server) everyTerminal() []*termSession {
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
@@ -1836,22 +2074,27 @@ func (s *Server) liveTerminals() int {
 // than the idle timeout. A terminal is meant to outlive a browser tab, not
 // to outlive the person: a CLI left running for a week is an account being
 // held and a machine being used for nothing.
+//
+// It also says which sessions' tokens have ended, first, so that a server
+// with no idle timeout says that too.
 func (s *Server) sweepTerminals() {
+	now := s.now()
+	s.tokensEnded(now)
 	limit := s.opts.Terminal.IdleTimeout
 	if limit <= 0 {
 		return
 	}
-	now := s.now()
 	for _, ts := range s.everyTerminal() {
 		// A held session is exempt: a long task left alone is what it is
 		// for, and it keeps running whether or not anybody watches.
 		ts.mu.Lock()
-		idle := !ts.held() && !ts.ended && len(ts.conns) == 0 && !ts.idleAt.IsZero() &&
+		_, held := ts.back.(*heldTerm)
+		idle := !held && !ts.ended && len(ts.conns) == 0 && !ts.idleAt.IsZero() &&
 			now.Sub(ts.idleAt) >= limit
 		ts.mu.Unlock()
 		if idle {
 			ts.audit("terminal idle", "for", short(limit))
-			ts.kill("idle")
+			ts.stop(byIdle, true)
 		}
 	}
 }

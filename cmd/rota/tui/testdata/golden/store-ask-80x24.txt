@@ -1,0 +1,24 @@
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
+> what is 2+2? check it in a shell
+Let me check.
+· tool Bash
+2 + 2 is four.
+#1 · N.Ns · $0.0371 · exit 0
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+> enter asks, alt+enter adds a line, esc leaves
+
+
+account: auto (now #1 work@exam…)  with: [ ] blocks [ ] ask …     keep open: off
+ enter ask  alt+enter new line  tab next field  ctrl+c quit

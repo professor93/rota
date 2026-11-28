@@ -23,7 +23,8 @@ import (
 //     keeps it in the ring, and wakes the others;
 //   - the emulator feeds the ring to the Screen, a sequence boundary at a
 //     time, answers the cursor-position queries the Screen alone knows, and
-//     takes each size the terminal took where in the output it took it;
+//     takes each size the terminal took where in the output it took it,
+//     and keeps a retired screen again once the CLI is quiet;
 //   - the writer is the only thing that writes to the CLI: answers first,
 //     then keystrokes, from a queue that refuses out loud when it is full;
 //   - the link, when the daemon has one, sends the ring from wherever the
@@ -55,7 +56,12 @@ type Config struct {
 	ID, Terminals string
 	Cols, Rows    uint16
 	Scrollback    int
-	Log           func(msg string, args ...any)
+	// Offset is where the session's output goes on from: the end a session
+	// taken up again had reached. Every offset the session says counts from
+	// it, the ring's, the screen's and a link's, so that offsets for one id
+	// never go backwards. It is never negative.
+	Offset int64
+	Log    func(msg string, args ...any)
 	// OnExit is how the CLI ended, told as soon as it has: before its last
 	// output is read and before the daemon is told, so that a holder killed
 	// while it finishes leaves the ending recorded.
@@ -115,9 +121,11 @@ type sized struct {
 // Session is one held CLI. Start makes it, Serve links it to the daemon, and
 // Done says when the CLI has ended and everything about it is finished.
 type Session struct {
-	cfg    Config
-	child  Child
-	scan   *vtscan.Scanner // the pump's alone
+	cfg   Config
+	child Child
+	scan  *vtscan.Scanner // the pump's alone
+	// screen is replaced only by renew, under both s.mu and em.lock, so it
+	// may be read under either.
 	screen *Screen
 	w      *writer
 
@@ -131,9 +139,10 @@ type Session struct {
 	drawn   int64        // em.off as of the screen's last catch-up
 	modes   vtscan.Modes // the modes as of the newest byte
 	title   string
-	bells   uint64
+	bells   uint64 // BELs, and the notifications OSC 9 and OSC 777 ask for
 	reg     *holdwire.Registry
-	gen     uint64 // counts changes to title, bells, modes and registry
+	kept    bool   // a screen is kept, as the State says: not while retired
+	gen     uint64 // counts changes to title, bells, modes, registry and kept
 	cols    uint16
 	rows    uint16
 	lastOut time.Time
@@ -154,14 +163,17 @@ type Session struct {
 		modes   vtscan.Modes
 		cols    uint16
 		rows    uint16
-		retired bool
+		sizedAt int64 // where the ring was when the terminal took cols×rows
+		retired bool  // no screen is kept, until renew keeps one again
+		broken  bool  // its emulator panicked: retired for the session's life
 	}
 	emWake chan struct{}
 	emDone chan struct{} // the emulator's goroutine has returned
 	sizing sync.Mutex    // one resize at a time, the CLI's and the screen's in one order
-	// wait is how long a repaint waits for the emulator: repaintWait when
-	// the session was made.
-	wait time.Duration
+	// wait is how long a repaint waits for the emulator, and renewAfter how
+	// quiet the CLI must be for a retired screen to be kept again: the
+	// package's values when the session was made.
+	wait, renewAfter time.Duration
 
 	turn     chan struct{} // one send types at a time
 	finished chan struct{} // the session is ending: the emulator stops
@@ -188,7 +200,9 @@ func newSession(cfg Config, c Child) *Session {
 		cfg:      cfg,
 		child:    c,
 		scan:     vtscan.NewScanner(),
-		ring:     ring.New(cfg.Scrollback),
+		ring:     ring.NewAt(cfg.Scrollback, cfg.Offset),
+		ground:   cfg.Offset,
+		drawn:    cfg.Offset,
 		cols:     cols,
 		rows:     rows,
 		lastOut:  time.Now(),
@@ -203,9 +217,12 @@ func newSession(cfg Config, c Child) *Session {
 		done:     make(chan struct{}),
 	}
 	s.em.lock, s.em.cols, s.em.rows = make(waitLock, 1), cols, rows
-	s.wait = repaintWait
+	// The screen has drawn nothing yet, and the terminal took its size where
+	// this CLI's output begins.
+	s.em.off, s.em.sizedAt = cfg.Offset, cfg.Offset
+	s.wait, s.renewAfter = repaintWait, renewAfter
 	if holdwire.ScreenFits(cols, rows) {
-		s.screen = NewScreen(int(cols), int(rows))
+		s.screen, s.kept = NewScreen(int(cols), int(rows)), true
 	} else {
 		s.screen, s.em.retired = noScreen(), true
 		s.log(tooLarge, "cols", cols, "rows", rows, "cells", holdwire.MaxScreenCells)
@@ -243,6 +260,23 @@ func (s *Session) SetRegistry(r *holdwire.Registry) {
 	l := s.link
 	s.mu.Unlock()
 	if l != nil && !same {
+		l.nudge()
+	}
+}
+
+// setKept is a screen being kept or retired, which the next State says: a
+// daemon repaints its viewers from a screen that came back. The caller
+// holds s.em.lock and not s.mu.
+func (s *Session) setKept(kept bool) {
+	s.mu.Lock()
+	changed := s.kept != kept
+	if changed {
+		s.kept = kept
+		s.gen++
+	}
+	l := s.link
+	s.mu.Unlock()
+	if l != nil && changed {
 		l.nudge()
 	}
 }
@@ -350,7 +384,9 @@ func (s *Session) took(p []byte) {
 		case vtscan.EventTitle:
 			changed = changed || e.Text != s.title
 			s.title = e.Text
-		case vtscan.EventBell:
+		case vtscan.EventBell, vtscan.EventNotify:
+			// A notification is counted as a bell, and its words, which
+			// may be the chat's own, go no further.
 			s.bells++
 			changed = true
 		}
@@ -436,10 +472,10 @@ func (s *Session) life() {
 	close(s.finished)
 	select {
 	case <-s.emDone:
-		s.screen.Close()
+		s.screenNow().Close()
 	case <-time.After(exitFlush):
 		s.log("the screen did not stop in time")
-		go s.screen.Close()
+		go s.screenNow().Close()
 	}
 	s.log("the CLI ended", "code", code)
 }
@@ -455,7 +491,7 @@ func (s *Session) end() {
 		_ = s.child.Close()
 		s.w.stop()
 		close(s.finished)
-		go s.screen.Close()
+		go s.screenNow().Close()
 	}
 	close(s.done)
 	s.mu.Lock()
@@ -468,6 +504,14 @@ func (s *Session) end() {
 }
 
 /* --------------------------------------------------------------- the rest --- */
+
+// screenNow is the session's Screen: renew replaces a retired one, and once
+// finished is closed it is the last.
+func (s *Session) screenNow() *Screen {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.screen
+}
 
 func (s *Session) log(msg string, args ...any) {
 	if s.cfg.Log != nil {

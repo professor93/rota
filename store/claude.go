@@ -152,6 +152,14 @@ const (
 	refusedGrantKey = "refused_grant"
 )
 
+// leadMissedKey is where an account keeps the fingerprint of the refresh token of
+// a lead that got no answer, or could not be sent — a provider that does not
+// answer or answers with an error instead of a token, a network that is down (see
+// lead) — so that no later launch leads on that token again. It
+// belongs to the token, not the home, and means nothing once the token is
+// another.
+const leadMissedKey = "lead_missed"
+
 // syncedAgain is how old the record of the last look in sync may grow before a
 // look in sync writes it again: so the store is not saved at every look, at the
 // cost of counting from up to this long before.
@@ -192,7 +200,19 @@ var (
 	// is gone there is no other copy of what stood beside the login.
 	seedTries = 3
 	seedPause = 100 * time.Millisecond
+	// launchLead is how long before its access token expires a launch into a
+	// quiet home refreshes the login first (see lead); 0 is never. Half an
+	// hour: six times Claude Code's own five-minute window, so a run started
+	// inside it — a burst of headless runs above all — does not meet that
+	// window before it ends, and a sixteenth of the eight hours a token lasts,
+	// which is all a lead can give up of one.
+	launchLead = 30 * time.Minute
 )
+
+// lockTaken, when a test sets it, runs once lockAndRead holds Claude Code's
+// refresh lock and before it reads the home under it: whatever Claude Code may do
+// in that moment, in a home on the file as much as on the keychain. nil otherwise.
+var lockTaken func(home string)
 
 // errKeychain marks a keychain that could not be read, which is not the
 // same as one that holds no item.
@@ -239,10 +259,134 @@ func (h *claudeHome) dropItemAsJudged(svc string, judged []byte) error {
 	case !bytes.Equal(now, judged):
 		return errItemChanged
 	}
-	if err := claudecode.Delete(ctx, svc); err != nil {
+	if err := h.dropItem(ctx, svc, sealed(now), true); err != nil {
 		return err
 	}
 	h.forgetItem()
+	return nil
+}
+
+/* ---------------------------------------------------------- the sealed item --- */
+
+// On macOS Claude Code may keep part of a home's credential store out of the
+// keychain item rota reads. When the item would grow past what one write
+// through security takes, it moves the largest sections — MCP server sign-ins
+// and their configuration, plugin secrets, other grants of its own, and the
+// login itself when the store holds a section scoped to an organisation — into
+// a second item (claudecode.Overflow), sealed with a key only the first item
+// holds, and leaves a pointer to it there under keychainOverflow. rota does
+// not open that second item.
+//
+// So an item carrying the pointer is sealed, and rota keeps to what it can see:
+//   - With no login in it, the login is sealed away, and the home is in the
+//     hold (sealedHold): rota refreshes, writes and deletes nothing there, and a
+//     launch joins the home as it is, where Claude Code signs the account in
+//     itself. A home owed the login rota itself just signed the account in on
+//     (`rota login`, or a new home: owedLogin) is written as any other home
+//     owed it is; a home merely recorded as holding none of it is not.
+//   - With the login in it, rota refreshes nothing on routine work (renewable,
+//     leading): a listing and the server's sweeps keep the last reading, and a
+//     run joins the home, where Claude Code refreshes under its own lock.
+//   - A write that must go in over it all the same — a new sign-in, a rescue, a
+//     login owed — writes no pointer into the file, says once that the sealed
+//     sections went with the item (dropItem), and deletes the item and both
+//     overflow slots, as Claude Code's own delete does.
+//
+// An item without the pointer is none of this, and is handled byte for byte as
+// before; so is everything on a platform without a keychain.
+
+// overflowKey is where Claude Code's credential store points at its sealed
+// overflow item.
+const overflowKey = "keychainOverflow"
+
+// sealed reports whether a credential store carries Claude Code's pointer to a
+// sealed overflow item.
+func sealed(raw []byte) bool {
+	if raw == nil {
+		return false
+	}
+	var store struct {
+		Overflow jsontext.Value `json:"keychainOverflow"`
+	}
+	return rota.UnmarshalLenient(raw, &store) == nil && len(store.Overflow) > 0 && string(store.Overflow) != "null"
+}
+
+// sealedAway reports whether a keychain item is sealed and holds no login
+// rota can read: Claude Code has sealed the login itself into the overflow.
+func sealedAway(item []byte) bool {
+	if !sealed(item) {
+		return false
+	}
+	_, ok := storedLogin(item)
+	return !ok
+}
+
+// signedInKey is where an account keeps the fingerprint of the login rota
+// itself signed it in on, or gave it with a new home, until that login is
+// written into the home (seed): what owedLogin asks for. It is the store's own.
+const signedInKey = "signed_in"
+
+// signedIn records that rota has just signed the account in on its current
+// login, or given it a new home: the home holds none of it (Staged "-"), and
+// the next write puts it in, over a sealed item too (see sealed). Only a home
+// with a keychain item can be sealed, so only such a home is marked.
+func (s *Store) signedIn(a *rota.Account) {
+	a.StagedSuperseded()
+	if keychainKept && s.loginInHome(a) {
+		setExtra(a, signedInKey, fingerprint(a.Token.Refresh))
+	}
+}
+
+// owedLogin reports whether the home is owed the very login rota signed the
+// account in on (signedIn), and has not got it yet. Staged "-" alone is not
+// enough: adoption records it too, for a store it found no login in, which is
+// how a home whose login Claude Code sealed away reads to a rota from before
+// this one, and that is no reason to write over it.
+func owedLogin(a *rota.Account) bool {
+	var none rota.Account
+	none.StagedSuperseded() // lib's own mark, so this never drifts from it
+	fp := a.Extra[signedInKey]
+	return a.Staged == none.Staged && fp != "" && fp == fingerprint(a.Token.Refresh)
+}
+
+// sealedHold is why a home whose login Claude Code sealed away is in the hold.
+const sealedHold = "Claude Code keeps the login in its home in a second, sealed keychain item, which rota does not open, " +
+	"and signs the account in itself; `rota login %d` gives the home rota's login again"
+
+// unsealed is a credential store without Claude Code's pointer to its sealed
+// overflow item, every other entry kept byte for byte: what rota writes into a
+// file, where the pointer would point at an item rota is deleting. A store
+// without the pointer comes back as it was.
+func unsealed(raw []byte) ([]byte, error) {
+	if !sealed(raw) {
+		return raw, nil
+	}
+	return withoutMember(raw, overflowKey)
+}
+
+// dropItem deletes the home's keychain item, which rota read a moment ago and
+// found sealed or not. A sealed item goes with both overflow slots, as Claude
+// Code's own delete takes them; then, when the account stays in the home
+// (staying), the person is told that what Claude Code sealed there went with
+// it. A slot that would not go is said and not returned: the item, which was
+// the point, has gone, and nothing can open the slot without it. An item
+// without the pointer goes alone, as ever.
+func (h *claudeHome) dropItem(ctx context.Context, svc string, isSealed, staying bool) error {
+	if !isSealed {
+		return claudecode.Delete(ctx, svc)
+	}
+	err := claudecode.DeleteSealed(ctx, svc)
+	var left *claudecode.OverflowError
+	if errors.As(err, &left) {
+		h.warn(fmt.Sprintf("%s: %s", h.a, strings.ReplaceAll(err.Error(), "\n", "; ")))
+	} else if err != nil {
+		return err
+	}
+	if staying {
+		h.warn(fmt.Sprintf("%s: Claude Code had sealed part of the credential store in its home into a second keychain item, "+
+			"which rota does not open, and it went with the keychain item rota took away; "+
+			"MCP server sign-ins and plugin secrets kept there need signing in again inside Claude Code", h.a))
+	}
 	return nil
 }
 
@@ -356,10 +500,12 @@ var hostedKinds = []string{"bg", "daemon", "daemon-worker"}
 // process, removed when that process exits. Both are the account's own,
 // never shared with anybody's.
 //
-// A record naming a pid that is no longer running is a leftover and says
-// nothing. A record that cannot be read could be anything, and counts as
-// alive: the two mistakes do not cost the same, and a home wrongly thought
-// quiet has its login written over underneath a running process.
+// A record naming a pid that is no longer running, or that has since been
+// given to a process started after the record's writer (see recycled), is
+// a leftover and says nothing. A record that cannot be read could be
+// anything, and counts as alive: the two mistakes do not cost the same, and
+// a home wrongly thought quiet has its login written over underneath a
+// running process.
 func claudeLiveThings(home string) []liveThing {
 	var live []liveThing
 	if what, ok := daemonAlive(home); ok {
@@ -378,12 +524,12 @@ func claudeLiveThings(home string) []liveThing {
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // ended between the listing and now
 		}
-		pid, kind, ok := readRecord(raw, err)
+		rec, ok := readRecord(raw, err)
 		switch {
 		case !ok:
 			live = append(live, liveThing{what: claudeSessionsDir + "/" + e.Name() + " (unreadable)"})
-		case proc.Alive(pid):
-			live = append(live, liveThing{what: "session " + strconv.Itoa(pid), hosted: slices.Contains(hostedKinds, kind)})
+		case rec.running():
+			live = append(live, liveThing{what: "session " + strconv.Itoa(rec.pid), hosted: slices.Contains(hostedKinds, rec.kind)})
 		}
 	}
 	return live
@@ -406,29 +552,62 @@ func daemonAlive(home string) (string, bool) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false
 	}
-	pid, _, ok := readRecord(raw, err)
+	rec, ok := readRecord(raw, err)
 	switch {
 	case !ok:
 		return claudeDaemonLock + " (unreadable)", true
-	case proc.Alive(pid):
-		return "daemon " + strconv.Itoa(pid), true
+	case rec.running():
+		return "daemon " + strconv.Itoa(rec.pid), true
 	}
 	return "", false
 }
 
-// readRecord reads the pid and kind a liveness record names.
-func readRecord(raw []byte, err error) (pid int, kind string, ok bool) {
+// record is what a liveness record says: the pid it names, the kind of
+// session, when its writer started as the writer read it, when it made the
+// record (milliseconds since the epoch), and the pid space it wrote in.
+type record struct {
+	pid                        int
+	kind, procStart, pidDomain string
+	startedAt                  int64
+}
+
+// running reports whether the process a Claude Code record names is still
+// the one that wrote it: its pid is alive, and was not given to a later
+// process (see recycled).
+func (r record) running() bool { return proc.Alive(r.pid) && !recycled(r) }
+
+// readRecord reads what a liveness record says.
+func readRecord(raw []byte, err error) (record, bool) {
 	if err != nil {
-		return 0, "", false
+		return record{}, false
 	}
 	var rec struct {
-		PID  float64 `json:"pid"`
-		Kind string  `json:"kind"`
+		PID       float64        `json:"pid"`
+		Kind      string         `json:"kind"`
+		ProcStart jsontext.Value `json:"procStart"`
+		StartedAt jsontext.Value `json:"startedAt"`
+		PIDDomain jsontext.Value `json:"pidDomain"`
 	}
 	if rota.UnmarshalLenient(raw, &rec) != nil || rec.PID <= 0 {
-		return 0, "", false
+		return record{}, false
 	}
-	return int(rec.PID), rec.Kind, true
+	// A field that is not what Claude Code writes there is missing, not an
+	// unreadable record: the record was read as well as it ever was.
+	var startedAt float64
+	if len(rec.StartedAt) > 0 && (rota.UnmarshalLenient(rec.StartedAt, &startedAt) != nil || startedAt < 0 || startedAt > 1e15) {
+		startedAt = 0
+	}
+	return record{pid: int(rec.PID), kind: rec.Kind, procStart: jsonString(rec.ProcStart),
+		pidDomain: jsonString(rec.PIDDomain), startedAt: int64(startedAt)}, true
+}
+
+// jsonString is a JSON string's value, and empty for anything else.
+func jsonString(v jsontext.Value) string {
+	var s string
+	if len(v) == 0 || rota.UnmarshalLenient(v, &s) != nil {
+		return ""
+	}
+	return s
 }
 
 // things is everything alive in the home, a rota run holding the account
@@ -697,6 +876,9 @@ func (h *claudeHome) lockAndRead(ctx context.Context, path string) (*refreshLock
 			lock.release()
 		}
 	}()
+	if lockTaken != nil {
+		lockTaken(h.home)
+	}
 	before := snapshot(h.a)
 	if err := h.adopt(ctx); err != nil {
 		return nil, false, err
@@ -800,6 +982,9 @@ func (h *claudeHome) uncover() error {
 		return err
 	}
 	merged, err := rota.MergeClaudeCredentials(h.blankItem, file)
+	if err == nil {
+		merged, err = unsealed(merged)
+	}
 	if err != nil {
 		return err
 	}
@@ -824,12 +1009,16 @@ func (h *claudeHome) uncover() error {
 // A holder that stalled past that, a laptop going to sleep say, may find
 // somebody else has taken it. Ownership is told the way Claude Code's own holders
 // tell it, by the directory and the mtime last given it: a lock that is not what
-// rota left is not rota's, and from then on is neither touched nor removed.
+// rota left is not rota's, and from then on is neither touched nor removed (but
+// see lockDir for Windows and release for the instant of the removal).
 type refreshLock struct {
 	path string
 	// held is the directory as rota last left it. Only the beat reads and writes
 	// it until the beat has ended, and only release after.
 	held fs.FileInfo
+	// dir is the directory rota made, open from the take until the release on
+	// Linux and macOS: what every beat touches and reads back (lockDir).
+	dir  lockDir
 	stop chan struct{}
 	done chan struct{}
 	once sync.Once
@@ -867,11 +1056,24 @@ func takeRefreshLock(home string) (*refreshLock, error) {
 		_ = os.Remove(path) // made a moment ago, and not to be left in Claude Code's way
 		return nil, fmt.Errorf("Claude Code's refresh lock in its home could not be read back, so nothing there is refreshed: %w", err)
 	}
+	// On Windows os.SameFile learns a directory's identity by its name the
+	// first time it is asked: asked now, that is the directory just made.
+	_ = os.SameFile(fi, fi)
 	l := &refreshLock{path: path, held: fi, stop: make(chan struct{}), done: make(chan struct{})}
+	if l.dir, err = openTakenLock(path, fi); err != nil {
+		if l.ours() {
+			_ = os.Remove(path) // made a moment ago, and not to be left in Claude Code's way
+		}
+		return nil, fmt.Errorf("Claude Code's refresh lock in its home could not be opened, so nothing there is refreshed: %w", err)
+	}
 	heldLocks.Store(path, true)
 	go l.beat()
 	return l, nil
 }
+
+// openTakenLock opens the lock takeRefreshLock has just made. A variable so
+// a test can make the open fail, or put something else at the name first.
+var openTakenLock = openLockDir
 
 func (l *refreshLock) beat() {
 	defer close(l.done)
@@ -882,16 +1084,38 @@ func (l *refreshLock) beat() {
 		case <-l.stop:
 			return
 		case <-tick.C:
-			if !l.ours() {
+			if !l.touch() {
 				return
-			}
-			now := time.Now()
-			_ = os.Chtimes(l.path, now, now) // a miss is made up for at the next beat
-			if fi, err := os.Lstat(l.path); err == nil {
-				l.held = fi
 			}
 		}
 	}
+}
+
+// refreshLockLooked, when set, hears each beat's look at the lock: whether
+// it was still rota's, before any touch. A test waits on it, and makes the
+// lock somebody else's there, rather than on the clock.
+var refreshLockLooked func(ours bool)
+
+// touch gives the lock a new mtime while it is still rota's, and reports
+// whether it is. The touch and the reading back go through the directory
+// rota made (lockDir), so a lock somebody made at the name after the look is
+// not touched, and is never taken for rota's after: a beat that went by the
+// name could touch such a lock, keep what it read back as its own, and
+// remove it at release. While that directory is open no other can take its
+// identity, so the look by name is not fooled either.
+func (l *refreshLock) touch() bool {
+	ours := l.ours()
+	if refreshLockLooked != nil {
+		refreshLockLooked(ours)
+	}
+	if !ours {
+		return false
+	}
+	_ = l.dir.touch(time.Now()) // a miss is made up for at the next beat
+	if fi, err := l.dir.stat(); err == nil && os.SameFile(fi, l.held) {
+		l.held = fi
+	}
+	return true
 }
 
 // ours reports whether the lock on disk is still the one rota left there.
@@ -902,6 +1126,11 @@ func (l *refreshLock) ours() bool {
 
 // release ends the beat and removes the lock, if it is still rota's. It is safe
 // to call more than once.
+//
+// The look and the removal both go by the name, as there is no removing a
+// directory through a handle: a lock somebody makes in its place between the
+// two is removed. Only a holder rota's own stall let judge the lock dead can
+// do that, at that instant.
 func (l *refreshLock) release() {
 	l.once.Do(func() {
 		heldLocks.Delete(l.path)
@@ -910,6 +1139,7 @@ func (l *refreshLock) release() {
 		if l.ours() {
 			_ = os.Remove(l.path)
 		}
+		l.dir.close()
 		if l.onRelease != nil {
 			l.onRelease()
 		}
@@ -1248,8 +1478,9 @@ func fileIsNewer(file, item []byte) bool {
 }
 
 // read is the home as adoption sees it: its files, with the store answered
-// by readStore. ok is false when the keychain could not be read, which puts
-// the home in the hold.
+// by readStore. ok is false when the keychain could not be read, or holds the
+// home's login sealed away where the home is not owed the account's (see
+// sealed), which puts the home in the hold.
 //
 // itemGone marks a read whose store is the file only because the keychain item
 // was not there, twice (readItem), where the home's login was last found in the
@@ -1273,6 +1504,12 @@ func (h *claudeHome) read() (fsys storeFS, ok bool) {
 	if errors.Is(err, errKeychain) {
 		h.hold = fmt.Sprintf("the macOS keychain could not be read (%v); unlock the login keychain for this session, "+
 			"or keep a long-lived token for this account (`rota login --long`)", err)
+		return storeFS{}, false
+	}
+	if sealedAway(h.item) && !owedLogin(h.a) {
+		// Claude Code holds a login there, sealed, and signs new processes in
+		// with it: usable, and nothing rota may place.
+		h.hold, h.usable = fmt.Sprintf(sealedHold, h.a.ID), true
 		return storeFS{}, false
 	}
 	gone := false
@@ -1731,21 +1968,23 @@ func (h *claudeHome) renew(ctx context.Context) (bool, error) {
 	if !h.renewable() {
 		return changed, nil
 	}
-	did, err := h.renewHeld(ctx)
+	did, err := h.renewHeld(ctx, h.refresh)
 	return changed || did, err
 }
 
 // renewable reports whether renew may refresh the account's login, as the home
 // was last read: it has expired, the account is not dead, the home is out of
-// the hold, its store is not blanked, and nothing at all is alive there.
+// the hold, its store is not blanked, its keychain item is not sealed (Claude
+// Code refreshes a login there, see sealed), and nothing at all is alive there.
 func (h *claudeHome) renewable() bool {
 	a := h.a
-	return a.Expired() && !a.Dead && h.hold == "" && !h.blanked && h.quiet()
+	return a.Expired() && !a.Dead && h.hold == "" && !h.blanked && !sealed(h.item) && h.quiet()
 }
 
 // renewHeld is renew once the lock is held and the home read under it: the
-// login written in, saved, refreshed, saved again and written in.
-func (h *claudeHome) renewHeld(ctx context.Context) (bool, error) {
+// login written in, saved, refreshed — by refresh, or by refreshEarly for a
+// lead — saved again and written in.
+func (h *claudeHome) renewHeld(ctx context.Context, refresh func(context.Context) (bool, error)) (bool, error) {
 	a := h.a
 	if err := h.writeDue(ctx); err != nil {
 		return true, err
@@ -1753,7 +1992,7 @@ func (h *claudeHome) renewHeld(ctx context.Context) (bool, error) {
 	if err := h.s.Save(); err != nil {
 		return true, fmt.Errorf("refusing to go on: not refreshed, the store could not be saved: %w", err)
 	}
-	changed, err := h.refresh(ctx)
+	changed, err := refresh(ctx)
 	if err != nil || !changed || a.Dead || h.hold != "" {
 		return changed, err
 	}
@@ -1769,6 +2008,116 @@ func (h *claudeHome) renewHeld(ctx context.Context) (bool, error) {
 		return true, errors.Join(err, h.writeRefreshed(ctx, false))
 	}
 	return true, h.writeRefreshed(ctx, true)
+}
+
+// lead refreshes the login a launch is about to start Claude Code on, before it
+// is due, when the home is quiet and its access token expires within launchLead
+// (leading). Claude Code refreshes in the last five minutes of a token, and every
+// process it runs in a home that reaches that window together, a burst of
+// headless runs above all, is one more chance to lose the login; a Claude Code
+// started on a fresh token reaches it hours later, if at all. Nothing else
+// leads: a listing, a rescue or maintenance refresh only what is due.
+//
+// It is renew in every other way, made through renewHeld: under Claude Code's
+// refresh lock, with the home read again once that is held and the question
+// asked again, the store saved before the token goes out and after it, and the
+// new login in the home before the lock goes. The journal names it <caller>.lead.
+//
+// A lead that leaves the account as it was — a lock somebody holds, a lock that
+// cannot be made, a store that could not be saved for a moment (the launch's own
+// save after it refuses the launch, as ever), a provider that fails or does not
+// answer — is the lead's alone, and the launch goes on as it would have, on the
+// login the home holds. One that got no answer, or could not be sent, is not made
+// again on that token (leadMissedKey): a provider that takes the request and
+// never answers costs one launch the HTTP client's whole ceiling, not every launch
+// inside the lead, and the refresh comes when it falls due, as before. The
+// refresh itself is never cut short once sent: its answer would be the only copy
+// of the new token. Only whoever asked going away, and what a refresh that
+// answered leaves — a refusal, a login the store or the home could not keep — are
+// the launch's, exactly as for a renew.
+func (h *claudeHome) lead(ctx context.Context) error {
+	a := h.a
+	if missed := a.Extra[leadMissedKey]; missed != "" && missed != fingerprint(a.Token.Refresh) {
+		delete(a.Extra, leadMissedKey) // about a token the account has moved past
+	}
+	if !h.leading() {
+		return nil
+	}
+	renewing := h.via
+	h.via = callerOr(ctx, "launch") + ".lead"
+	defer func() { h.via = renewing }()
+	lock, _, _ := h.lockAndRead(ctx, h.via)
+	if lock == nil {
+		return nil // the lock was not to be had, which the journal says, or the home not read again: nothing went out
+	}
+	defer lock.release()
+	if !h.leading() {
+		return nil
+	}
+	before := h.mark()
+	_, err := h.renewHeld(ctx, h.refreshEarly)
+	if h.mark() == before && !Left(err) {
+		return nil
+	}
+	return err
+}
+
+// leading reports whether a launch leads, as the home was last read: launchLead
+// is set, and the account's access token expires within it and has not yet
+// come within ExpiryBuffer, where renew takes over; the account is alive, its
+// login kept in its home, out of the hold, not blanked, the home holding exactly
+// the account's current login in a keychain item that is not sealed (see sealed),
+// and nothing at all alive there. The login must
+// also end, when its end is known, after the token does: a lead presents only a
+// token a refresh due in the last minutes of its access token would present, so
+// none past the login's end (rota.Refresh says so too) and none of a login that
+// ends first, which no refresh renews before its end. Nor does a launch lead on a
+// token a lead already presented and got nothing back for (leadMissedKey).
+func (h *claudeHome) leading() bool {
+	a := h.a
+	if launchLead <= 0 || a.Dead || a.Expired() || a.Token.ExpiresAt == 0 || !rota.StoresLogin(a, h.home) {
+		return false
+	}
+	if missed := a.Extra[leadMissedKey]; missed != "" && missed == fingerprint(a.Token.Refresh) {
+		return false
+	}
+	expires := time.UnixMilli(a.Token.ExpiresAt)
+	if rota.Now().Add(launchLead).Before(expires) {
+		return false
+	}
+	if end := a.LoginUntil(); !end.IsZero() && !end.After(expires) {
+		return false
+	}
+	return h.hold == "" && !h.blanked && h.usable && !h.spent && a.StagedCurrent() && !sealed(h.item) && h.quiet()
+}
+
+// refreshEarly is refresh for a login that is not due yet, which rota.Refresh
+// presents only once it is: its expiry is put in the past for the length of the
+// one refresh, as a rescue's is, and put back when the refresh did not replace
+// it. Meanwhile what judges a file in the home, and the journal, go by when it
+// truly expires (copyExpires). A lead that got no answer, or could not be sent —
+// an error in place of a token, but neither a refusal nor a caller who left first
+// — is recorded as missed (leadMissedKey), by the token's fingerprint alone.
+func (h *claudeHome) refreshEarly(ctx context.Context) (changed bool, err error) {
+	a := h.a
+	defer func() {
+		if err != nil && !changed && !a.Dead && !Left(err) {
+			setExtra(a, leadMissedKey, fingerprint(a.Token.Refresh))
+		}
+	}()
+	if a.Expired() {
+		return h.refresh(ctx)
+	}
+	expires := a.Token.ExpiresAt
+	a.Token.ExpiresAt = rota.NowMS() - 1
+	forced := a.Token.ExpiresAt
+	h.copyExpires = expires
+	changed, err = h.refresh(ctx)
+	h.copyExpires = 0
+	if a.Token.ExpiresAt == forced {
+		a.Token.ExpiresAt = expires
+	}
+	return changed, err
 }
 
 // writeDue makes the home hold the account's current login, which is due for a
@@ -1872,6 +2221,9 @@ func (h *claudeHome) dropBlank() error {
 		return errors.New("its credential store changed meanwhile")
 	}
 	stripped, err := withoutLogin(base)
+	if err == nil {
+		stripped, err = unsealed(stripped)
+	}
 	if err != nil {
 		return err
 	}
@@ -1887,7 +2239,11 @@ func (h *claudeHome) dropBlank() error {
 
 // withoutLogin is a credential store with its login entry taken out and every
 // other entry kept byte for byte, in its place.
-func withoutLogin(raw []byte) ([]byte, error) {
+func withoutLogin(raw []byte) ([]byte, error) { return withoutMember(raw, "claudeAiOauth") }
+
+// withoutMember is a credential store with one entry taken out and every other
+// entry kept byte for byte, in its place.
+func withoutMember(raw []byte, member string) ([]byte, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return nil, errors.New("its credential store is not a JSON object")
@@ -1903,7 +2259,7 @@ func withoutLogin(raw []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if name == "claudeAiOauth" {
+		if name == member {
 			continue
 		}
 		if len(out) > 1 {
@@ -2036,6 +2392,12 @@ func (h *claudeHome) refresh(ctx context.Context) (changed bool, err error) {
 		return changed, err
 	}
 	refused := a.DeadReason
+	// The home is read again with the token's real expiry, not the past a rescue
+	// or a lead put on it to present it: an older copy of the account's own login
+	// there is told by that expiry, and is passed over as spent (lib's AdoptFS).
+	if h.copyExpires != 0 && a.Token.ExpiresAt < h.copyExpires {
+		a.Token.ExpiresAt = h.copyExpires
+	}
 	if aerr := h.adopt(ctx); aerr != nil {
 		return true, err
 	}
@@ -2111,7 +2473,8 @@ func nonEmpty(s, otherwise string) string {
 // before the file, and rota never writes an item, because a write through
 // security resets who may read it. A delete that fails leaves everything as
 // it was. Claude Code moves the login back into the keychain itself on its
-// next refresh.
+// next refresh. Its pointer to a sealed overflow item is not written into the
+// file, and the overflow goes with the item (see sealed).
 func (h *claudeHome) seed(files []rota.StagedFile) error {
 	if h.hold != "" {
 		return nil
@@ -2125,6 +2488,9 @@ func (h *claudeHome) seed(files []rota.StagedFile) error {
 			base = h.blankItem // what Claude Code has been reading, secrets and all
 		}
 		merged, err := rota.MergeClaudeCredentials(base, f.Content)
+		if err == nil {
+			merged, err = unsealed(merged)
+		}
 		if err != nil {
 			return err
 		}
@@ -2155,6 +2521,7 @@ func (h *claudeHome) seed(files []rota.StagedFile) error {
 		}
 		h.wrote("seed")
 		h.a.StagedWritten()
+		delete(h.a.Extra, signedInKey) // the login rota signed in on is in
 		delete(h.a.Extra, homeLostKey) // the home holds the account's login again
 		if named {
 			setExtra(h.a, seedFPKey, h.a.Staged) // what dropSeed may take back
@@ -2195,7 +2562,7 @@ func (h *claudeHome) tidy() {
 			}
 			return
 		}
-		if claudecode.Delete(ctx, svc) == nil {
+		if h.dropItem(ctx, svc, sealed(item), true) == nil {
 			h.forgetItem()
 		}
 		return
@@ -2354,8 +2721,14 @@ func (h *claudeHome) launchStored(ctx context.Context) (*rota.Command, error) {
 		return h.launchBeside(ctx)
 	}
 	// A lock somebody holds is Claude Code refreshing the login there, and the
-	// launch joins the home as it is: whatever starts there waits for it.
-	if _, err := h.renew(ctx); unlessHeld(err) != nil {
+	// launch joins the home as it is: whatever starts there waits for it. A
+	// login not yet due may be refreshed ahead of the launch (lead), and what
+	// comes of that is dealt with as what comes of a renew.
+	_, err := h.renew(ctx)
+	if err == nil {
+		err = h.lead(ctx)
+	}
+	if unlessHeld(err) != nil {
 		// A login that died just now is dead like any other, with the one
 		// exception mayLaunch allows: a long-lived token owes it nothing.
 		if !a.Dead || !a.LongValid() {
@@ -2565,6 +2938,11 @@ func (h *claudeHome) envRun(ctx context.Context) (*rota.Command, error) {
 		} else if err != nil {
 			return nil, err
 		}
+		if a.Expired() && sealed(h.item) {
+			return nil, fmt.Errorf("%w: %s: its access token has expired, and Claude Code keeps its login in a sealed keychain "+
+				"item and refreshes it there itself, which rota does not; one run in its home lets Claude Code refresh it, "+
+				"or a long-lived token (`rota login --long`) runs it without the home meanwhile", rota.ErrBusy, a)
+		}
 		if a.Expired() {
 			return nil, fmt.Errorf("%w: %s: %s, and its access token has expired; a long-lived token (`rota login --long`) "+
 				"is what runs without the account's home are for", rota.ErrBusy, a, nonEmpty(h.hold, "it was not refreshed"))
@@ -2599,7 +2977,8 @@ func (s *Store) tokenRun(ctx context.Context, a *rota.Account) (*rota.Command, e
 /* ------------------------------------------------- removing and moving --- */
 
 // dropOwnLogin removes the account's login from its home, keychain item
-// first: once the file is gone nothing here would name the item again. It
+// first, and its overflow slots with it when it is sealed: once the file is
+// gone nothing here would name the item again. It
 // touches nothing where rota keeps no login — a directory the person chose,
 // Windows, a home whose path names no keychain item.
 func (h *claudeHome) dropOwnLogin() error {
@@ -2608,7 +2987,10 @@ func (h *claudeHome) dropOwnLogin() error {
 	}
 	if svc, ok := h.service(); ok {
 		ctx, cancel := keychainContext()
-		err := claudecode.Delete(ctx, svc)
+		// Read first, for whether it is sealed (see sealed). One that cannot be
+		// read is taken for sealed: its overflow slots go too, if any are there.
+		item, _, err := claudecode.Read(ctx, svc)
+		err = h.dropItem(ctx, svc, err != nil || sealed(item), false)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("%s: could not remove the keychain item %q that holds its login: %w", h.a, svc, err)
@@ -2697,6 +3079,9 @@ func (s *Store) MoveHome(ctx context.Context, a *rota.Account, configDir string)
 		if err := h.adopt(ctx); err != nil {
 			return err
 		}
+		if h.hold != "" && sealedAway(h.item) {
+			return rota.Invalid("%s: %s, after which it can be moved", a, h.hold)
+		}
 		if h.hold != "" {
 			return fmt.Errorf("%w: %s: %s; start the account once in its home, or try again, before moving it",
 				rota.ErrBusy, a, h.hold)
@@ -2708,11 +3093,11 @@ func (s *Store) MoveHome(ctx context.Context, a *rota.Account, configDir string)
 			return err
 		}
 	}
-	a.StagedSuperseded()
 	for _, k := range []string{routeKey, seedOwedKey, homeSyncedKey, homeSyncedFPKey, homeLostKey, seedFPKey, inItemKey,
-		refusedGrantKey} {
+		refusedGrantKey, signedInKey} {
 		delete(a.Extra, k)
 	}
 	a.ConfigDir = configDir
+	s.signedIn(a) // the new home is owed the account's login, sealed item or not
 	return s.Save()
 }

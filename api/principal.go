@@ -45,7 +45,10 @@ type Principal struct {
 	Role Role   `json:"role"`
 	// Via is "token" for a bearer token, "user" for a page sign-in,
 	// "invite" for a watcher who followed a link, and "local" for this
-	// machine's own user on the control socket (LocalHandler).
+	// machine's own user on the control socket (LocalHandler). "local" is
+	// reserved for that user and is never given to a key or a sign-in: only
+	// that principal may hand a held session its env, or decide whose
+	// identity an account's Remote Control acts as (localPrincipal).
 	Via string `json:"via"`
 	// Expires is when a session dies. A bearer token has none and leaves it
 	// zero: it lasts as long as the file that names it.
@@ -111,12 +114,19 @@ var roleFor = map[string]Role{
 	"POST /v1/auth/{id}":       RoleControl,
 	// Handing somebody else a way in.
 	"POST /v1/invites": RoleControl,
+	// The server's events: reading them is reading, and the test event
+	// sends a message through every sink, which is a change.
+	"GET /v1/events":  RoleWatch,
+	"POST /v1/events": RoleControl,
 	// The terminals. Looking at one is reading; starting one runs a CLI on
 	// this machine, and ending one takes it away from whoever is using it.
 	"GET /v1/terminals":         RoleWatch,
 	"GET /v1/terminals/{id}":    RoleWatch,
 	"POST /v1/terminals":        RoleControl,
 	"DELETE /v1/terminals/{id}": RoleControl,
+	// Resuming, moving or forgetting a held session starts a CLI or takes
+	// its record away.
+	"PATCH /v1/terminals/{id}": RoleControl,
 	// Typing a message into a held session is typing.
 	"POST /v1/terminals/{id}/messages": RoleControl,
 	// The sockets. Attaching is reading a run; starting one is running it.
@@ -205,9 +215,11 @@ func ReservedNames(users []User, tokens []TokenPrincipal) error {
 // personOf is who a principal is as a person, for the keyboard of a held
 // session: the same person on several devices types on whichever of them
 // without asking. A user signed in on the page is its name. The local
-// principal — the control socket, this machine's own terminal — is the one
-// user who may control when there is exactly one, the one auth.local_user
-// names when there are more, and local itself when nobody says. A bearer
+// principal — the control socket, this machine's own terminal — is the
+// person Options.LocalUser names when it names one, else the one user who
+// may control when there is exactly one, and local itself when nobody says.
+// LocalUser comes first because it may name a person Users does not hold,
+// such as one who signs in by SSH key alone. A bearer
 // token or an invite is "", which is never a person: a token is carried by
 // a program, and an invite by whoever was handed the link.
 func (s *Server) personOf(p *Principal) string {
@@ -225,10 +237,10 @@ func (s *Server) personOf(p *Principal) string {
 			}
 		}
 		switch {
-		case n == 1:
-			return only
 		case s.opts.LocalUser != "":
 			return s.opts.LocalUser
+		case n == 1:
+			return only
 		}
 		return localName
 	}

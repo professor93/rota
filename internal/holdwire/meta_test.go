@@ -120,3 +120,28 @@ func TestMetaIsPrivateAndAtomic(t *testing.T) {
 		t.Fatalf("the ending was not kept: %+v %v", back, err)
 	}
 }
+
+// A record says where its session's output ended once its CLI has, and says
+// nothing of it before.
+func TestMetaRecordsWhereTheOutputEnded(t *testing.T) {
+	dir := t.TempDir()
+	m := &Meta{ID: "0123456789abcdef", Kind: KindAccount}
+	if err := WriteMeta(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(MetaPath(dir)); err != nil || strings.Contains(string(raw), `"end"`) {
+		t.Fatalf("a record says where the output ended before it has: %s %v", raw, err)
+	}
+	exit := 0
+	m.Ended, m.Exit, m.End = time.Now(), &exit, 1<<40+60
+	if err := WriteMeta(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(MetaPath(dir)); err != nil || !strings.Contains(string(raw), `"end": 1099511627836`) {
+		t.Fatalf("the record does not say where the output ended: %s %v", raw, err)
+	}
+	back, err := ReadMeta(dir)
+	if err != nil || back.End != 1<<40+60 || back.Exit == nil || *back.Exit != 0 {
+		t.Fatalf("read back as %+v %v", back, err)
+	}
+}

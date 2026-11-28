@@ -9,7 +9,9 @@ launches each vendor's own CLI with a credential you own, takes the first
 account still under its usage threshold, and moves on to the next when one
 is spent. It is not a proxy: nothing is intercepted, nothing impersonated,
 and the SDK and the server packages have **zero third-party dependencies**;
-the `rota` program uses x/vt.
+the `rota` program uses Bubble Tea, Lip Gloss and Bubbles (with
+colorprofile) for its TUI, rsc.io/qr v0.2.0 for an invite's QR code there,
+x/vt (with ultraviolet and x/ansi), x/crypto/ssh, cancelreader and x/sys.
 
 **The name.** A rota is a roster: the list that says whose turn it is.
 This one is a rota of accounts — each takes its turn until it is spent,
@@ -38,9 +40,10 @@ While 1.4.0 is in beta, `@latest` gives the newest beta: the program became a mo
 ## Use
 
 ```sh
-rota login                     # sign a Claude account in (prints a URL)
+rota                           # on a terminal: the TUI, every account at a glance
+rota login                     # sign a Claude account in: prints a URL, then waits for the code
 rota login codex               # ...or another provider: codex, grok
-rota login <login-id> <code>   # finish with the code from the browser
+rota login <login-id> <code>   # finish one later, or one begun off a terminal
 rota login --long              # ...a token for an account here that lasts a year
 rota login --key               # an account on a Claude Console API key, pasted hidden; run by id
 rota list                      # every account, in rotation order, with usage
@@ -68,6 +71,17 @@ rota serve start               # this store's daemon, which keeps held sessions 
 Every answer prints to stdout; add `--json` anywhere for machine-readable
 output. `rota list --sessions` shows what is running right now and which
 conversations `--resume` could pick up.
+
+Bare `rota` on a terminal, on Linux or macOS, opens a TUI: every account's
+usage against its own threshold, the queue and every `rota set` setting,
+adding an account or signing a dead one in again without another terminal,
+Enter to open an account's CLI, an Ask tab, a Sessions tab that previews,
+attaches to, resumes and moves the daemon's held sessions, and a Services
+tab over the daemon itself. It is answered by rota's own API inside the
+same process, which opens no port: only a one-time login page, when asked
+for, listens on the address you pick. `ssh` to the daemon opens the same
+TUI, allowed what the key's user may do. Anywhere else, bare `rota` prints
+the usage, as it always has.
 
 A Claude account runs on a login of its own, kept in Claude Code's own
 credential store inside the account's private home: Claude Code refreshes it

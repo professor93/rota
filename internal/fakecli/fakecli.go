@@ -46,6 +46,10 @@ type Spec struct {
 	// Touch names a file to create before exiting, so a test can prove the
 	// fake ran — or did not.
 	Touch string `json:"touch,omitempty"`
+	// StdinTo names a file to write what was read on stdin to, byte for
+	// byte, before exiting, so a test can see what a program was handed.
+	// The Echo, Tty and Exec modes end before it is written.
+	StdinTo string `json:"stdin_to,omitempty"`
 	// KeepStdin leaves stdin unread. The default reads it to the end, as
 	// every real CLI does with a piped prompt.
 	KeepStdin bool `json:"keep_stdin,omitempty"`
@@ -261,9 +265,9 @@ func Up(t testing.TB, start func(ready string) (ended <-chan struct{})) int {
 		case ran:
 			t.Fatalf("the fake ran but its run ended before it said it was up at %s", ready)
 		case try == startTries:
-			t.Fatalf("the fake never ran a line, %d times in a row (macOS killing it inside exec is the usual cause)", startTries)
+			t.Fatalf("the fake never ran a line, %d times in a row: macOS killing it inside exec, or the code under test never starting it (what each run ended with is in the log, where the test logs it)", startTries)
 		}
-		t.Logf("start %d: the fake never ran a line (macOS killing it inside exec is the usual cause); starting it again", try)
+		t.Logf("start %d: the fake never ran a line (macOS killing it inside exec, or the code under test never starting it); starting it again", try)
 	}
 }
 
@@ -446,10 +450,10 @@ func run(spec Spec, args []string, stdin io.Reader, stdout, stderr io.Writer) in
 	if spec.Echo {
 		return echo(spec, stdin, stdout)
 	}
-	in := ""
+	in, read := "", []byte(nil)
 	if !spec.KeepStdin {
-		raw, _ := io.ReadAll(stdin)
-		in = strings.TrimRight(string(raw), "\n")
+		read, _ = io.ReadAll(stdin)
+		in = strings.TrimRight(string(read), "\n")
 	}
 	if spec.Exec != "" {
 		fmt.Fprintln(stderr, "fake cli:", execFromThread(spec.Exec))
@@ -510,6 +514,9 @@ func run(spec Spec, args []string, stdin io.Reader, stdout, stderr io.Writer) in
 	}
 	for _, l := range spec.Stderr {
 		fmt.Fprintln(stderr, expand(l))
+	}
+	if spec.StdinTo != "" {
+		_ = os.WriteFile(spec.StdinTo, read, 0o600)
 	}
 	if spec.Touch != "" {
 		_ = os.WriteFile(spec.Touch, nil, 0o600)

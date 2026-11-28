@@ -1,9 +1,11 @@
 package holdwire
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,5 +53,48 @@ func TestClassifyNamesTheKind(t *testing.T) {
 		if got := Classify(c.err); got != c.want {
 			t.Errorf("Classify(%v) = %q, want %q", c.err, got, c.want)
 		}
+	}
+}
+
+// A request may name the conversation the session is to be on, the folder
+// that conversation lives in and the offset its output goes on from. One
+// that names none of them says nothing of them on the wire, and decodes as
+// one that asks for nothing of the kind. It is written as the daemon writes
+// it (rota.Encode) and read as the holder reads it (encoding/json).
+func TestRequestCarriesTheConversationAndTheOffset(t *testing.T) {
+	in := Request{ID: "0123456789abcdef", Kind: KindAccount, Account: 1,
+		Conversation: "c1", ConversationCwd: "/w/t", Offset: 1 << 40}
+	raw, err := rota.Encode(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"conversation":"c1"`, `"conversation_cwd":"/w/t"`, `"offset":1099511627776`} {
+		if !strings.Contains(string(raw), key) {
+			t.Fatalf("%s is not in %s", key, raw)
+		}
+	}
+	var out Request
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Conversation != "c1" || out.ConversationCwd != "/w/t" || out.Offset != 1<<40 {
+		t.Fatalf("the request round-trips as %+v from %s", out, raw)
+	}
+
+	raw, err = rota.Encode(Request{ID: "0123456789abcdef", Kind: KindAccount})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"conversation`, `"offset"`} {
+		if strings.Contains(string(raw), key) {
+			t.Fatalf("a request that asks for nothing of the kind says %s: %s", key, raw)
+		}
+	}
+	var none Request
+	if err := json.Unmarshal([]byte(`{"id":"0123456789abcdef","kind":"account","account":1}`), &none); err != nil {
+		t.Fatal(err)
+	}
+	if none.Conversation != "" || none.ConversationCwd != "" || none.Offset != 0 {
+		t.Fatalf("their absence decodes as zero: %+v", none)
 	}
 }

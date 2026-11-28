@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/internal/signals"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/lend"
 	"github.com/professor93/rota/internal/proc"
@@ -91,6 +92,7 @@ type holder struct {
 
 	terminals, dir string
 	made           bool   // dir is this holder's: it made it
+	guarded        bool   // the guard file is in dir, and goes with the CLI
 	unlock         func() // the session's lock, held for life
 	logs           *logFile
 	log            func(msg string, args ...any)
@@ -103,11 +105,11 @@ type holder struct {
 	unsignal   func()
 	tokenUntil time.Time
 
-	// The CLI's own registry, for claude: where it is, the zone its
-	// procStart is written in, and when the CLI started.
+	// The CLI's own registry, for claude: where it is, and when the CLI
+	// started, by the clock and, on Linux, in clock ticks since boot.
 	registry   string
-	zone       *time.Location
 	childStart time.Time
+	childTicks int64
 }
 
 // plan is what to run: the executable, its arguments and environment, and
@@ -132,6 +134,15 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 	defer st.Close()
 	if err := h.claimDir(st); err != nil {
 		return err
+	}
+	// The guard against Remote Control its CLI names by path, written where
+	// only this machine's user can read it, since the document may hold what
+	// a person's settings file does. It goes when the CLI does.
+	if h.req.Guard != "" {
+		if err := holdwire.WriteGuard(holdwire.GuardFile(h.dir), []byte(h.req.Guard)); err != nil {
+			return fmt.Errorf("writing the session's guard against Remote Control: %w", err)
+		}
+		h.guarded = true
 	}
 	p, err := h.plan(st)
 	if err != nil {
@@ -169,7 +180,10 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 	started := time.Now()
 	h.log("the CLI started", "pid", h.child.Pid(), "path", p.path, "cols", cols, "rows", rows)
 	if h.childStart, err = proc.StartTime(h.child.Pid()); err != nil {
-		h.log("the CLI's start time could not be read: its registry will not be believed, and the daemon cannot tell it from another process with its pid", "err", err)
+		h.log("the CLI's start time could not be read: the daemon cannot tell it from another process with its pid, and on macOS its registry will not be believed", "err", err)
+	}
+	if h.childTicks, err = proc.StartTicks(h.child.Pid()); err != nil {
+		h.log("the CLI's start in ticks could not be read: on Linux its registry will not be believed", "err", err)
 	}
 
 	if err := h.listen(); err != nil {
@@ -179,6 +193,13 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 		ID: h.req.ID, Name: h.req.Name, Kind: h.req.Kind,
 		HolderPID: os.Getpid(), ChildPID: h.child.Pid(), ChildStart: h.childStart,
 		Protocol: holdwire.Major, Version: wire.Version, Cwd: cwd, Started: started,
+		// A session taken up again is on its conversation from the start,
+		// until the CLI's own registry names one.
+		Conversation: h.req.Conversation, ConversationCwd: h.req.ConversationCwd,
+		// And its output is known to reach at least where it goes on from,
+		// so a holder killed before its CLI ends never has the next life
+		// start further back.
+		End: h.req.Offset,
 	}
 	if m.HolderStart, err = proc.StartTime(m.HolderPID); err != nil {
 		h.log("the holder's own start time could not be read: the daemon cannot tell it from another process with its pid", "err", err)
@@ -191,10 +212,16 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 	}
 	if a := p.account; a != nil {
 		m.Account, m.Provider = a.ID, a.Provider
-		m.Args = holdwire.StoredArgs(a.Provider, h.req.Args)
+		// The arguments as asked for, never the guard against Remote Control
+		// the CLI runs behind: each launch decides that afresh.
+		kept := h.req.Keep
+		if kept == nil {
+			kept = h.req.Args
+		}
+		m.Args = holdwire.StoredArgs(a.Provider, kept)
 		h.tokenUntil = holdwire.LoginUntil(a, p.env)
 		if rota.Flavor(a.Provider) == "claude" {
-			h.registry, h.zone = registryOf(env, h.child.Pid())
+			h.registry = registryOf(env, h.child.Pid())
 		}
 	} else {
 		m.Args = append([]string{}, h.req.Args...)
@@ -209,10 +236,15 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 	if scrollback > maxScrollback {
 		scrollback = maxScrollback
 	}
+	// The ending reads where the session's output got to, so it waits for
+	// Start to have returned the session: a CLI that has already exited is
+	// told of at once.
+	made := make(chan struct{})
 	h.sess = Start(Config{
 		ID: h.req.ID, Terminals: h.terminals, Cols: cols, Rows: rows, Scrollback: scrollback,
-		Log: h.log, OnExit: h.ended,
+		Offset: h.req.Offset, Log: h.log, OnExit: func(code int) { <-made; h.ended(code) },
 	}, h.child)
+	close(made)
 	go h.sess.Serve(h.ln)
 	h.unsignal = h.sess.stopOnSignals()
 	return nil
@@ -228,6 +260,9 @@ func (h *holder) read(in io.Reader) error {
 	}
 	if h.req.Kind != holdwire.KindAccount && h.req.Kind != holdwire.KindShell {
 		return fmt.Errorf("a holder runs an account or a shell, not %q", h.req.Kind)
+	}
+	if h.req.Offset < 0 {
+		return errors.New("the request's offset is negative")
 	}
 	if h.req.Env == nil {
 		return nil
@@ -330,7 +365,9 @@ func (h *holder) plan(st *store.Store) (*plan, error) {
 // spent; taken, the store finishes the refresh under way, the save and the
 // write into the home included, and starts nothing else, and no CLI is started.
 // A signal this process was started ignoring stays ignored. Once the launch is
-// made both go back to what they were, before the CLI starts.
+// made both go back to what they were, before the CLI starts, and only then is
+// it asked whether one came, so that none is taken and then lost (see
+// signals.During).
 func finishingOnSignal(prepare func(context.Context)) (cut bool) {
 	var sigs []os.Signal
 	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM} {
@@ -338,17 +375,12 @@ func finishingOnSignal(prepare func(context.Context)) (cut bool) {
 			sigs = append(sigs, sig)
 		}
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	if len(sigs) > 0 { // with none, NotifyContext would take every signal
-		stop()
-		ctx, stop = signal.NotifyContext(context.Background(), sigs...)
-	}
-	defer stop()
-	if prepareBegun != nil {
-		prepareBegun(ctx)
-	}
-	prepare(ctx)
-	return ctx.Err() != nil
+	return signals.During(sigs, func(ctx context.Context) {
+		if prepareBegun != nil {
+			prepareBegun(ctx)
+		}
+		prepare(ctx)
+	})
 }
 
 // prepareBegun, when set, is told of a launch's context: how a test waits for a
@@ -387,11 +419,18 @@ func (h *holder) fail(err error) {
 		_ = h.ln.Close()
 		_ = os.Remove(holdwire.SockPath(h.dir))
 	}
-	if h.rec != nil {
+	// Only a record this holder made goes: in the directory of a session
+	// taken up again, a first write that failed left the last life's record
+	// as it was, and that record is what keeps the session listed and
+	// resumable.
+	if h.rec != nil && h.made {
 		_ = os.Remove(holdwire.MetaPath(h.dir))
 	}
 	if h.release != nil {
 		h.release()
+	}
+	if h.guarded {
+		_ = os.Remove(holdwire.GuardFile(h.dir))
 	}
 	if h.made {
 		_ = os.RemoveAll(h.dir)
@@ -435,7 +474,20 @@ func (h *holder) hold() int {
 	signal.Ignore(syscall.SIGHUP, syscall.SIGTERM)
 	h.unsignal()
 	<-kept
+	// The output the CLI left in its terminal has been read by now: the
+	// end is where a session taken up again goes on from.
+	h.sess.mu.Lock()
+	end := h.sess.ring.End()
+	h.sess.mu.Unlock()
+	if err := h.rec.update(func(m *holdwire.Meta) { m.End = max(m.End, end) }); err != nil {
+		h.log("recording where the output ended", "err", err)
+	}
 	h.release()
+	if h.guarded {
+		if err := os.Remove(holdwire.GuardFile(h.dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			h.log("removing the guard against Remote Control", "err", err)
+		}
+	}
 	_ = h.ln.Close()
 	if err := os.Remove(holdwire.SockPath(h.dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		h.log("removing the socket", "err", err)
@@ -446,11 +498,16 @@ func (h *holder) hold() int {
 	return 0
 }
 
-// ended records how the CLI ended, before the lock that says the session
-// is alive goes: a reader that finds the lock free finds the exit too.
+// ended records how the CLI ended, and where its output had got to, before
+// the lock that says the session is alive goes: a reader that finds the lock
+// free finds the exit too. The output still in the terminal is read after
+// this, and hold records the end again once it has been.
 func (h *holder) ended(code int) {
+	h.sess.mu.Lock()
+	end := h.sess.ring.End()
+	h.sess.mu.Unlock()
 	if err := h.rec.update(func(m *holdwire.Meta) {
-		m.Ended, m.Exit = time.Now(), &code
+		m.Ended, m.Exit, m.End = time.Now(), &code, end
 	}); err != nil {
 		h.log("recording the ending", "err", err)
 	}

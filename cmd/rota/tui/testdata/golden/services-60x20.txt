@@ -1,0 +1,18 @@
+Daemon
+  ● running · pid 4123 · rota 1.4.0-beta.11 · since 18:14 (…
+  unit            /home/me/.config/systemd/user/rota.servic…
+  sessions        2 running, 1 stopped
+Addresses
+  web             http://box:8787
+  ssh             box:2222 ·
+                  SHA256:Xq3o0Yd1Jz8PcVwL2mN5bR7tK9sF4hG6aE1
+                  uI0yT3wQ
+Viewers
+  2 attached
+Sinks
+  telegram  telegram  ok       sent 12 · last 20:01
+  webhook   webhook   failing  sent 3 · last 19:17
+            last error the hook answered 502 Bad Ga… (20:05)
+Audit
+  19:57 keyboard taken id=7f3a9c21 by=ana
+  20:12 invite made by=local ttl=10m

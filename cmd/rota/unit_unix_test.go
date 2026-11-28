@@ -118,26 +118,100 @@ func TestWriteAndRemoveUnitRunTheSupervisor(t *testing.T) {
 	}
 }
 
+// restartMayComeAs has restartMayCome say why, until the test ends: why the
+// supervisor may yet start the unit's daemon again, or "" for none will.
+func restartMayComeAs(t *testing.T, why string) {
+	t.Helper()
+	old := restartMayCome
+	restartMayCome = func() string { return why }
+	t.Cleanup(func() { restartMayCome = old })
+}
+
 // A unit the supervisor will not take away — with no bus to reach it, say
-// — still has its file deleted, and what the supervisor said is the error.
-func TestRemovingAUnitDeletesItWhateverTheSupervisorSays(t *testing.T) {
-	home := unitHome(t, true)
-	store := filepath.Join(home, ".rota")
-	recordUnits(t, nil)
-	path, err := writeUnit("/u/rota", store, []string{"PATH=/p"}, false)
-	if err != nil {
-		t.Fatal(err)
+// — and with no daemon running has its file deleted only when no
+// supervisor can start the daemon again; it asks for no reload, which
+// nobody would hear. When one may, the file and its link are kept, and the
+// error says why. Either way what the supervisor said is the error.
+func TestRemovingAUnitTheSupervisorRefuses(t *testing.T) {
+	for _, why := range []string{"", "the supervisor may start it again"} {
+		t.Run(fmt.Sprintf("restart=%q", why), func(t *testing.T) {
+			home := unitHome(t, true)
+			store := filepath.Join(home, ".rota")
+			recordUnits(t, nil)
+			path, err := writeUnit("/u/rota", store, []string{"PATH=/p"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := wantsLink(t, path)
+			restartMayComeAs(t, why)
+			calls := recordUnits(t, func(string) error { return errors.New("No such process") })
+			fate, err := removeUnit(store, filepath.Join(store, "terminals"))
+			if fate != nil || err == nil || !strings.Contains(err.Error(), "No such process") {
+				t.Fatalf("removeUnit: %+v %v", fate, err)
+			}
+			var kept unitKept
+			if errors.As(err, &kept) != (why != "") || kept.restart != why || kept.daemon != nil {
+				t.Fatalf("removeUnit: %#v, want kept for %q", err, why)
+			}
+			for _, p := range []string{path, link} {
+				if _, err := os.Lstat(p); p != "" && os.IsNotExist(err) != (why == "") {
+					t.Fatalf("%s: %v, want it gone only when no restart may come", p, err)
+				}
+			}
+			if want := expectedCalls(t, store).uninstall[:1]; !slices.Equal(*calls, want) {
+				t.Fatalf("asked %q, want %q", *calls, want)
+			}
+		})
 	}
-	calls := recordUnits(t, func(string) error { return errors.New("No such process") })
-	_, err = removeUnit(store, filepath.Join(store, "terminals"))
-	if err == nil || !strings.Contains(err.Error(), "No such process") {
-		t.Fatalf("removeUnit: %v", err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("unit still there: %v", err)
-	}
-	if want := expectedCalls(t, store).uninstall; !slices.Equal(*calls, want) {
-		t.Fatalf("asked %q, want %q", *calls, want)
+}
+
+// With no daemon running, an uninstall the supervisor refuses keeps the
+// unit while the supervisor may be about to start the daemon again — after
+// a crash, systemd waits 5 seconds — since a daemon it starts from a unit
+// whose file is gone would take the unit's sessions with it as it stops.
+// It says so in one line, and never that the unit is removed. So does one
+// whose daemon went on its own between the look and the signal: whether it
+// crashed cannot be told.
+func TestAnUninstallKeepsTheUnitWhileARestartMayCome(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("went=%v", gone), func(t *testing.T) {
+			r := newUnitRig(t)
+			if _, errb, code := call(t, "serve", "install"); code != 0 {
+				t.Fatalf("install: exit %d %q", code, errb)
+			}
+			link := wantsLink(t, r.want.path)
+			unreachableSupervisor(t)
+			const why = "the supervisor may be about to start one again"
+			restartMayComeAs(t, why)
+			who := "no rota daemon is running"
+			if gone {
+				release, err := holdwire.ClaimDaemon(r.terminals, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(release)
+				old := signalTheDaemon
+				signalTheDaemon = func(terminals string) (*holdwire.Daemon, error) {
+					release()
+					return signalDaemon(terminals)
+				}
+				t.Cleanup(func() { signalTheDaemon = old })
+				playExit(t, func(time.Duration) bool { return true })
+				who = fmt.Sprintf("the rota daemon (pid %d) is no longer running", os.Getpid())
+			}
+			out, errb, code := call(t, "serve", "uninstall")
+			want := fmt.Sprintf("error: %s: exit status 1: Failed to connect to user scope bus via local transport: "+
+				"$DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined; %s, but %s, so %s is kept: %s; %s\n",
+				r.want.uninstall[0], who, why, r.want.path, keptWhy, againFrom(errors.New(noBus)))
+			if code != 1 || out != "" || errb != want {
+				t.Fatalf("uninstall while a restart may come: exit %d %q\n%q\nwant %q", code, out, errb, want)
+			}
+			for _, p := range []string{r.want.path, link} {
+				if _, err := os.Lstat(p); p != "" && err != nil {
+					t.Fatalf("%s was taken away: %v", p, err)
+				}
+			}
+		})
 	}
 }
 
@@ -159,6 +233,27 @@ func TestASupervisorsComplaintIsKept(t *testing.T) {
 	}
 }
 
+// A supervisor command may start with NAME=VALUE words, as env(1) takes
+// them: each is set in its environment, over what it inherits, and the
+// command is named with them when it fails.
+func TestASupervisorCommandTakesTheEnvironmentItIsGiven(t *testing.T) {
+	probe := fakecli.Install(t, t.TempDir(), "probe", fakecli.Spec{Stderr: []string{"runtime {{env:XDG_RUNTIME_DIR|unset}}"}, Exit: 1})
+	t.Setenv("XDG_RUNTIME_DIR", "/inherited")
+	for _, c := range []struct {
+		argv  []string
+		named string
+		saw   string
+	}{
+		{[]string{probe, "x"}, probe + " x", "runtime /inherited"},
+		{[]string{"XDG_RUNTIME_DIR=/run/user/7", probe, "x"}, "XDG_RUNTIME_DIR=/run/user/7 " + probe + " x", "runtime /run/user/7"},
+	} {
+		err := runSupervisor(c.argv[0], c.argv[1:]...)
+		if err == nil || !strings.HasPrefix(err.Error(), c.named+": exit status 1: ") || !strings.HasSuffix(err.Error(), c.saw) {
+			t.Fatalf("%q: %v, want it named %q and %q said", c.argv, err, c.named, c.saw)
+		}
+	}
+}
+
 // unitRig is a store whose daemon could be installed: a short ROTA_HOME,
 // with an account and a CLAUDE_CONFIG_DIR, in a temporary HOME and
 // XDG_CONFIG_HOME, with the supervisor recorded and ROTA_TOKEN set to a
@@ -176,6 +271,12 @@ func newUnitRig(t *testing.T) *unitRig {
 	shortHome(t)
 	unitHome(t, true)
 	t.Setenv("ROTA_TOKEN", rigSecret)
+	// An install carries the proxy and CA variables it finds, which a
+	// machine behind a proxy has; a test sets the ones it means.
+	for _, k := range carriedVars {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
 	store := os.Getenv("ROTA_HOME")
 	return &unitRig{
 		store:     store,
@@ -325,12 +426,14 @@ func TestServeSaysADirtyStorePathCleaned(t *testing.T) {
 }
 
 // Uninstall deletes the file even when the supervisor will not stop the
-// unit, and says both. With no daemon running it says nothing of one.
+// unit, as long as no supervisor can start its daemon again, and says both.
+// With no daemon running it says nothing of one.
 func TestUninstallSaysWhatTheSupervisorSaid(t *testing.T) {
 	r := newUnitRig(t)
 	if _, errb, code := call(t, "serve", "install"); code != 0 {
 		t.Fatalf("install: exit %d %q", code, errb)
 	}
+	restartMayComeAs(t, "")
 	first := r.want.uninstall[0]
 	recordUnits(t, func(call string) error {
 		if call == first {
@@ -440,6 +543,18 @@ func daemonByTheTestThen(t *testing.T, terminals string, onTerm func() (letGo bo
 	return termed
 }
 
+// noBus is what systemctl --user says with no user bus to reach.
+const noBus = "Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined"
+
+// daemonUnderUnitAs has daemonUnderUnit say under, until the test ends:
+// whether the daemon running is the one the unit started.
+func daemonUnderUnitAs(t *testing.T, under bool) {
+	t.Helper()
+	old := daemonUnderUnit
+	daemonUnderUnit = func(string, int) bool { return under }
+	t.Cleanup(func() { daemonUnderUnit = old })
+}
+
 // unreachableSupervisor puts a supervisor on PATH that fails every command
 // as systemctl --user does with no user bus to reach, and has rota run the
 // real one it finds there: a fake built from this test binary, not a script.
@@ -448,7 +563,7 @@ func unreachableSupervisor(t *testing.T) {
 	name := map[string]string{"linux": "systemctl", "darwin": "launchctl"}[runtime.GOOS]
 	bin := t.TempDir()
 	fakecli.Install(t, bin, name, fakecli.Spec{
-		Stderr: []string{"Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined"},
+		Stderr: []string{noBus},
 		Exit:   1,
 	})
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -488,6 +603,10 @@ func TestAnUninstallTheSupervisorRefusesStopsTheDaemonFirst(t *testing.T) {
 	}
 	link := wantsLink(t, r.want.path)
 	unreachableSupervisor(t)
+	// The unit's own daemon: while it runs, no restart of the unit can be
+	// pending, so whether one may come is not asked.
+	daemonUnderUnitAs(t, true)
+	restartMayComeAs(t, "never asked")
 	fileAtTerm := make(chan bool, 1)
 	termed := daemonByTheTestThen(t, r.terminals, func() bool {
 		_, err := os.Lstat(r.want.path)
@@ -533,6 +652,77 @@ func TestAnUninstallTheSupervisorRefusesStopsTheDaemonFirst(t *testing.T) {
 	}
 }
 
+// A daemon running that is not the unit's — one started by hand, as rota
+// run --detach starts one, while the unit waits out its restart after its
+// own crashed — is stopped as any is, and then the unit is kept while the
+// supervisor may start its daemon again: stopping this one cancelled no
+// restart. The line says the daemon was stopped, and why the file stays.
+func TestAnUninstallKeepsTheUnitAfterStoppingADaemonNotTheUnits(t *testing.T) {
+	r := newUnitRig(t)
+	if _, errb, code := call(t, "serve", "install"); code != 0 {
+		t.Fatalf("install: exit %d %q", code, errb)
+	}
+	link := wantsLink(t, r.want.path)
+	unreachableSupervisor(t)
+	daemonUnderUnitAs(t, false)
+	const why = "the supervisor may be about to start one again"
+	restartMayComeAs(t, why)
+	termed := daemonByTheTest(t, r.terminals)
+	playExit(t, func(time.Duration) bool { return true })
+	out, errb, code := call(t, "serve", "uninstall")
+	want := fmt.Sprintf("error: %s: exit status 1: %s; the rota daemon (pid %d) was stopped as rota serve stop stops one, and 0 sessions keep running, "+
+		"but %s, so %s is kept: %s; %s\n",
+		r.want.uninstall[0], noBus, os.Getpid(), why, r.want.path, keptWhy, againFrom(errors.New(noBus)))
+	if code != 1 || out != "" || errb != want {
+		t.Fatalf("uninstall over a daemon not the unit's: exit %d %q\n%q\nwant %q", code, out, errb, want)
+	}
+	<-termed
+	for _, p := range []string{r.want.path, link} {
+		if _, err := os.Lstat(p); p != "" && err != nil {
+			t.Fatalf("%s was taken away: %v", p, err)
+		}
+	}
+}
+
+// The daemon signalled is not always the one looked at: one may have gone
+// and another come between. Whose the one signalled was is then not known
+// — the cgroup read was the first one's — so it is taken for one started
+// by hand, and the unit is kept while a restart may come, even though the
+// first one was the unit's.
+func TestAnUninstallKeepsTheUnitWhenTheDaemonChangedMeanwhile(t *testing.T) {
+	r := newUnitRig(t)
+	if _, errb, code := call(t, "serve", "install"); code != 0 {
+		t.Fatalf("install: exit %d %q", code, errb)
+	}
+	unreachableSupervisor(t)
+	daemonUnderUnitAs(t, true)
+	const why = "the supervisor may be about to start one again"
+	restartMayComeAs(t, why)
+	release, err := holdwire.ClaimDaemon(r.terminals, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	next := &holdwire.Daemon{PID: os.Getpid() + 1}
+	old := signalTheDaemon
+	signalTheDaemon = func(string) (*holdwire.Daemon, error) {
+		release()
+		return next, nil
+	}
+	t.Cleanup(func() { signalTheDaemon = old })
+	playExit(t, func(time.Duration) bool { return true })
+	out, errb, code := call(t, "serve", "uninstall")
+	want := fmt.Sprintf("error: %s: exit status 1: %s; the rota daemon (pid %d) was stopped as rota serve stop stops one, and 0 sessions keep running, "+
+		"but %s, so %s is kept: %s; %s\n",
+		r.want.uninstall[0], noBus, next.PID, why, r.want.path, keptWhy, againFrom(errors.New(noBus)))
+	if code != 1 || out != "" || errb != want {
+		t.Fatalf("uninstall over a daemon changed meanwhile: exit %d %q\n%q\nwant %q", code, out, errb, want)
+	}
+	if _, err := os.Lstat(r.want.path); err != nil {
+		t.Fatalf("the file was taken away: %v", err)
+	}
+}
+
 // playExit stands in for the wait for the daemon's process to exit, which
 // for a daemon that is this test process would never end: exited is asked
 // instead, once for each look, until it says yes.
@@ -565,6 +755,7 @@ func TestAnUninstallWaitsForTheDaemonsProcessToExit(t *testing.T) {
 		t.Fatalf("daemon.pid says %+v, want pid %d", d, pid)
 	}
 	unreachableSupervisor(t)
+	daemonUnderUnitAs(t, true)
 	out, errb, code := call(t, "serve", "uninstall")
 	want := fmt.Sprintf("; the rota daemon (pid %d) was stopped as rota serve stop stops one, and 0 sessions keep running", pid)
 	if code != 1 || out != "" || !strings.Contains(errb, path+" is removed, but ") || !strings.Contains(errb, want) {
@@ -604,8 +795,8 @@ func TestAnUninstallKeepsTheUnitWhileTheDaemonsProcessLingers(t *testing.T) {
 	t.Cleanup(func() { daemonExitWait = old })
 	termed := daemonByTheTest(t, r.terminals)
 	out, errb, code := call(t, "serve", "uninstall")
-	want := fmt.Sprintf("; the rota daemon (pid %d) is still running and could not be stopped (it let go of the store but has not exited within 300ms), so %s is kept: %s; run rota serve uninstall again from %s",
-		os.Getpid(), r.want.path, keptWhy, keptFrom)
+	want := fmt.Sprintf("; the rota daemon (pid %d) is still running and could not be stopped (it let go of the store but has not exited within 300ms), so %s is kept: %s; %s",
+		os.Getpid(), r.want.path, keptWhy, againFrom(errors.New(noBus)))
 	if code != 1 || out != "" || !strings.Contains(errb, want) {
 		t.Fatalf("uninstall while the daemon lingers: exit %d %q %q, want %q", code, out, errb, want)
 	}
@@ -634,6 +825,7 @@ func TestAnUninstallThatCannotDeleteTheFileSaysTheDaemonStopped(t *testing.T) {
 		t.Fatalf("install: exit %d %q", code, errb)
 	}
 	unreachableSupervisor(t)
+	daemonUnderUnitAs(t, true)
 	termed := daemonByTheTest(t, r.terminals)
 	playExit(t, func(time.Duration) bool { return true })
 	dir := filepath.Dir(r.want.path)
@@ -662,13 +854,15 @@ func TestAnUninstallThatCannotDeleteTheFileSaysTheDaemonStopped(t *testing.T) {
 
 // A daemon that went on its own between uninstall's look and its signal was
 // not stopped by uninstall, and is said to be no longer running; the unit's
-// file goes, since nothing runs under it.
+// file goes, since nothing runs under it and no supervisor can start it
+// again.
 func TestAnUninstallSaysADaemonThatWentOnItsOwnIsNoLongerRunning(t *testing.T) {
 	r := newUnitRig(t)
 	if _, errb, code := call(t, "serve", "install"); code != 0 {
 		t.Fatalf("install: exit %d %q", code, errb)
 	}
 	unreachableSupervisor(t)
+	restartMayComeAs(t, "")
 	release, err := holdwire.ClaimDaemon(r.terminals, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -774,8 +968,8 @@ func TestAnUninstallThatCannotStopTheDaemonKeepsTheUnit(t *testing.T) {
 	want := fmt.Sprintf("%s: exit status 1: Failed to connect to user scope bus via local transport: "+
 		"$DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined; "+
 		"the rota daemon (pid %d) is still running and could not be stopped (the rota daemon (pid %d) has not stopped within 300ms), "+
-		"so %s is kept: %s; run rota serve uninstall again from %s",
-		r.want.uninstall[0], pid, pid, r.want.path, keptWhy, keptFrom)
+		"so %s is kept: %s; %s",
+		r.want.uninstall[0], pid, pid, r.want.path, keptWhy, againFrom(errors.New(noBus)))
 	if code != 1 || out != "" || strings.TrimSpace(errb) != "error: "+want {
 		t.Fatalf("uninstall that cannot stop the daemon: exit %d %q\n%q\nwant %q", code, out, errb, want)
 	}
@@ -962,6 +1156,79 @@ func TestTheUnitCarriesThePersonsClaudeDirectory(t *testing.T) {
 		if strings.Contains(string(raw), mirror) {
 			t.Fatalf("ROTA_CLAUDE_HOME=%q (set %v), ROTA_ACCOUNT_ID=%q: the account's mirror reached the unit", c.home, c.set, c.account)
 		}
+	}
+}
+
+// An install behind a proxy or a private CA carries those variables, as
+// the installing shell had them, into the unit, which only its owner can
+// read since a proxy URL can hold a password, and says one line naming
+// them, never their values. With none set it says nothing of them and the
+// file is as open as before, also after an install that carried some.
+func TestInstallCarriesTheProxyAndSaysTheNamesOnly(t *testing.T) {
+	r := newUnitRig(t)
+	exe, err := invokedAs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := func() os.FileMode {
+		fi, err := os.Stat(r.want.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	if _, errb, code := call(t, "serve", "install"); code != 0 {
+		t.Fatalf("install: exit %d %q", code, errb)
+	}
+	open := mode()
+	if open&0o044 == 0 {
+		t.Fatalf("a unit that carries nothing is %v, not as open as before", open)
+	}
+	r.checkUnit(t, exe)
+
+	const secret = "pr0xy-s3cret"
+	t.Setenv("HTTPS_PROXY", "http://user:"+secret+"@proxy.corp:3128")
+	t.Setenv("no_proxy", "")
+	t.Setenv("NODE_EXTRA_CA_CERTS", "/etc/corp ca.pem")
+	out, errb, code := call(t, "serve", "install")
+	if code != 0 {
+		t.Fatalf("install: exit %d %q", code, errb)
+	}
+	wantOut := fmt.Sprintf("rota daemon reinstalled for %s and restarted: %s\n", r.store, r.want.path) +
+		"carried from this environment into the unit, which only you can read: HTTPS_PROXY, no_proxy, NODE_EXTRA_CA_CERTS\n"
+	if out != wantOut {
+		t.Fatalf("install said %q, want %q", out, wantOut)
+	}
+	if strings.Contains(out+errb, secret) || strings.Contains(out+errb, "corp ca") {
+		t.Fatalf("a value was said: %q %q", out, errb)
+	}
+	if got := mode(); got != 0o600 {
+		t.Fatalf("a unit that carries a proxy is %v, want 0600", got)
+	}
+	env := []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CONFIG_DIR=" + os.Getenv("CLAUDE_CONFIG_DIR"), "HTTPS_PROXY=http://user:" + secret + "@proxy.corp:3128", "no_proxy=", "NODE_EXTRA_CA_CERTS=/etc/corp ca.pem"}
+	raw, err := os.ReadFile(r.want.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), r.textWith(exe, env); got != want {
+		t.Fatalf("unit:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(string(raw), secret) || strings.Contains(string(raw), rigSecret) {
+		t.Fatalf("the unit does not carry the proxy, or carries ROTA_TOKEN:\n%s", raw)
+	}
+
+	// Nothing carried now: no line, the content as it was before, and the
+	// mode left as the last install made it.
+	for _, k := range carriedVars {
+		os.Unsetenv(k)
+	}
+	out, _, code = call(t, "serve", "install")
+	if code != 0 || out != fmt.Sprintf("rota daemon reinstalled for %s and restarted: %s\n", r.store, r.want.path) {
+		t.Fatalf("install with none: exit %d %q", code, out)
+	}
+	r.checkUnit(t, exe)
+	if got := mode(); got != 0o600 {
+		t.Fatalf("mode after an install that carries nothing = %v, want it left", got)
 	}
 }
 

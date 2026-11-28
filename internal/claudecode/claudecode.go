@@ -1,7 +1,7 @@
 // Package claudecode is what rota does to a Claude Code configuration
 // directory that is not reading or writing a file in it: finding and
-// removing the macOS keychain item that holds its login, and stopping its
-// daemon.
+// removing the macOS keychain item that holds its login — and the sealed
+// overflow items Claude Code may keep beside it — and stopping its daemon.
 //
 // Both are other programs — /usr/bin/security and claude itself — so both
 // are reached through a function variable, and every test in the module
@@ -128,6 +128,47 @@ func Delete(ctx context.Context, service string) error {
 	}
 	return nil
 }
+
+// Overflow names the two items Claude Code seals sections of a home's item
+// into when the item would grow past what one write through security takes,
+// alternating between them: the item's own name with -overflow-a and
+// -overflow-b after it.
+func Overflow(service string) [2]string {
+	return [2]string{service + "-overflow-a", service + "-overflow-b"}
+}
+
+// DeleteSealed removes the keychain item and then both overflow slots, in the
+// order Claude Code's own delete takes: the item first, so nothing is left
+// pointing at a slot that has gone. An item or slot that is not there is
+// already deleted. When the item would not go, nothing else is tried and the
+// error is the item's; when the item went and a slot would not, every slot is
+// still tried and the error is an *OverflowError for each slot left, joined.
+func DeleteSealed(ctx context.Context, service string) error {
+	if err := Delete(ctx, service); err != nil {
+		return err
+	}
+	var left []error
+	for _, slot := range Overflow(service) {
+		if err := Delete(ctx, slot); err != nil {
+			left = append(left, &OverflowError{Service: slot, Err: err})
+		}
+	}
+	return errors.Join(left...)
+}
+
+// OverflowError is an overflow slot that could not be deleted once the item
+// itself had gone: the login is out of the keychain, and what is left is sealed
+// with a key that went with the item.
+type OverflowError struct {
+	Service string
+	Err     error
+}
+
+func (e *OverflowError) Error() string {
+	return "the sealed keychain item " + strconv.Quote(e.Service) + " could not be removed: " + e.Err.Error()
+}
+
+func (e *OverflowError) Unwrap() error { return e.Err }
 
 // ExitError is security refusing in a way that is not "no such item".
 type ExitError struct {
