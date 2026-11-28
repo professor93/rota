@@ -202,6 +202,28 @@ func guardRun(spec *rota.Spec, place func() (string, error)) error {
 // is answered: there is nobody left to answer.
 var errGone = errors.New("the caller went away")
 
+// errStopping refuses a request the server stopped under before anything was
+// started for it.
+var errStopping = refuse(http.StatusServiceUnavailable, "this server is stopping")
+
+// leftOr is err, unless it only says that the request's context ended before
+// anything was started for it (a context error, or what the store returns for
+// a launch it left: store.Left): then it is errGone when the caller went
+// away, which nobody answers, and stopping when the server is stopping, for a
+// caller still there. Either way nothing was started.
+func (s *Server) leftOr(r *http.Request, err error, stopping error) error {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !store.Left(err) {
+		return err
+	}
+	switch {
+	case r.Context().Err() != nil:
+		return errGone
+	case s.ctx.Err() != nil:
+		return stopping
+	}
+	return err
+}
+
 // prepare does everything that happens before an account is spent: the
 // readings resolved, a slot taken, the store opened, the account chosen, the
 // uploads staged and the whole request checked against that account. What it
@@ -263,7 +285,10 @@ func (s *Server) prepare(r *http.Request, req *request, hold *held) (*prepared, 
 	// that model's own window.
 	a, err := rotation.Choose(askmodel.With(ctx, req.Model), st, id)
 	if err != nil {
-		return nil, err
+		// A request that ended while the rotation read usage is handed no
+		// account: nothing is answered to a caller who left, and one still
+		// there is told the server is stopping.
+		return nil, s.leftOr(r, err, errStopping)
 	}
 	// A dead lineage is refused here, before any reply is under way, so a
 	// streamed request is refused with the same 409 as a buffered one. The
@@ -389,8 +414,11 @@ func (s *Server) prepare(r *http.Request, req *request, hold *held) (*prepared, 
 
 // startInput starts a run that stays open and streams it to this request.
 func (s *Server) startInput(w http.ResponseWriter, r *http.Request, p *prepared, hold *held) {
-	lr, err := s.beginInput(p, hold)
+	lr, err := s.beginInput(p, hold, r.Context())
 	if err != nil {
+		if err = s.leftOr(r, err, errStopping); errors.Is(err, errGone) {
+			return // the caller went away before the CLI started; nothing did
+		}
 		s.report(w, r, err)
 		return
 	}
@@ -407,7 +435,14 @@ func (s *Server) startInput(w http.ResponseWriter, r *http.Request, p *prepared,
 // took — the slot, the upload directory, the entry saying the run is happening
 // — is handed to the goroutine waiting for the session, because the CLI is
 // still running, still holding the account, when the handler returns.
-func (s *Server) beginInput(p *prepared, hold *held) (*liveRun, error) {
+//
+// gate, when not nil, is the request's own context, and gates the launch
+// alone: a caller who goes while the launch refreshes the account's login
+// gets no CLI, the refresh being finished and saved all the same (see
+// store.Store.Preparing). Once the CLI has started, gate is nothing to it. A
+// socket passes none, since its request's context does not end when the
+// client goes.
+func (s *Server) beginInput(p *prepared, hold *held, gate context.Context) (*liveRun, error) {
 	st, a, req, with, tally, entry := p.st, p.a, p.req, p.with, p.tally, p.entry
 	lr := s.newLiveRun(a, with, tally)
 	lr.learn = entry.Learned
@@ -420,7 +455,14 @@ func (s *Server) beginInput(p *prepared, hold *held) (*liveRun, error) {
 		SessionID: req.Resume, RunID: lr.id,
 	})
 	ctx, cancel := context.WithTimeout(s.ctx, s.opts.InputTimeout)
+	if gate != nil {
+		st.Preparing = func(prepare func(context.Context)) bool {
+			prepare(gate)
+			return gate.Err() != nil
+		}
+	}
 	sess, err := st.Start(ctx, a, req.Spec, p.lim, lr)
+	st.Preparing = nil
 	if err != nil {
 		cancel()
 		return nil, err

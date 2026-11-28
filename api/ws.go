@@ -637,7 +637,7 @@ func (s *Server) startWS(w http.ResponseWriter, r *http.Request) {
 	defer hold.release()
 	p, err := s.prepare(r, req, &hold)
 	if err != nil {
-		if errors.Is(err, errGone) {
+		if errors.Is(err, errGone) || errors.Is(err, errStopping) {
 			c.bye(wsGoing, "the server is stopping", nil)
 			return
 		}
@@ -645,7 +645,7 @@ func (s *Server) startWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.st.Close()
-	lr, err := s.beginInput(p, &hold)
+	lr, err := s.beginInput(p, &hold, nil)
 	if err != nil {
 		s.refuseWS(c, r, err)
 		return
