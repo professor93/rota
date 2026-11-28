@@ -118,9 +118,15 @@ func TestEnterAttachesAndComesBack(t *testing.T) {
 	sessionsSelect(t, host.tab(), "audit")
 	_, seen = run(t, host, press("enter")...)
 	sessionsActHand(t, seen)
-	_, seen = run(t, host, attachedMsg{ID: "t-audit", Said: "bye\x1b[2J", Err: errors.New("the terminal did not come back")})
-	if got := sessionsActToasts(seen); !slices.Equal(got, []string{"bye", "the terminal did not come back"}) {
+	// A failed attach is said once: its last line, else its error.
+	_, seen = run(t, host, attachedMsg{ID: "t-audit", Said: "the session went away\x1b[2J", Err: errors.New("the session went away")})
+	if got := sessionsActToasts(seen); !slices.Equal(got, []string{"the session went away"}) {
 		t.Errorf("an attach that failed said %q", got)
+	}
+	run(t, host, press("enter")...)
+	_, seen = run(t, host, attachedMsg{ID: "t-audit", Err: errors.New("the terminal did not come back")})
+	if got := sessionsActToasts(seen); !slices.Equal(got, []string{"the terminal did not come back"}) {
+		t.Errorf("an attach that failed with no line said %q", got)
 	}
 	// An attach that cannot be made is said, and the next ⏎ attaches.
 	f.AttachFn = func(string, bool) (Attachment, error) { return nil, client.ErrNoDaemon }
@@ -184,8 +190,7 @@ func TestThePreviewClosesWhileAttached(t *testing.T) {
 	}
 	run(t, host, ticks.advance(1500*time.Millisecond)...)
 	after := opened()
-	s.Leave(context.Background())
-	run(t, host)
+	sessionsActDrain(t, host)
 	if len(before) == 0 {
 		t.Skip("the preview is Task 11's stub: it opens no stream, so its closing and reopening are not seen until Task 11 is merged")
 	}
@@ -210,6 +215,8 @@ func TestAConversationOnASpentAccountIsNotMovedByItself(t *testing.T) {
 			"#13 home@example.com cannot take it now (dead); m moves it to another account"},
 		{"limited", func(i int) { host.e.list.Accounts[i].Status = rota.StatusLimited },
 			"#13 home@example.com cannot take it now (limited); m moves it to another account"},
+		{"login ended", func(i int) { host.e.list.Accounts[i].LoginUntil = p4FakesNow.Add(-time.Hour).Format(time.RFC3339) },
+			"#13 home@example.com cannot take it now (login ended); m moves it to another account"},
 	} {
 		host.e.list = sessionsListing()
 		c.set(2)
@@ -336,14 +343,22 @@ func TestAResumingSessionIsDrawnAndKeptAsResuming(t *testing.T) {
 		t.Errorf("a resuming session's status reads %q", words)
 	}
 	d := ansi.Strip(strings.Join(s.details(r, 200), "\n"))
-	if !strings.Contains(d, "resuming") || strings.Contains(d, "ended") || strings.Contains(d, "interrupted") {
+	if !strings.Contains(d, "resuming") || strings.Contains(d, "ended") || strings.Contains(d, "interrupted") ||
+		strings.Contains(d, sessionsWhyNot(*r.S)) {
 		t.Errorf("a resuming session's details:\n%s", d)
 	}
+	// On its way back it offers no action: no ⏎, r, m, s or x.
 	for _, k := range s.Keys() {
-		if k.Help().Key == "x" {
-			t.Errorf("a resuming session offers x")
+		if h := k.Help().Key; h == "x" || h == "⏎" || h == "m" || h == "r" || h == "s" {
+			t.Errorf("a resuming session offers %s", h)
 		}
 	}
+	got := sessionsCalls(s)
+	_, seen := run(t, host, press("enter", "m", "r", "s")...)
+	if g := got(); len(g) != 0 || len(sessionsActToasts(seen)) != 0 {
+		t.Errorf("keys on a resuming session reached %q and said %q", g, sessionsActToasts(seen))
+	}
+	s.do = newSessions(s.e).(*sessionsTab).do
 	if o := s.forget(*r.S); !o.Closed() {
 		t.Errorf("forget opened a confirm on a resuming session")
 	}
@@ -437,7 +452,7 @@ func TestStopAndForgetAskFirst(t *testing.T) {
 		{"refactor", "s", "Stop(t-refactor)", "Stop refactor?",
 			"Its CLI is sent a hangup. A worktree it used is left as it is.", "stopped refactor"},
 		{"fix-tests", "x", "Forget(t-fix)", "Forget fix-tests?",
-			"Its record goes; the conversation stays in the account's home, and rota run 12 --resume f1e7e575 still resumes it.",
+			"Its record goes; the conversation stays in the account's home, and rota run 12 --resume f1e7e575-aaaa-4bbb-8ccc-dddddddddddd still resumes it.",
 			"forgot fix-tests"},
 	} {
 		ask := func() overlay {
@@ -476,17 +491,29 @@ func TestStopAndForgetAskFirst(t *testing.T) {
 			t.Errorf("%s said %q", c.call, got)
 		}
 	}
-	// A forget the daemon refuses as the session being resumed says so.
-	f.ForgetFn = func(context.Context, string) error {
-		return &client.Refusal{Status: 409, Reason: "running", Message: "session fix-tests is being resumed"}
-	}
-	sessionsSelect(t, s, "fix-tests")
-	host.opened = nil
-	run(t, host, press("x")...)
-	_, cmd := host.opened[0].Update(press("y")[0])
-	_, seen := run(t, host, tea.BatchMsg{cmd})
-	if got := sessionsActToasts(seen); !slices.Equal(got, []string{"fix-tests is being resumed; it was not forgotten"}) {
-		t.Errorf("a forget refused 409 said %q", got)
+	// A forget the daemon refuses as the session on its way back (409
+	// moving) says it is being resumed; any other refusal is said in the
+	// daemon's words.
+	for _, c := range []struct {
+		no   *client.Refusal
+		want string
+	}{
+		{&client.Refusal{Status: 409, Reason: "moving", Message: "session fix-tests is being resumed"},
+			"fix-tests is being resumed; it was not forgotten"},
+		{&client.Refusal{Status: 409, Reason: "foreign", Message: "session fix-tests's record cannot be read, so this rota can neither resume nor forget it"},
+			"fix-tests was not forgotten: session fix-tests's record cannot be read, so this rota can neither resume nor forget it"},
+		{&client.Refusal{Status: 409, Reason: "running", Message: "session fix-tests is live; s stops it"},
+			"fix-tests was not forgotten: session fix-tests is live; s stops it"},
+	} {
+		f.ForgetFn = func(context.Context, string) error { return c.no }
+		sessionsSelect(t, s, "fix-tests")
+		host.opened = nil
+		run(t, host, press("x")...)
+		_, cmd := host.opened[0].Update(press("y")[0])
+		_, seen := run(t, host, tea.BatchMsg{cmd})
+		if got := sessionsActToasts(seen); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("a forget refused 409 %s said %q, not %q", c.no.Reason, got, c.want)
+		}
 	}
 }
 
@@ -510,6 +537,40 @@ func TestCopyGivesTheWorktree(t *testing.T) {
 		if got := sessionsActToasts(seen); !slices.Equal(got, []string{"copied " + c.path}) {
 			t.Errorf("c on %s said %q", c.row, got)
 		}
+	}
+	// A folder named with an emoji is copied as it is, and said cleaned; one
+	// holding a newline or an escape is not copied at all.
+	family := "/home/me/👨‍👩‍👧 notes"
+	run(t, host, sessionsMsg{List: []client.Session{
+		{ID: "t-emoji", Name: "emoji", State: "live", Cwd: family, Started: sessionsAgo(time.Minute)},
+		{ID: "t-nl", Name: "newline", State: "live", Cwd: "/home/me/x\nrm -rf ~", Started: sessionsAgo(2 * time.Minute)},
+		{ID: "t-esc", Name: "escape", State: "live", ConversationCwd: "/home/me/\x1b]52;c;aGk=\x07y", Cwd: "/home/me",
+			Started: sessionsAgo(3 * time.Minute)},
+	}})
+	for _, c := range []struct {
+		row, copied, said string
+	}{
+		{"emoji", family, "copied " + clean(family)},
+		{"newline", "", "the folder's path holds characters a terminal acts on; it was not copied"},
+		{"escape", "", "the folder's path holds characters a terminal acts on; it was not copied"},
+	} {
+		sessionsSelect(t, host.tab(), c.row)
+		_, seen := run(t, host, press("c")...)
+		var copied []string
+		for _, m := range seen {
+			if cm, ok := m.(clipboardMsg); ok {
+				copied = append(copied, cm.Text)
+			}
+		}
+		if want := []string{c.copied}; c.copied == "" && len(copied) != 0 || c.copied != "" && !slices.Equal(copied, want) {
+			t.Errorf("c on %s copied %q", c.row, copied)
+		}
+		if got := sessionsActToasts(seen); !slices.Equal(got, []string{c.said}) {
+			t.Errorf("c on %s said %q, not %q", c.row, got, c.said)
+		}
+	}
+	if clean(family) == family {
+		t.Fatalf("the emoji folder is the same cleaned; the test proves nothing about the toast")
 	}
 }
 
@@ -643,6 +704,218 @@ func TestSessionsActUpdateDoesNoIO(t *testing.T) {
 	for _, want := range []string{"Resume(t-fix,80x24)", "Stop(t-refactor)", "Forget(t-fix)", "Attach(t-refactor)"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("the commands did not call %s: %q", want, got)
+		}
+	}
+}
+
+// sessionsActDrain leaves the tab, which closes its preview, and waits for
+// every command still running, a preview's stream among them, to return.
+func sessionsActDrain(t *testing.T, host *sessionsHost) {
+	t.Helper()
+	host.tab().Leave(context.Background())
+	for len(harnessDriverOf(t).leftover()) > 0 {
+		await(t, host)
+	}
+}
+
+func TestResumeThenAttachOpensNoPreview(t *testing.T) {
+	ticks := &fakeTicks{clock: p4FakesNow}
+	var mu sync.Mutex
+	var watched []string
+	var resumed bool
+	host, _ := sessionsActOn(t, "control", Options{Tick: ticks.tick}, func(f *fakeSessions) {
+		sessionsActAttaches("left")(f)
+		f.ResumeFn = func(context.Context, string, int, int) (client.Session, error) {
+			mu.Lock()
+			resumed = true
+			mu.Unlock()
+			return sessionsActLive(), nil
+		}
+		f.SessionsFn = func(context.Context) ([]client.Session, error) {
+			list := sessionsFixture()
+			mu.Lock()
+			defer mu.Unlock()
+			if resumed {
+				list[2] = sessionsActLive()
+			}
+			return list, nil
+		}
+		f.WatchFn = func(_ context.Context, id string) (termStream, error) {
+			mu.Lock()
+			watched = append(watched, id)
+			mu.Unlock()
+			return &fakeStream{T: t, Hi: client.Hello{ID: id, Cols: 120, Rows: 40}}, nil
+		}
+	})
+	watches := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(watched)
+	}
+	s := host.tab()
+	// A live row rests first, which shows whether the preview opens
+	// streams at all.
+	sessionsSelect(t, s, "refactor")
+	run(t, host, ticks.advance(1500*time.Millisecond)...)
+	opens := len(watches()) > 0
+	// r resumes fix-tests and attaches at once (R15). While the attach
+	// holds the terminal, no preview of it may open (M19), however long
+	// the rest takes, though the session is live and selected.
+	sessionsSelect(t, s, "fix-tests")
+	_, seen := run(t, host, press("r")...)
+	hand := sessionsActHand(t, seen)
+	if s.following != "t-fix" {
+		t.Errorf("while attached the tab follows %q, not t-fix", s.following)
+	}
+	run(t, host, ticks.advance(1500*time.Millisecond)...)
+	during := watches()
+	run(t, host, hand.Done(nil))
+	run(t, host, ticks.advance(1500*time.Millisecond)...)
+	after := watches()
+	sessionsActDrain(t, host)
+	if !opens {
+		t.Skip("the preview is Task 11's stub: it opens no stream, so a preview opened while attached is not seen until Task 11 is merged")
+	}
+	if slices.Contains(during, "t-fix") {
+		t.Errorf("a preview of t-fix opened while attached to it: %q", during)
+	}
+	if !slices.Contains(after, "t-fix") {
+		t.Errorf("no preview of t-fix opened once the attach ended: %q", after)
+	}
+}
+
+func TestTheSessionThisTUIRunsInIsNeverAttached(t *testing.T) {
+	for _, role := range []string{"control", "watch"} {
+		host, f := sessionsActOn(t, role, Options{}, func(f *fakeSessions) {
+			sessionsActAttaches("")(f)
+			f.Def = Defaults{Inside: "t-refactor"}
+		})
+		sessionsSelect(t, host.tab(), "refactor")
+		for _, k := range []string{"enter", "w"} {
+			_, seen := run(t, host, press(k)...)
+			want := []string{"you are inside refactor; attaching to it would feed it its own output"}
+			if got := sessionsActToasts(seen); !slices.Equal(got, want) {
+				t.Errorf("%s: %s on the session it runs in said %q", role, k, got)
+			}
+		}
+		// A change's answer naming it does not attach either.
+		run(t, host, sessionChangedMsg{Session: sessionsFixture()[0], Attach: true})
+		for _, c := range f.calls() {
+			if strings.HasPrefix(c, "Attach(") {
+				t.Errorf("%s: the session the TUI runs in was attached to: %s", role, c)
+			}
+		}
+		if host.tab().act.attached != "" {
+			t.Errorf("%s: the tab thinks %q is attached", role, host.tab().act.attached)
+		}
+		// Another session still attaches.
+		sessionsSelect(t, host.tab(), "audit")
+		run(t, host, press("w")...)
+		if !slices.Contains(f.calls(), "Attach(t-audit,watch)") {
+			t.Errorf("%s: another session was not attached: %q", role, f.calls())
+		}
+	}
+}
+
+func TestOneAttachAtATime(t *testing.T) {
+	host, f := sessionsActOn(t, "control", Options{}, sessionsActAttaches(""))
+	sessionsSelect(t, host.tab(), "refactor")
+	run(t, host, press("enter")...)
+	run(t, host, press("enter")...)
+	sessionsSelect(t, host.tab(), "audit")
+	run(t, host, press("w")...)
+	n := 0
+	for _, c := range f.calls() {
+		if strings.HasPrefix(c, "Attach(") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("three attaches asked while one was under way made %d: %q", n, f.calls())
+	}
+	// An end for another session is not this attach's: it stays under way.
+	_, seen := run(t, host, attachedMsg{ID: "t-audit", Said: "left audit"})
+	if got := sessionsActToasts(seen); len(got) != 0 || host.tab().act.attached != "t-refactor" {
+		t.Errorf("a stale end said %q, attached %q", got, host.tab().act.attached)
+	}
+	run(t, host, attachedMsg{ID: "t-refactor"})
+	run(t, host, press("w")...)
+	if !slices.Contains(f.calls(), "Attach(t-audit,watch)") {
+		t.Errorf("after the attach ended, w did not attach: %q", f.calls())
+	}
+}
+
+func TestTheAttachSaysHowItsRunEnded(t *testing.T) {
+	failed := errors.New("the link was lost")
+	host, _ := sessionsActOn(t, "control", Options{}, func(f *fakeSessions) {
+		f.AttachFn = func(string, bool) (Attachment, error) {
+			return &fakeAttachment{RunFn: func() error { return failed }, Line: "the link was lost"}, nil
+		}
+	})
+	sessionsSelect(t, host.tab(), "refactor")
+	_, seen := run(t, host, press("enter")...)
+	x := sessionsActHand(t, seen).Cmd.(Attached)
+	if err := x.Run(); !errors.Is(err, failed) {
+		t.Fatalf("Run returned %v", err)
+	}
+	if end := x.Ended(); !errors.Is(end.Err, failed) || end.Session != "refactor" {
+		t.Errorf("Ended is %+v", end)
+	}
+}
+
+func TestEndedAtOnceGoesByTheServersClock(t *testing.T) {
+	// The server's clock is an hour behind this TUI's: the session started
+	// and ended by it, 3 s apart, is said.
+	behind := sessionsActLive()
+	behind.Started = p4FakesNow.Add(-time.Hour)
+	host, _ := sessionsActOn(t, "control", Options{}, func(f *fakeSessions) {
+		sessionsActAttaches("")(f)
+		f.ResumeFn = func(context.Context, string, int, int) (client.Session, error) { return behind, nil }
+	})
+	sessionsSelect(t, host.tab(), "fix-tests")
+	run(t, host, press("r")...)
+	run(t, host, attachedMsg{ID: "t-fix"})
+	list := sessionsFixture()
+	list[2] = behind
+	list[2].State, list[2].Ended, list[2].Exit = "ended", sessionsTime(behind.Started.Add(3*time.Second)), sessionsInt(1)
+	_, seen := run(t, host, sessionsMsg{List: list})
+	want := []string{"fix-tests ended right after it started (exit 1); its conversation may not be in this account's home"}
+	if got := sessionsActToasts(seen); !slices.Equal(got, want) {
+		t.Errorf("by the server's clock it said %q", got)
+	}
+}
+
+func TestADaemonStartedForAFailedResumeIsSaid(t *testing.T) {
+	host, _ := sessionsActOn(t, "control", Options{}, func(f *fakeSessions) {
+		f.Def = Defaults{Store: "/home/me/.rota"}
+		f.CreateFn = func(context.Context, NewSession) (client.Session, bool, error) {
+			return client.Session{}, true, errors.New("the daemon could not be reached")
+		}
+	})
+	sessionsSelect(t, host.tab(), "docs pass")
+	_, seen := run(t, host, press("r")...)
+	want := []string{
+		"resuming docs pass…",
+		"docs pass was not resumed: the daemon could not be reached",
+		"started the rota daemon for /home/me/.rota (control socket only; rota serve stop ends it)",
+	}
+	if got := sessionsActToasts(seen); !slices.Equal(got, want) {
+		t.Errorf("a create that started the daemon and failed said\n%q\nnot\n%q", got, want)
+	}
+}
+
+func TestAConversationBeforeTheAccountsAreReadWaits(t *testing.T) {
+	host, f := sessionsActOn(t, "control", Options{}, nil)
+	host.e.list = Listing{}
+	sessionsSelect(t, host.tab(), "notes")
+	_, seen := run(t, host, press("r")...)
+	want := []string{"the accounts are not read yet; r resumes notes once they are"}
+	if got := sessionsActToasts(seen); !slices.Equal(got, want) {
+		t.Errorf("r before the listing said %q", got)
+	}
+	for _, c := range f.calls() {
+		if strings.HasPrefix(c, "Create(") {
+			t.Errorf("r before the listing created %s", c)
 		}
 	}
 }

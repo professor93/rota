@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/professor93/rota/cmd/rota/client"
@@ -24,7 +27,7 @@ import (
 const (
 	sessionsActAttachWait = 10 * time.Second
 	sessionsActResumeWait = 60 * time.Second
-	sessionsActStopWait   = 10 * time.Second
+	sessionsActShortWait  = 10 * time.Second // stop and forget
 	sessionsActAtOnce     = 10 * time.Second
 	// sessionsActForgetAfter is how long a session this tab started is
 	// watched for ending at once, at most, whatever the polls said.
@@ -174,11 +177,15 @@ func (t *sessionsTab) actEndedAtOnce() tea.Cmd {
 // attach hands the terminal to s, watching when watch is set. The preview
 // is closed first, so the session does not count this TUI twice, and is
 // opened again once the attach ends (M19): until then the tab says it
-// follows s, so follow opens nothing.
+// follows s, so follow opens nothing. The session this TUI runs in is
+// never attached to: it would be fed its own output, without end.
 func (t *sessionsTab) attach(s client.Session, watch bool) tea.Cmd {
 	b := t.e.o.Sessions
 	if b == nil || s.ID == "" || t.act.attached != "" {
 		return nil
+	}
+	if in := b.Defaults().Inside; in != "" && in == s.ID {
+		return toast(levelWarn, "you are inside %s; attaching to it would feed it its own output", sessionsName(s))
 	}
 	t.act.attached = s.ID
 	t.pv.close()
@@ -208,14 +215,18 @@ func (t *sessionsTab) actAttachEnded(msg attachedMsg) tea.Cmd {
 	}
 	t.act.attached = ""
 	t.following = ""
-	var cmds []tea.Cmd
-	if said := clean(msg.Said); said != "" {
-		cmds = append(cmds, toast(levelInfo, "%s", said))
+	// One line: an attach that failed says why in its last line, and its
+	// error is mostly that same sentence.
+	var said tea.Cmd
+	switch line := clean(msg.Said); {
+	case msg.Err != nil && line != "":
+		said = toast(levelErr, "%s", line)
+	case msg.Err != nil:
+		said = toast(levelErr, "%s", clean(msg.Err.Error()))
+	case line != "":
+		said = toast(levelInfo, "%s", line)
 	}
-	if msg.Err != nil {
-		cmds = append(cmds, toast(levelErr, "%s", clean(msg.Err.Error())))
-	}
-	return tea.Batch(append(cmds, t.poll())...)
+	return tea.Batch(said, t.poll())
 }
 
 // resume starts a stopped session, or a conversation, again, at this
@@ -266,6 +277,9 @@ func (t *sessionsTab) actResumeConversation(b SessionBackend, c Conversation, ke
 	name := sessionsRowName(sessRow{C: &c})
 	acct, listed := t.actAccount(c)
 	if !listed {
+		if len(t.e.list.Accounts) == 0 {
+			return toast(levelInfo, "the accounts are not read yet; r resumes %s once they are", name)
+		}
 		if c.Account == 0 {
 			return toast(levelWarn, "no claude account keeps its conversations in the shared home; m moves %s to an account", name)
 		}
@@ -280,17 +294,25 @@ func (t *sessionsTab) actResumeConversation(b SessionBackend, c Conversation, ke
 	failed := func(err error) tea.Msg {
 		return sessionsActAnswer{key: key, poll: true, then: []tea.Cmd{sessionsActRefused(name+" was not resumed", err)}}
 	}
+	daemon := func() tea.Cmd {
+		return toast(levelInfo, "started the rota daemon for %s (control socket only; rota serve stop ends it)", clean(store))
+	}
 	return tea.Batch(toast(levelInfo, "resuming %s…", name), t.e.callOr(sessionsActResumeWait, func(ctx context.Context) tea.Msg {
 		got, started, err := b.Create(ctx, n)
 		if err != nil {
-			return failed(err)
+			// A daemon started for it is said even though the session
+			// then did not start: it runs on.
+			msg := failed(err).(sessionsActAnswer)
+			if started {
+				msg.then = append(msg.then, daemon())
+			}
+			return msg
 		}
 		then := []tea.Cmd{func() tea.Msg {
 			return sessionChangedMsg{Session: got, Attach: true, Said: "resumed " + name}
 		}}
 		if started {
-			then = append(then, toast(levelInfo,
-				"started the rota daemon for %s (control socket only; rota serve stop ends it)", clean(store)))
+			then = append(then, daemon())
 		}
 		return sessionsActAnswer{key: key, then: then}
 	}, failed, nil))
@@ -321,12 +343,15 @@ func (t *sessionsTab) actAccount(c Conversation) (wire.Account, bool) {
 }
 
 // sessionsActSpent says why a cannot start a session now, as the Accounts
-// tab says it: dead, out of credit, limited, or over its threshold.
+// tab says it: dead, its login past its end, out of credit, limited, or
+// over its threshold.
 func sessionsActSpent(a wire.Account, now time.Time) (string, bool) {
 	threshold := barsThreshold(a.Threshold)
 	switch {
 	case a.Status == rota.StatusReauth:
 		return "dead", true
+	case !barsTime(a.LoginUntil).IsZero() && !barsTime(a.LoginUntil).After(now):
+		return "login ended", true
 	case barsTime(a.NoCreditUntil).After(now):
 		return "no credit", true
 	case a.Status == rota.StatusLimited:
@@ -348,7 +373,7 @@ func (t *sessionsTab) stop(s client.Session) overlay {
 		failed := func(err error) tea.Msg {
 			return sessionsActAnswer{poll: true, then: []tea.Cmd{sessionsActRefused(name+" was not stopped", err)}}
 		}
-		return e.callOr(sessionsActStopWait, func(ctx context.Context) tea.Msg {
+		return e.callOr(sessionsActShortWait, func(ctx context.Context) tea.Msg {
 			if err := b.Stop(ctx, id); err != nil {
 				return failed(err)
 			}
@@ -370,19 +395,21 @@ func (t *sessionsTab) forget(s client.Session) overlay {
 	case s.Conversation == "":
 		body = "Its record goes."
 	case s.Provider == "claude":
-		body += ", and rota run " + strconv.Itoa(s.Account) + " --resume " + sessionsShort(s.Conversation) + " still resumes it."
+		body += ", and rota run " + strconv.Itoa(s.Account) + " --resume " + clean(s.Conversation) + " still resumes it."
 	default:
 		body += "."
 	}
 	return newConfirm(e, "Forget "+name+"?", body, func() tea.Cmd {
 		failed := func(err error) tea.Msg {
+			// moving: the daemon is resuming it. Any other refusal, a
+			// record it cannot read among them, is said in its words.
 			var no *client.Refusal
-			if errors.As(err, &no) && no.Status == http.StatusConflict {
+			if errors.As(err, &no) && no.Status == http.StatusConflict && no.Reason == "moving" {
 				return sessionsActAnswer{poll: true, then: []tea.Cmd{toast(levelWarn, "%s is being resumed; it was not forgotten", name)}}
 			}
 			return sessionsActAnswer{poll: true, then: []tea.Cmd{sessionsActRefused(name+" was not forgotten", err)}}
 		}
-		return e.callOr(sessionsActStopWait, func(ctx context.Context) tea.Msg {
+		return e.callOr(sessionsActShortWait, func(ctx context.Context) tea.Msg {
 			if err := b.Forget(ctx, id); err != nil {
 				return failed(err)
 			}
@@ -392,11 +419,17 @@ func (t *sessionsTab) forget(s client.Session) overlay {
 }
 
 // copyPath copies the folder s's conversation lives in: its worktree's,
-// else its own.
+// else its own. A path holding what a terminal acts on (a newline, an
+// escape, any control character) or that is not UTF-8 is not copied:
+// pasted into a shell, a newline runs what follows. Any other character,
+// an emoji a folder may be named with among them, is copied as it is.
 func (t *sessionsTab) copyPath(s client.Session) tea.Cmd {
 	path := sessionsFolder(s)
-	if path == "" {
+	switch {
+	case path == "":
 		return nil
+	case !utf8.ValidString(path) || strings.ContainsFunc(path, unicode.IsControl):
+		return toast(levelWarn, "the folder's path holds characters a terminal acts on; it was not copied")
 	}
 	return tea.Batch(copyText(path), toast(levelInfo, "copied %s", clean(path)))
 }
