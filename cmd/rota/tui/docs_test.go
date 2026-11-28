@@ -88,6 +88,8 @@ func TestReferenceDocumentsEveryKey(t *testing.T) {
 		accountsKeys(), accountsActKeys(), askBaseKeys(),
 		editFormKeys(), editAskKeys("yes", "no"),
 		loginKeys(), loginStepKeys(), loginWaitKeys(), loginPageKeys(),
+		sessionsTabKeys(), sessionsFilterKeys(), sessionsNewKeys(), sessionsMoveKeys(),
+		servicesTabKeys(), servicesInviteKeys(),
 	} {
 		keys = append(keys, docsHelp(bs)...)
 	}

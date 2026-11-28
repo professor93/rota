@@ -455,7 +455,7 @@ func (f *sessionsNewForm) done(msg sessionsNewDoneMsg) tea.Cmd {
 	f.starting = false
 	said := ""
 	if msg.started {
-		said = sessionsNewStarted(f.def.Store)
+		said = sessionsStarted(f.def.Store)
 	}
 	if msg.err != nil {
 		f.err = msg.err.Error()
@@ -471,12 +471,4 @@ func (f *sessionsNewForm) done(msg sessionsNewDoneMsg) tea.Cmd {
 	f.closed = true
 	s := msg.s
 	return func() tea.Msg { return sessionChangedMsg{Session: s, Attach: true, Said: said} }
-}
-
-// sessionsNewStarted says a daemon was started for store.
-func sessionsNewStarted(store string) string {
-	if store = clean(store); store != "" {
-		store = " for " + store
-	}
-	return "started the rota daemon" + store + " (control socket only; rota serve stop ends it)"
 }

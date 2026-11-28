@@ -434,3 +434,13 @@ func (t *sessionsTab) click(x, y int) {
 		t.sel = k
 	}
 }
+
+// sessionsStarted says a daemon was started for store, as n, r and m do
+// when none ran: it serves its control socket alone, and rota serve stop
+// ends it.
+func sessionsStarted(store string) string {
+	if store = clean(store); store != "" {
+		store = " for " + store
+	}
+	return "started the rota daemon" + store + " (control socket only; rota serve stop ends it)"
+}

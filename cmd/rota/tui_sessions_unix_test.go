@@ -289,20 +289,20 @@ func TestSSHSessionsTabAttachesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := tsshBare(t, r.srv, 120, 40)
-	// Task 19's header reads `Accounts  Sessions  Ask  Services`.
-	if !strings.Contains(tsshScreen(a.out.String(), 120, 40)[0], "Accounts  Sessions") {
-		tsshQuit(t, a)
-		t.Skip("the Sessions tab is registered by Task 19")
+	shows := func(what, want string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if strings.Contains(strings.Join(tsshScreen(a.out.String(), 120, 40), "\n"), want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never showed %q:\n%s", what, want, strings.Join(tsshScreen(a.out.String(), 120, 40), "\n"))
+			}
+		}
 	}
+	shows("the header", "Accounts  Sessions  Ask  Services")
 	a.typ("2")
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if strings.Contains(strings.Join(tsshScreen(a.out.String(), 120, 40), "\n"), "Live · 1") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Sessions never listed api live:\n%s", strings.Join(tsshScreen(a.out.String(), 120, 40), "\n"))
-		}
-	}
+	shows("Sessions", "Live · 1")
 	a.typ("\r")
 	a.wait("rota: to leave, press Ctrl-\\ then d; the session goes on")
 	a.typ("hi\r")

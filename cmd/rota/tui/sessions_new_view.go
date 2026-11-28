@@ -179,37 +179,7 @@ func sessionsNewSwitch(on bool) string {
 	return "[ ] off"
 }
 
-// text draws a field's text in w columns, cleaned, with the cursor where
-// it stands while the field has focus: the text scrolls so the cursor
-// shows. An empty field without focus reads empty, Faint.
+// text draws a field's text in w columns, as every form's (editInput).
 func (f *sessionsNewForm) text(in *textinput.Model, on bool, w int, empty string) string {
-	th := f.e.th
-	v := clean(in.Value())
-	if !on {
-		if v == "" {
-			return th.Faint.Render(sessionsViewFit(empty, w))
-		}
-		return th.Text.Render(sessionsViewFit(v, w))
-	}
-	runes := []rune(in.Value())
-	at := min(textWidth(clean(string(runes[:min(in.Position(), len(runes))]))), textWidth(v))
-	head, rest := editSplit(v, at)
-	cur, tail := " ", ""
-	if rest != "" {
-		g, _ := ansi.FirstGraphemeCluster(rest, ansi.WcWidth)
-		cur, tail = g, rest[len(g):]
-	}
-	if textWidth(cur) > w {
-		cur, tail = " ", ""
-	}
-	for head != "" && textWidth(head)+textWidth(cur) > w {
-		g, _ := ansi.FirstGraphemeCluster(head, ansi.WcWidth)
-		head = head[len(g):]
-	}
-	if left := w - textWidth(head) - textWidth(cur); left > 0 && tail != "" {
-		tail = sessionsViewFit(tail, left)
-	} else {
-		tail = ""
-	}
-	return th.Text.Render(head) + th.Selected.Render(cur) + th.Text.Render(tail)
+	return editInput(f.e.th, in, on, w, empty)
 }

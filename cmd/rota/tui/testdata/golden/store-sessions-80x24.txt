@@ -1,0 +1,24 @@
+ rota   Accounts  Sessions  Ask  Services                      ● daemon  2 live
+Live · 2 · 1 need you                   refactor
+>  refactor           needs you   #12   needs you: waiting for permission
+   audit              running     #3    Refactoring the parser
+Stopped · 2                             #12 work@example.com · claude
+   fix-tests          interrupted #12   folder /home/me/api
+   old                ended 0     #3    worktree
+Conversations · 2                       /home/me/api/.claude/worktrees/refactor
+   docs pass          claude      #13   · c copies it
+   notes              claude      home  conversation c0ffee11
+                                        started 19:14 (1h 3m)
+                                        keyboard local · 1 watching
+                                        size 120×40
+
+
+
+
+
+
+
+
+
+
+ ⏎ attach  w watch  n new  m move  s stop  c copy folder  ? help  q quit

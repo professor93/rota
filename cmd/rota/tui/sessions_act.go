@@ -295,7 +295,7 @@ func (t *sessionsTab) actResumeConversation(b SessionBackend, c Conversation, ke
 		return sessionsActAnswer{key: key, poll: true, then: []tea.Cmd{sessionsActRefused(name+" was not resumed", err)}}
 	}
 	daemon := func() tea.Cmd {
-		return toast(levelInfo, "started the rota daemon for %s (control socket only; rota serve stop ends it)", clean(store))
+		return toast(levelInfo, "%s", sessionsStarted(store))
 	}
 	return tea.Batch(toast(levelInfo, "resuming %s…", name), t.e.callOr(sessionsActResumeWait, func(ctx context.Context) tea.Msg {
 		got, started, err := b.Create(ctx, n)

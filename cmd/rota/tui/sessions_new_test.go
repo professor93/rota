@@ -363,7 +363,7 @@ func TestARefusalKeepsTheForm(t *testing.T) {
 			t.Errorf("a refusal answered %+v", m)
 		}
 	}
-	if !slices.Contains(toasts, sessionsNewStarted("/s")) {
+	if !slices.Contains(toasts, sessionsStarted("/s")) {
 		t.Errorf("the daemon started for a refused session is not said: %q", toasts)
 	}
 	// Enter again asks again, with what the form still holds.

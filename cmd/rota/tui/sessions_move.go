@@ -338,8 +338,7 @@ func (o *sessionsMove) send(confirm bool) tea.Cmd {
 			}
 			msgs := []tea.Msg{sessionChangedMsg{Session: s, Attach: true, Said: said}}
 			if started {
-				msgs = append(msgs, toastMsg{Text: "started the rota daemon for " + store +
-					" (control socket only; rota serve stop ends it)", Level: levelInfo})
+				msgs = append(msgs, toastMsg{Text: sessionsStarted(store), Level: levelInfo})
 			}
 			return sessionsMoveSaid(o, msgs...)
 		}, failed, nil)

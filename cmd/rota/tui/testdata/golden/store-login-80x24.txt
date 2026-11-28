@@ -1,4 +1,4 @@
- rota   Accounts  Ask                                               ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
  Add an account
 
  Which provider?
@@ -23,7 +23,7 @@
 
  ⏎ choose  ↑/k up  ↓/j down  esc cancel  ? help  q quit
 ----
- rota   Accounts  Ask                                               ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
  Add a claude account
 
  What kind of login?
@@ -48,7 +48,7 @@
 
  ⏎ choose  ↑/k up  ↓/j down  esc cancel  ? help  q quit
 ----
- rota   Accounts  Ask                                               ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
  Add a claude account
 
  Open this and approve access as your claude account:
@@ -73,7 +73,7 @@
 
  ⏎ type it  c copy  w one-time page  x abandon  esc put aside  ? help  q quit
 ----
- rota   Accounts  Ask                                               ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
  Add a claude account
 
  Open this and approve access as your claude account:
@@ -98,7 +98,7 @@
 
  ⏎ send  esc leave the field  ctrl+c quit
 ----
- rota   Accounts  Ask                                               ○ no daemon
+ rota   Accounts  Sessions  Ask  Services                           ○ no daemon
 #   account         5h               7d               reset     state
 1   work@example.…  ▕█████░│░▏  62%  ▕██░░░░│░▏  21%  1h 3m     ok
 2   home@example.…  ▕█░░░░░░░▏  12%  ▕█░░░░░░░▏   7%  4h 10m    ok
