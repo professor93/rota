@@ -64,6 +64,14 @@ func TestResumeArgsNeverReplayAPrompt(t *testing.T) {
 			[]string{"--resume", "c1", "--model", "m"}, 0},
 		{[]string{"--exec", "make test", "-m", "ls", "--prefill", "rm it", "--reply-on-resume", "--deep-link-repo", "o/r"},
 			[]string{"--resume", "c1"}, 0},
+		{[]string{"--prefill-b64", "cm0gaXQ=", "--handle-uri", "claude://x", "--deep-link-origin", "--model", "m"},
+			[]string{"--resume", "c1", "--model", "m"}, 0},
+		{[]string{"--deep-link-last-fetch", "1", "--deep-link-cwd-b64", "L3c="}, []string{"--resume", "c1"}, 0},
+		// What makes the resumed terminal return at once.
+		{[]string{"--bg", "--model", "m"}, []string{"--resume", "c1", "--model", "m"}, 0},
+		{[]string{"--background", "--init-only", "--desktop", "--routine", "nightly", "--effort", "high"},
+			[]string{"--resume", "c1", "--effort", "high"}, 0},
+		{[]string{"--routine=nightly"}, []string{"--resume", "c1"}, 0},
 		// --tmux needs the worktree, which is never carried (M-3).
 		{[]string{"--tmux", "-w", "--model", "m"}, []string{"--resume", "c1", "--model", "m"}, 0},
 		{[]string{"--tmux=classic", "--worktree", "w"}, []string{"--resume", "c1"}, 0},
@@ -316,6 +324,10 @@ func TestResumableMeansStoppedOnAKnownConversation(t *testing.T) {
 		{"a bare --cloud", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--cloud"} })}, false},
 		{"--remote", Record{State: StateInterrupted, Meta: meta(func(m *Meta) { m.Args = []string{"--remote=x"} })}, false},
 		{"a teleport session", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--teleport", "s1"} })}, false},
+		{"--cloud before another flag", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--cloud", "x", "--model", "m"} })}, false},
+		// A conversation ResumeArgs would refuse.
+		{"a conversation that is not an id", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Conversation = "conv-1" })}, false},
+		{"a conversation that reads as a flag", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Conversation = "--rc" })}, false},
 		// The same words where they are not flags, and flags that stay.
 		{"--cloud as a value", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--append-system-prompt", "--cloud"} })}, true},
 		{"--teleport after --", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--", "--teleport", "s1"} })}, true},

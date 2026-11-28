@@ -49,7 +49,11 @@ var (
 //   - what picked the old conversation, forks it or picks another one:
 //     --resume, --continue, --session-id, --fork-session, --from-pr and
 //     --teleport;
-//   - print mode, which would run the session headless and end it;
+//   - print mode, which would run the session headless and end it, and what
+//     makes the resumed terminal return at once: --bg and --background
+//     (the session goes on in the background), --init-only (runs the init
+//     hooks, then exits), --desktop (hands it to the desktop app) and
+//     --routine with its value;
 //   - a worktree, which the conversation's own folder decides, and --tmux,
 //     which Claude Code refuses without one;
 //   - what starts other work, or runs or puts back what the person once
@@ -60,7 +64,8 @@ var (
 //     input box).
 var resumeDrop = setOf(
 	"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr", "--teleport",
-	"--print", "-p", "--worktree", "-w", "--tmux",
+	"--print", "-p", "--bg", "--background", "--init-only", "--desktop", "--routine",
+	"--worktree", "-w", "--tmux",
 	"--cloud", "--remote", "--exec", "-m", "--rewind-files", "--reply-on-resume",
 	"--prefill", "--prefill-b64", "--handle-uri", "--deep-link-repo", "--deep-link-last-fetch",
 	"--deep-link-cwd-b64", "--deep-link-origin",
@@ -155,7 +160,9 @@ func resumeWalk(stored []string, flag func(name string, words []string, keep boo
 		if !known {
 			// Unknown: it goes, and so does a word after it that could be
 			// its value, so that nothing is left for a value flag Claude Code
-			// knows and rota does not to take.
+			// knows and rota does not to take. That word would go as a
+			// positional all the same, with the same count; taking it here
+			// only says why.
 			dropped++
 			if i+1 < len(stored) && !strings.HasPrefix(stored[i+1], "-") {
 				i++

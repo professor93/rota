@@ -309,7 +309,7 @@ func TestListShowsHeldSessionsOnlyWhenThereAreSome(t *testing.T) {
 	plantRecord(t, terminals, holdwire.Meta{ID: live, Name: "api", Kind: holdwire.KindAccount, Account: 1,
 		Provider: "claude", Cwd: "/src/api", Started: now, HolderPID: os.Getpid()}, true)
 	plantRecord(t, terminals, holdwire.Meta{ID: old, Name: "old", Kind: holdwire.KindAccount, Account: 1,
-		Provider: "claude", Cwd: "/src/old", Started: now.Add(-time.Hour), Conversation: "conv-1"}, false)
+		Provider: "claude", Cwd: "/src/old", Started: now.Add(-time.Hour), Conversation: "c0ffee01"}, false)
 
 	out, errb, code = call(t, "list", "--short", "--sessions")
 	rows := regexp.MustCompile(`(?m)^Held sessions:\n  ● api +#1 a@x +claude +running +/src/api +a1b2c3d4\n  ○ old +#1 a@x +claude +interrupted +/src/old +0f0e0d0c$`)
@@ -357,7 +357,7 @@ func TestListShowsHeldSessionsOnlyWhenThereAreSome(t *testing.T) {
 		t.Fatalf("the live one: %+v", h)
 	}
 	if s.ID != old || s.State != "interrupted" || s.Status != "stopped" || s.Ended == nil || s.Exit == nil || *s.Exit != -1 ||
-		!s.Resumable || s.Conversation != "conv-1" || s.Attachable {
+		!s.Resumable || s.Conversation != "c0ffee01" || s.Attachable {
 		t.Fatalf("the interrupted one: %+v", s)
 	}
 }
