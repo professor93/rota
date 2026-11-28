@@ -7038,7 +7038,11 @@ not a rule about it.
 `Pick` reads only what the caller already holds — it makes no network call,
 because deciding which account to spend must not depend on a provider being
 reachable. Refresh the quotas you want it to see first; `rotation.Choose`
-does exactly that, honouring the five-minute cache.
+does exactly that, honouring the five-minute cache. When it chooses (an id of
+0), a caller whose ctx is done before `Choose` begins, or while it reads
+usage, is handed no account, only ctx's error, so nothing is started for
+nobody; a refresh already sent is still waited for and saved first, as the
+store always does (see below). An account named by id is only looked up.
 
 Writing a different rule means importing `rota/lib` and ignoring
 `rota/rotation` — nothing in the SDK will argue.

@@ -196,6 +196,15 @@ func Next(accounts []*rota.Account) int {
 // threshold is then passed by too (see spentOn), and so is one whose own
 // catalog does not list the model, while another's does. Nothing else
 // carries one, and a choice without one is the one described above.
+//
+// When the rotation chooses, a caller that has gone by the time it would
+// answer — ctx done before Choose began, or while usage was read — is handed
+// no account, only ctx's error, so that nothing is started for nobody. A
+// refresh under way when ctx was done is still waited for first, as Refresh
+// always waits for one (see Refresh): the provider's answer is the only copy
+// of the token that replaced the one it presented, and it is saved and
+// written into the home before Choose returns. An account named by id is
+// only looked up, and is handed back whatever ctx says.
 func Choose(ctx context.Context, st *store.Store, id int) (*rota.Account, error) {
 	if id != 0 {
 		a := st.Find(id)
@@ -206,6 +215,9 @@ func Choose(ctx context.Context, st *store.Store, id int) (*rota.Account, error)
 	}
 	if queue := Queue(st.Accounts); len(queue) > 0 {
 		st.Refresh(store.WithCaller(ctx, "choose"), false, queue...)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return pickIdle(st, askmodel.From(ctx))
 }
