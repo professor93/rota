@@ -110,8 +110,11 @@ type editForm struct {
 	e    *env
 	keys editFormBindings
 	acct wire.Account
-	// local says the principal is this machine's own, the one the server
-	// takes a change of Remote Control from.
+	// local says the principal is this machine's own. Only then does the
+	// form change Remote Control. The API takes the change from any control
+	// user, since a control user may switch it from the page and it applies
+	// at the account's next launch. Signed in by key over SSH, the TUI
+	// leaves the row read-only by choice.
 	local bool
 	rows  []editRow
 	at    int

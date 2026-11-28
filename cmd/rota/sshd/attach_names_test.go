@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/attach"
 	"github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/internal/share"
 )
@@ -52,14 +53,14 @@ func TestTheWayBackNeedsNoQuoting(t *testing.T) {
 // A plain word is one a shell leaves as it is and words reads back whole.
 func TestAWayBackIsPlain(t *testing.T) {
 	for _, w := range []string{"api", "web-2.0_x@y:z,w/v%u+t=s", "0123456789abcdef", "a=b"} {
-		if !attachPlain(w) {
+		if !attach.ShellSafe(w) {
 			t.Errorf("%q is not plain", w)
 		}
 	}
 	// =api is zsh's path of the command api.
 	for _, w := range []string{"", "=api", "my api", "it's", `say"hi"`, `a\b`, "$HOME", "a;b", "a|b", "a&b", "*", "~x",
 		"a`b`", "(x)", "<x>", "a#b", "a!b", "a?b", "[x]", "{x}", "a\tb", "a\nb", "café", "\x1b[2J"} {
-		if attachPlain(w) {
+		if attach.ShellSafe(w) {
 			t.Errorf("%q is plain", w)
 		}
 	}
@@ -132,8 +133,8 @@ func TestANameFindsOnlyWhatThisServerStarted(t *testing.T) {
 		{client.Session{Kind: "shared"}, false},
 		{client.Session{}, false},
 	} {
-		if got := attachNamed(x.s); got != x.named {
-			t.Errorf("attachNamed(%+v) = %v", x.s, got)
+		if got := attach.Named(x.s); got != x.named {
+			t.Errorf("attach.Named(%+v) = %v", x.s, got)
 		}
 	}
 	for _, x := range []struct {

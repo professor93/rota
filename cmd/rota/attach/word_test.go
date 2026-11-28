@@ -28,6 +28,35 @@ func TestWordQuotesOrUsesTheID(t *testing.T) {
 	}
 }
 
+// TestSSHWordIsTypedAsItIs: the way back over SSH is typed after `ssh -t
+// host attach`, where the person's shell takes any quotes off and ssh joins
+// the words with spaces. So a name a shell would change, one zsh reads as a
+// command's path, and the label of a terminal no name finds are each given
+// as the session's id; a plain name of a held session or of a terminal the
+// server started is given as it is.
+func TestSSHWordIsTypedAsItIs(t *testing.T) {
+	const id = "4f2a9c1e00000001"
+	held := func(name string) client.Session { return client.Session{ID: id, Name: name, State: "live"} }
+	for _, c := range []struct {
+		s    client.Session
+		want string
+	}{
+		{held("api"), "api"},
+		{held("fix login bug"), id},
+		{held("=api"), id},
+		{held("it's"), id},
+		{held("café"), id},
+		{client.Session{ID: id, Name: "api", Kind: "account"}, "api"},
+		{client.Session{ID: id, Name: "sh", Kind: "shell"}, "sh"},
+		{client.Session{ID: id, Name: "api", Kind: "shared"}, id},
+		{held(""), id},
+	} {
+		if got := SSHWord(c.s, Word(c.s)); got != c.want {
+			t.Errorf("SSHWord(%+v) = %q, want %q", c.s, got, c.want)
+		}
+	}
+}
+
 // TestKeyNames: a chord key is named as a person types it.
 func TestKeyNames(t *testing.T) {
 	for _, c := range []struct {

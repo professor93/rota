@@ -2939,7 +2939,7 @@ ssh -p 2222 me@desk list                      # every session
 ssh -t -p 2222 me@desk attach api             # this terminal on it
 ssh -t -p 2222 me@desk watch api              # ...to look only
 ssh -t -p 2222 me@desk new --label job -- --model sonnet
-ssh -p 2222 me@desk                           # the list and the commands
+ssh -p 2222 me@desk                           # the TUI, as the key's user
 ```
 
 rota has an SSH server of its own, on `golang.org/x/crypto/ssh` with nothing
@@ -3065,9 +3065,11 @@ either, *rota over ssh takes a command line of at most 4096 bytes*, exit
   and `remote_control` are taken over the control socket alone, so there
   is no Remote Control over SSH. A watch sign-in starts nothing: *this
   sign-in may only watch; nothing here can be changed from it*, exit `1`.
-- **A bare `ssh`**, with no command, prints `list`'s lines, a blank line
-  and the commands, and exits `0`, or `1` when the sessions could not be
-  listed. The TUI goes there, in a later beta.
+- **A bare `ssh`**, with no command, on a terminal, `ssh -p 2222 me@desk`,
+  opens the same TUI bare `rota` opens, allowed what the key's user may do
+  and no more; with no terminal it prints `list`'s lines, a blank line and
+  the commands, and exits `0`, or `1` when the sessions could not be
+  listed.
 
 **The host key.** The server proves itself with an ed25519 key, the only
 kind it signs with. Empty `host_key` is `<store>/ssh_host_ed25519_key`,
