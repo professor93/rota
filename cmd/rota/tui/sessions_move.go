@@ -1,9 +1,9 @@
 package tui
 
 // m in the Sessions tab (Task 14): the picker that moves a chat to another
-// account of its kind, the confirm it asks in the server's words (R6),
-// and the offer of m when a live session's account crosses its limit
-// (R31).
+// account of its kind, and the confirm it asks in the server's words (R6).
+// The offer of m when an account crosses its limit is in
+// sessions_move_offer.go.
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -71,10 +72,30 @@ type sessionsMove struct {
 	// what is being moved where while a move is out.
 	ask    overlay
 	moving string
+	// leg is where a session's first, unconfirmed Move stands, which esc
+	// and that Move's command settle between them (sessionsMoveOut…).
+	leg atomic.Int32
+	// noted is the account whose cost note the last View drew whole: a
+	// conversation moves only there (R12). top is the first account row
+	// the list drew.
+	noted, top int
 	// refused is a row that is not claude's: opening it says so and
-	// closes it. gone is its session no longer listed.
+	// closes it. gone is its session no longer listed, missed how many
+	// polls in a row have left it out.
 	refused, gone, closed bool
+	missed                int
 }
+
+// Where a session's unconfirmed Move stands: none out; out; given up on
+// by esc, so a confirm it is answered with is said in a toast; or
+// answered with a confirm the picker is about to ask, which esc then
+// waits for.
+const (
+	sessionsMoveNone int32 = iota
+	sessionsMoveOut
+	sessionsMoveLeft
+	sessionsMoveAsked
+)
 
 // newMovePicker is m's picker for r: the account to move r's chat to. On
 // a row that is not claude's it says only Claude Code sessions move, and
@@ -154,7 +175,9 @@ func (o *sessionsMove) arm() {
 	k, picking := &o.keys, o.picking()
 	k.Up.SetEnabled(picking)
 	k.Down.SetEnabled(picking)
-	k.Move.SetEnabled(picking && o.sel != 0)
+	// A conversation moves only once its cost has been drawn whole for
+	// the account chosen.
+	k.Move.SetEnabled(picking && o.sel != 0 && (o.row.C == nil || o.noted == o.sel))
 	k.Close.SetEnabled(!o.gone)
 	k.Done.SetEnabled(o.gone)
 	if o.moving != "" {
@@ -179,6 +202,7 @@ func (o *sessionsMove) Update(msg tea.Msg) (overlay, tea.Cmd) {
 			return o, nil
 		}
 		o.moving = ""
+		o.leg.Store(sessionsMoveNone)
 		if msg.ask == nil || o.gone {
 			o.closed = true
 			return o, nil
@@ -186,7 +210,7 @@ func (o *sessionsMove) Update(msg tea.Msg) (overlay, tea.Cmd) {
 		// The server's words, and none of the TUI's (R6).
 		o.ask = newConfirm(o.e, "Move "+o.name+"?", msg.ask.Message, func() tea.Cmd { return o.send(true) })
 	case sessionsMsg:
-		o.polled(msg)
+		return o, o.polled(msg)
 	case listingMsg:
 		if o.picking() {
 			o.settle()
@@ -197,20 +221,46 @@ func (o *sessionsMove) Update(msg tea.Msg) (overlay, tea.Cmd) {
 	return o, nil
 }
 
-// polled hears a poll: a session no longer listed, or a daemon no longer
-// running, is gone, and the picker or the confirm says so. While a move is
-// out the session may be briefly unlisted, so it is not judged then.
-func (o *sessionsMove) polled(msg sessionsMsg) {
-	if o.row.S == nil || o.gone || o.moving != "" {
-		return
+// polled hears a poll. A session left out of more polls in a row than the
+// tab keeps it through (sessionsWantPolls), or a daemon no longer running
+// as long, is gone, and the picker or the confirm says so; listed again,
+// the picker is back. A session listed on another account or in another
+// state (moved, resumed or ended elsewhere) closes a confirm asked about
+// it as it was, and the picker otherwise follows it. While a move is out
+// the session may be briefly unlisted, so it is not judged then.
+func (o *sessionsMove) polled(msg sessionsMsg) tea.Cmd {
+	if o.row.S == nil || o.moving != "" {
+		return nil
 	}
-	id := o.row.S.ID
+	var listed *client.Session
 	switch {
 	case errors.Is(msg.Err, client.ErrNoDaemon):
-	case msg.Err != nil, slices.ContainsFunc(msg.List, func(s client.Session) bool { return s.ID == id }):
-		return
+	case msg.Err != nil:
+		return nil
+	default:
+		if i := slices.IndexFunc(msg.List, func(s client.Session) bool { return s.ID == o.row.S.ID }); i >= 0 {
+			s := msg.List[i]
+			listed = &s
+		}
 	}
-	o.gone, o.ask = true, nil
+	if listed == nil {
+		if o.missed++; o.missed > sessionsWantPolls {
+			o.gone, o.ask = true, nil
+		}
+		return nil
+	}
+	o.missed, o.gone = 0, false
+	was := *o.row.S
+	if listed.Account == was.Account && listed.State == was.State && sessionsLive(*listed) == sessionsLive(was) {
+		return nil
+	}
+	if o.ask != nil {
+		o.ask, o.closed = nil, true
+		return toast(levelWarn, "%s changed; m asks again", o.name)
+	}
+	o.row.S, o.own = listed, listed.Account
+	o.settle()
+	return nil
 }
 
 func (o *sessionsMove) key(msg tea.KeyPressMsg) tea.Cmd {
@@ -227,8 +277,19 @@ func (o *sessionsMove) key(msg tea.KeyPressMsg) tea.Cmd {
 	o.arm()
 	k := &o.keys
 	switch {
-	case key.Matches(msg, k.Done), key.Matches(msg, k.Close):
+	case key.Matches(msg, k.Done):
 		o.closed = true
+	case key.Matches(msg, k.Close):
+		// An unconfirmed Move already answered with a confirm is about to
+		// be asked here, so esc waits for it; one still out is given up
+		// on, and its command says how it ended.
+		switch o.leg.Load() {
+		case sessionsMoveAsked:
+		case sessionsMoveOut:
+			o.closed = o.leg.CompareAndSwap(sessionsMoveOut, sessionsMoveLeft)
+		default:
+			o.closed = true
+		}
 	case key.Matches(msg, k.Up):
 		o.step(-1)
 	case key.Matches(msg, k.Down):
@@ -259,6 +320,11 @@ func (o *sessionsMove) send(confirm bool) tea.Cmd {
 	id, name, cols, rows := o.to.ID, o.name, o.e.width, o.e.height
 	said := "moved " + name + " to " + to
 	failed := func(err error) tea.Msg {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The server finishes a move it has begun (R27).
+			return sessionsMoveSaid(o, toastMsg{Text: "the move of " + name +
+				" is still running on the server; it shows in the list when done", Level: levelWarn})
+		}
 		return sessionsMoveSaid(o, toastMsg{Text: name + " was not moved: " + err.Error(), Level: levelErr})
 	}
 	if c := o.row.C; c != nil {
@@ -278,12 +344,20 @@ func (o *sessionsMove) send(confirm bool) tea.Cmd {
 		}, failed, nil)
 	}
 	sid := o.row.S.ID
+	if !confirm {
+		o.leg.Store(sessionsMoveOut)
+	}
 	return o.e.callOr(sessionsMoveWait, func(ctx context.Context) tea.Msg {
 		s, err := b.Move(ctx, sid, id, confirm, cols, rows)
 		var no *client.Refusal
 		switch {
 		case !confirm && errors.As(err, &no) && no.Reason == "confirm":
-			return sessionsMoveMsg{o: o, ask: no}
+			if o.leg.CompareAndSwap(sessionsMoveOut, sessionsMoveAsked) {
+				return sessionsMoveMsg{o: o, ask: no}
+			}
+			// Esc gave the picker up first: nothing was moved, and
+			// nothing is sent until m asks again.
+			return sessionsMoveSaid(o, toastMsg{Text: name + " was not moved: " + no.Message + "; m asks again", Level: levelWarn})
 		case err != nil:
 			return failed(err)
 		}
@@ -309,32 +383,58 @@ func (o *sessionsMove) View(w, h int) string {
 	case o.ask != nil:
 		return o.ask.View(w, h)
 	}
-	lines := append(editWrap(th.Title, "Move "+o.name+" to another account", w-1), "")
-	at := len(lines)
-	choices := o.choices()
-	if len(choices) == 0 {
-		lines = append(lines, th.Muted.Render(sessionsViewFit("no other "+clean(o.provider)+" account", w)))
-	} else {
-		cols := sessionsMoveLayout(w)
-		lines = append(lines, th.Muted.Render(sessionsMoveHeader(cols)))
-		now := o.e.now()
-		for _, a := range choices {
-			if a.ID == o.sel {
-				at = len(lines)
-			}
-			lines = append(lines, o.line(cols, a, a.ID == o.sel, now))
-		}
-	}
-	switch {
-	case o.moving != "":
-		lines = append(lines, "", th.Muted.Render(sessionsViewFit(o.moving, w)))
-	case o.row.C != nil && o.sel != 0:
+	o.noted = 0
+	top := append(editWrap(th.Title, "Move "+o.name+" to another account", w-1), "")
+	if o.row.C != nil && o.sel != 0 && o.moving == "" {
 		// The TUI cannot tell organizations apart, so it says the thinking
-		// cost itself before a conversation moves (R12).
+		// cost itself before a conversation moves (R12). It is drawn above
+		// the list, which alone scrolls, and ⏎ waits until it is drawn
+		// whole.
 		say := "rota cannot tell whether #" + strconv.Itoa(o.sel) + " is in the same organization: " + holdwire.MoveThinking
-		lines = append(append(lines, ""), editWrap(th.Warn, say, w-1)...)
+		top = append(top, editWrap(th.Warn, say, w-1)...)
+		if len(top) <= h {
+			o.noted = o.sel
+		}
+		top = append(top, "")
 	}
-	return editCut(lines, h, at, at)
+	var tail []string
+	if o.moving != "" {
+		tail = []string{"", th.Muted.Render(sessionsViewFit(o.moving, w))}
+	}
+	lines := slices.Concat(top, o.list(w, h-len(top)-len(tail)), tail)
+	return editCut(lines, h, 0, 0)
+}
+
+// list is the accounts under their header in at most room lines, scrolled
+// so the chosen one is drawn.
+func (o *sessionsMove) list(w, room int) []string {
+	th := o.e.th
+	choices := o.choices()
+	switch {
+	case room <= 0:
+		return nil
+	case len(choices) == 0:
+		return []string{th.Muted.Render(sessionsViewFit("no other "+clean(o.provider)+" account", w))}
+	}
+	cols := sessionsMoveLayout(w)
+	out := []string{th.Muted.Render(sessionsMoveHeader(cols))}
+	n := min(room-1, len(choices))
+	if n <= 0 {
+		return out
+	}
+	i := max(slices.IndexFunc(choices, func(a wire.Account) bool { return a.ID == o.sel }), 0)
+	if i < o.top {
+		o.top = i
+	}
+	if i >= o.top+n {
+		o.top = i - n + 1
+	}
+	o.top = min(max(o.top, 0), len(choices)-n)
+	now := o.e.now()
+	for _, a := range choices[o.top : o.top+n] {
+		out = append(out, o.line(cols, a, a.ID == o.sel, now))
+	}
+	return out
 }
 
 // line is one account's row in the picker, every cell its column's width:
@@ -430,50 +530,4 @@ func sessionsMoveHeader(cols []col) string {
 		}
 	}
 	return strings.TrimRight(strings.Join(cells, strings.Repeat(" ", ladderGap)), " ")
-}
-
-// sessionsMoveOver is an account whose deciding window (R9) is at or over
-// its threshold.
-func sessionsMoveOver(a wire.Account) bool {
-	w, ok := deciding(a)
-	return ok && level(w.Percent, a.Threshold) == lvOver
-}
-
-// offerMoves offers m once for each account that went from below its
-// threshold to at or over it between two listings while a live session m
-// can move runs on it (R31), and marks it over. An account back below, or
-// gone, is unmarked, and offers again when it next crosses. A watch
-// principal, who cannot move anything, is marked but offered nothing.
-func (t *sessionsTab) offerMoves(before, after Listing) tea.Cmd {
-	var cmds []tea.Cmd
-	for id := range t.over {
-		if !slices.ContainsFunc(after.Accounts, func(a wire.Account) bool { return a.ID == id }) {
-			delete(t.over, id)
-		}
-	}
-	for _, a := range after.Accounts {
-		if !sessionsMoveOver(a) {
-			delete(t.over, a.ID)
-			continue
-		}
-		i := slices.IndexFunc(before.Accounts, func(b wire.Account) bool { return b.ID == a.ID })
-		if t.over[a.ID] || i < 0 || sessionsMoveOver(before.Accounts[i]) {
-			continue
-		}
-		var names []string
-		for _, s := range t.list {
-			if s.Account == a.ID && sessionsLive(s) && sessionsMoves(sessRow{S: &s}) {
-				names = append(names, sessionsName(s))
-			}
-		}
-		if len(names) == 0 {
-			continue
-		}
-		t.over[a.ID] = true
-		if t.e.control() {
-			cmds = append(cmds, toast(levelWarn, "#%d %s is over its %d%%: m moves %s to another account",
-				a.ID, accountsLabel(a), barsThreshold(a.Threshold), strings.Join(names, " or ")))
-		}
-	}
-	return tea.Batch(cmds...)
 }

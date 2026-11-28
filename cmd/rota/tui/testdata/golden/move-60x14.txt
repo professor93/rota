@@ -1,0 +1,14 @@
+Move docs pass to another account
+
+rota cannot tell whether #27 is in the same organization:
+Claude Code keeps Claude's earlier thinking to the
+organization it was written in with Sonnet 5.5, Haiku 5.5
+and Fable 5.2, not with Opus 5.5, so with those models that
+thinking is not used there, and Claude Code says the next
+responses may be slower and use more tokens.
+
+    account                 5h               state
+    #24 a24@example.com     ▕█░░░░░│░▏  10%  ok
+    #25 a25@example.com     ▕█░░░░░│░▏  10%  ok
+    #26 a26@example.com     ▕█░░░░░│░▏  10%  ok
+>   #27 a27@example.com     ▕█░░░░░│░▏  10%  ok
