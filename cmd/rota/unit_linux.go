@@ -129,7 +129,7 @@ func writeUnit(exe, store string, env []string, again bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, []byte(systemdUnit(exe, store, env)), 0o644); err != nil {
+	if err := writeUnitFile(path, []byte(systemdUnit(exe, store, env)), env); err != nil {
 		return "", err
 	}
 	name, _ := unitName(store)

@@ -271,6 +271,12 @@ func newUnitRig(t *testing.T) *unitRig {
 	shortHome(t)
 	unitHome(t, true)
 	t.Setenv("ROTA_TOKEN", rigSecret)
+	// An install carries the proxy and CA variables it finds, which a
+	// machine behind a proxy has; a test sets the ones it means.
+	for _, k := range carriedVars {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
 	store := os.Getenv("ROTA_HOME")
 	return &unitRig{
 		store:     store,
@@ -1150,6 +1156,79 @@ func TestTheUnitCarriesThePersonsClaudeDirectory(t *testing.T) {
 		if strings.Contains(string(raw), mirror) {
 			t.Fatalf("ROTA_CLAUDE_HOME=%q (set %v), ROTA_ACCOUNT_ID=%q: the account's mirror reached the unit", c.home, c.set, c.account)
 		}
+	}
+}
+
+// An install behind a proxy or a private CA carries those variables, as
+// the installing shell had them, into the unit, which only its owner can
+// read since a proxy URL can hold a password, and says one line naming
+// them, never their values. With none set it says nothing of them and the
+// file is as open as before, also after an install that carried some.
+func TestInstallCarriesTheProxyAndSaysTheNamesOnly(t *testing.T) {
+	r := newUnitRig(t)
+	exe, err := invokedAs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := func() os.FileMode {
+		fi, err := os.Stat(r.want.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	if _, errb, code := call(t, "serve", "install"); code != 0 {
+		t.Fatalf("install: exit %d %q", code, errb)
+	}
+	open := mode()
+	if open&0o044 == 0 {
+		t.Fatalf("a unit that carries nothing is %v, not as open as before", open)
+	}
+	r.checkUnit(t, exe)
+
+	const secret = "pr0xy-s3cret"
+	t.Setenv("HTTPS_PROXY", "http://user:"+secret+"@proxy.corp:3128")
+	t.Setenv("no_proxy", "")
+	t.Setenv("NODE_EXTRA_CA_CERTS", "/etc/corp ca.pem")
+	out, errb, code := call(t, "serve", "install")
+	if code != 0 {
+		t.Fatalf("install: exit %d %q", code, errb)
+	}
+	wantOut := fmt.Sprintf("rota daemon reinstalled for %s and restarted: %s\n", r.store, r.want.path) +
+		"carried from this environment into the unit, which only you can read: HTTPS_PROXY, no_proxy, NODE_EXTRA_CA_CERTS\n"
+	if out != wantOut {
+		t.Fatalf("install said %q, want %q", out, wantOut)
+	}
+	if strings.Contains(out+errb, secret) || strings.Contains(out+errb, "corp ca") {
+		t.Fatalf("a value was said: %q %q", out, errb)
+	}
+	if got := mode(); got != 0o600 {
+		t.Fatalf("a unit that carries a proxy is %v, want 0600", got)
+	}
+	env := []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CONFIG_DIR=" + os.Getenv("CLAUDE_CONFIG_DIR"), "HTTPS_PROXY=http://user:" + secret + "@proxy.corp:3128", "no_proxy=", "NODE_EXTRA_CA_CERTS=/etc/corp ca.pem"}
+	raw, err := os.ReadFile(r.want.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), r.textWith(exe, env); got != want {
+		t.Fatalf("unit:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(string(raw), secret) || strings.Contains(string(raw), rigSecret) {
+		t.Fatalf("the unit does not carry the proxy, or carries ROTA_TOKEN:\n%s", raw)
+	}
+
+	// Nothing carried now: no line, the content as it was before, and the
+	// mode left as the last install made it.
+	for _, k := range carriedVars {
+		os.Unsetenv(k)
+	}
+	out, _, code = call(t, "serve", "install")
+	if code != 0 || out != fmt.Sprintf("rota daemon reinstalled for %s and restarted: %s\n", r.store, r.want.path) {
+		t.Fatalf("install with none: exit %d %q", code, out)
+	}
+	r.checkUnit(t, exe)
+	if got := mode(); got != 0o600 {
+		t.Fatalf("mode after an install that carries nothing = %v, want it left", got)
 	}
 }
 
