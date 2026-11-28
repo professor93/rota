@@ -1,0 +1,24 @@
+ rota   Sessions                                                    ○ no daemon
+New session
+
+  > account        ( ) auto (now #12 work@example.com)
+                   (*) #12 work@example.com · claude
+                   ( ) #3 cdx@example.com · codex · busy: held by session audit
+                   ( ) #13 home@example.com · claude
+    folder         /home/me/api
+                   It starts with the environment of the rota daemon on devbox,
+                   not your shell's.
+    name           none
+    worktree       [ ] off
+                   Claude Code makes a git worktree for the session; files git
+                   ignores, such as .env, are not in it.
+    remote control [ ] off
+
+    start
+
+
+
+
+
+
+ ⏎ next  ←/→ account  tab next  ⇧tab back  esc cancel  ? help  q quit
