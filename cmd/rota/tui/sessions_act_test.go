@@ -681,9 +681,9 @@ func TestASessionThatEndsAtOnceIsSaid(t *testing.T) {
 	} {
 		run(t, host, sessionsMsg{List: sessionsFixture()})
 		sessionsSelect(t, s, "fix-tests")
-		_, seen := run(t, host, press("r")...)
+		run(t, host, press("r")...)
 		run(t, host, attachedMsg{ID: "t-fix"})
-		_, seen = run(t, host, sessionsMsg{List: c.list})
+		_, seen := run(t, host, sessionsMsg{List: c.list})
 		if got := sessionsActToasts(seen); !slices.Equal(got, c.want) {
 			t.Errorf("%s: said %q, not %q", c.name, got, c.want)
 		}

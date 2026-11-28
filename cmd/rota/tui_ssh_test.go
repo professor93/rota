@@ -30,6 +30,14 @@ import (
 // makes one, reaching an API served in this process as the person a key
 // would sign in.
 
+// sshTUI is sshTUIFor's TUI for a daemon with no roots, on the store this
+// process names, as the tests open it. It drops daemonStore's error, since
+// a test's store is always named.
+func sshTUI(ctx context.Context, s sshd.TUISession) error {
+	home, terminals, _ := daemonStore()
+	return sshTUIIn(ctx, s, false, home, terminals)
+}
+
 // tsshMe and tsshEye are the two people: one who may control, one who may
 // only watch. Neither is "local": a sign-in by key never is.
 var (

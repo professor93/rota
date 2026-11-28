@@ -426,14 +426,14 @@ func TestCleaningTakesASequenceOutWhole(t *testing.T) {
 		"a\u009b2Jb":           "a b",
 		"a\nb\tc\rd":           "a b c d",
 		"a\xffb":               "a b",
-		"a​b":                  "a b",
+		"a\u200bb":             "a b",
 		"plain words, é and ü": "plain words, é and ü",
 		"ends\x1b":             "ends ",
 		"a\x1b(Bb":             "a b",
 		"a\x1b%Gb":             "a b",
 		"a\x9b1mb":             "a b",
 		"a\x1b\x1b[1mb":        "a  b",
-		"a‍b‌c":                "a‍b‌c",
+		"a\u200db\u200cc":      "a\u200db\u200cc",
 	}
 	for in, want := range cases {
 		if got := tuiServicesClean(in); got != want {
@@ -463,8 +463,8 @@ func TestTheAuditTailLeavesNoKey(t *testing.T) {
 	log.Info("terminal shared", "label", "\x1b(B"+key)
 	log.Info("terminal shared", "label", "\x9b1m"+key)
 	log.Info("terminal shared", "label", "\x1b%G"+key)
-	log.Info("terminal shared", "label", "‍"+key)
-	log.Info("terminal shared", "label", "x‌"+key)
+	log.Info("terminal shared", "label", "\u200d"+key)
+	log.Info("terminal shared", "label", "x\u200c"+key)
 	log.Info("terminal shared", "label", "\x1b("+key)
 	log.Info("terminal shared", "label", "\x1b\x1b[1m"+key)
 	if err := f.Close(); err != nil {
@@ -507,8 +507,8 @@ func TestEveryShapeBeforeAKeyIsTakenOut(t *testing.T) {
 		"ESC ESC":        "\x1b\x1b[1m",
 		"ESC unfinished": "\x1b(",
 		"ESC é":          "\x1bé",
-		"ZWJ":            "‍",
-		"ZWNJ":           "x‌",
+		"ZWJ":            "\u200d",
+		"ZWNJ":           "x\u200c",
 		"quote":          `"`,
 		"backslash":      `\`,
 		"letter":         "x",

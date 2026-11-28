@@ -15,6 +15,9 @@ import (
 	"rsc.io/qr"
 )
 
+// qrRows is qrRowsAt at level M, as the tests draw a code.
+func qrRows(text string) []string { return qrRowsAt(text, qr.M) }
+
 // qrModules reads rows back into modules, true where a module is light: the
 // top and the bottom half of each cell.
 func qrModules(t *testing.T, rows []string) [][]bool {

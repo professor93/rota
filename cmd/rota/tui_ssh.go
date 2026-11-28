@@ -23,7 +23,7 @@ import (
 // SSH is started with.
 var sshStartTUI = tui.Run
 
-// sshTUI is a bare `ssh host` on a terminal (sshd.Options.TUI): the TUI
+// sshTUIFor is a bare `ssh host` on a terminal (sshd.Options.TUI): the TUI
 // bare rota opens, on the person's channel, answered by the API in the
 // daemon as the person the key signed in. So it is allowed what that
 // person's role allows and no more, and the TUI reads the role from the
@@ -39,20 +39,11 @@ var sshStartTUI = tui.Run
 // (sshTUIBackends). A login put aside and never finished is said on the
 // way out, with where it is finished.
 //
-// The SSH server is handed sshTUIFor, told its store. sshTUI is that TUI
-// for a daemon with no roots, on the store this process names: a seam the
-// tests open directly, never the server. It drops daemonStore's error,
-// since a test's store is always named.
-func sshTUI(ctx context.Context, s sshd.TUISession) error {
-	home, terminals, _ := daemonStore()
-	return sshTUIIn(ctx, s, false, home, terminals)
-}
-
-// sshTUIFor is the TUI of the daemon whose store is home, with its
-// terminals folder, as sshOptions hands it to the SSH server. A daemon that
-// confines its runs to roots ([runs] roots) sends no folder of its own for
-// an Ask, nor for a new session, and the API runs it in the first root,
-// where it would refuse the home.
+// It is the TUI of the daemon whose store is home, with its terminals
+// folder, as sshOptions hands it to the SSH server. A daemon that confines
+// its runs to roots ([runs] roots) sends no folder of its own for an Ask,
+// nor for a new session, and the API runs it in the first root, where it
+// would refuse the home.
 func sshTUIFor(roots []string, home, terminals string) func(ctx context.Context, s sshd.TUISession) error {
 	confined := len(roots) > 0
 	return func(ctx context.Context, s sshd.TUISession) error {
@@ -60,8 +51,8 @@ func sshTUIFor(roots []string, home, terminals string) func(ctx context.Context,
 	}
 }
 
-// sshTUIIn is sshTUI on the store at store, its Ask and its new sessions
-// sending no folder of their own when confined.
+// sshTUIIn is sshTUIFor's TUI on the store at store, its Ask and its new
+// sessions sending no folder of their own when confined.
 func sshTUIIn(ctx context.Context, s sshd.TUISession, confined bool, store, terminals string) error {
 	host, _ := os.Hostname()
 	home := ""

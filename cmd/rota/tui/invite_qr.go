@@ -25,14 +25,11 @@ const (
 // bottom module is light: [top][bottom].
 var qrHalves = [2][2]rune{{' ', '▄'}, {'▀', '█'}}
 
-// qrRows is text as a QR code at level M, drawn in rows of block characters,
-// or none where it does not fit version 10. A light module is the drawn
-// half and a dark one the blank half, so qrPaint's white on black, or a
-// dark background where there is no colour, reads the right way round.
-// The half cell below the last module row is left blank.
-func qrRows(text string) []string { return qrRowsAt(text, qr.M) }
-
-// qrRowsAt is qrRows at level l.
+// qrRowsAt is text as a QR code at level l, drawn in rows of block
+// characters, or none where it does not fit version 10. A light module is
+// the drawn half and a dark one the blank half, so qrPaint's white on
+// black, or a dark background where there is no colour, reads the right
+// way round. The half cell below the last module row is left blank.
 func qrRowsAt(text string, l qr.Level) []string {
 	code, err := qr.Encode(text, l)
 	if err != nil || code.Size > qrLargest {
