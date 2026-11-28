@@ -433,21 +433,29 @@ func (s *Server) watchAccounts(next accountsLook) {
 // are named as every event names a session (eventName), each cut to
 // accountSessionName bytes.
 func (s *Server) accountRunsOn(id int) string {
-	var on []*termSession
+	// Each read under its own mu, its name with it: a live move changes
+	// both the account a session is on and its folder.
+	type running struct {
+		ts   *termSession
+		name string
+	}
+	var on []running
 	for _, ts := range s.everyTerminal() {
-		if ts.account == id && !ts.over() {
-			on = append(on, ts)
+		ts.mu.Lock()
+		if ts.account == id && !ts.ended {
+			on = append(on, running{ts, ts.eventName()})
 		}
+		ts.mu.Unlock()
 	}
 	if len(on) == 0 {
 		return ""
 	}
-	slices.SortFunc(on, func(a, b *termSession) int {
-		return cmp.Or(a.started.Compare(b.started), strings.Compare(a.id, b.id))
+	slices.SortFunc(on, func(a, b running) int {
+		return cmp.Or(a.ts.started.Compare(b.ts.started), strings.Compare(a.ts.id, b.ts.id))
 	})
 	names := make([]string, 0, accountSessionsNamed)
-	for _, ts := range on[:min(len(on), accountSessionsNamed)] {
-		names = append(names, cleanEventString(ts.eventName(), accountSessionName))
+	for _, r := range on[:min(len(on), accountSessionsNamed)] {
+		names = append(names, cleanEventString(r.name, accountSessionName))
 	}
 	switch more := len(on) - len(names); {
 	case len(on) == 1:

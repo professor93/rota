@@ -58,17 +58,21 @@ type presence struct {
 // or in its own words when text is "". Every path that lists a new running
 // session calls it once, after listing it and before it runs; why is "", or
 // whyResumed or whyMoved. A session taken up from a daemon before is no new
-// session, and never comes here.
+// session, and never comes here. What it says of the session is read under
+// ts.mu, since a live move changes its account and its folder.
 func (s *Server) sessionStarted(ts *termSession, by, why, text string) {
+	ts.mu.Lock()
 	if text == "" {
 		text = ts.startedWords(by, why)
 	}
-	s.emit(events.Event{Type: events.SessionStarted, Account: ts.account, Session: ts.id,
-		Name: ts.eventName(), Reason: why, Text: text})
+	e := events.Event{Type: events.SessionStarted, Account: ts.account, Session: ts.id,
+		Name: ts.eventName(), Reason: why, Text: text}
+	ts.mu.Unlock()
+	s.emit(e)
 }
 
 // startedWords is what session.started says when it is given no words:
-// "started by alice on work@x.com (claude) in app".
+// "started by alice on work@x.com (claude) in app". Called with ts.mu held.
 func (ts *termSession) startedWords(by, why string) string {
 	on, in := ts.accountWords(), ""
 	if f := ts.folder(); f != "" {
@@ -113,16 +117,13 @@ func (ts *termSession) endingAs(why, text string) {
 	ts.endWhy, ts.endText = why, text
 }
 
-// sessionEnded says ts has ended with code, why and after how long. finish
-// calls it once, after the session reads ended. Nobody is said to leave a
-// session that has ended, so the viewers' timers go with it.
-//
-// The reason is the one endingAs gave; else interrupted, for a holder that
-// went without its CLI's exit; else stopped, for one somebody stopped; else
-// exited. A session never said to have started (unsaid) ends unsaid too.
+// sessionEnded says ts has ended with code, why and after how long
+// (sayEnded), unless that was said already. finish calls it once, after the
+// session reads ended. Nobody is said to leave a session that has ended, so
+// the viewers' timers go with it.
 func (ts *termSession) sessionEnded(code int) {
+	ts.sayEnded(code)
 	ts.mu.Lock()
-	why, text, by, idle, unsaid := ts.endWhy, ts.endText, ts.stoppedBy, ts.stoppedIdle, ts.unsaid
 	for _, p := range ts.present {
 		if p.timer != nil {
 			p.timer.Stop()
@@ -130,12 +131,27 @@ func (ts *termSession) sessionEnded(code int) {
 	}
 	ts.present = nil
 	ts.mu.Unlock()
-	if unsaid {
+}
+
+// sayEnded says this life of ts has ended with code, why and after how long,
+// once, and leaves who is attached as it is: a live move says its CLI ended
+// on the account it leaves, and its viewers stay through it (takeOver).
+//
+// The reason is the one endingAs gave; else interrupted, for a holder that
+// went without its CLI's exit; else stopped, for one somebody stopped; else
+// exited. A session never said to have started (unsaid) ends unsaid too.
+func (ts *termSession) sayEnded(code int) {
+	interrupted := ts.interrupted()
+	ts.mu.Lock()
+	if ts.unsaid || ts.endSaid {
+		ts.mu.Unlock()
 		return
 	}
+	ts.endSaid = true
+	why, text, by, idle := ts.endWhy, ts.endText, ts.stoppedBy, ts.stoppedIdle
 	if why == "" {
 		switch {
-		case ts.interrupted():
+		case interrupted:
 			why = whyInterrupted
 		case by != "" || idle:
 			why = whyStopped
@@ -149,14 +165,16 @@ func (ts *termSession) sessionEnded(code int) {
 	if text == "" {
 		text = ts.endedWords(why, by, idle, code, ts.s.now().Sub(ts.started))
 	}
-	ts.s.emit(events.Event{Type: events.SessionEnded, Account: ts.account, Session: ts.id,
-		Name: ts.eventName(), Reason: why, Exit: &code, Text: text})
+	e := events.Event{Type: events.SessionEnded, Account: ts.account, Session: ts.id,
+		Name: ts.eventName(), Reason: why, Exit: &code, Text: text}
+	ts.mu.Unlock()
+	ts.s.emit(e)
 }
 
 // interrupted reports whether ts is a held session whose holder went away
 // without its CLI's exit.
 func (ts *termSession) interrupted() bool {
-	h, ok := ts.back.(*heldTerm)
+	h, ok := ts.far().(*heldTerm)
 	if !ok {
 		return false
 	}
@@ -316,21 +334,22 @@ func (s *Server) tokensEnded(now time.Time) {
 		ts.mu.Lock()
 		due := !ts.tokenSaid && !ts.ended && !ts.left && ts.hardEnd() &&
 			!ts.tokenUntil.IsZero() && !now.Before(ts.tokenUntil)
-		if due {
-			ts.tokenSaid = true
-		}
-		ts.mu.Unlock()
 		if !due {
+			ts.mu.Unlock()
 			continue
 		}
+		ts.tokenSaid = true
+		// Read with the rest, under ts.mu: a live move changes them all.
 		at := ts.tokenUntil.UTC().Format("15:04") + " UTC"
 		what := "the token it was started with ended at " + at
 		if rota.Flavor(ts.provider) == "claude" && !ts.onToken {
 			what = "its login ended at " + at
 		}
-		s.emit(events.Event{Type: events.AccountDead, Account: ts.account, Session: ts.id,
+		e := events.Event{Type: events.AccountDead, Account: ts.account, Session: ts.id,
 			Name: ts.accountName(), Reason: "token",
-			Text: "can no longer be reached from " + ts.eventName() + ": " + what})
+			Text: "can no longer be reached from " + ts.eventName() + ": " + what}
+		ts.mu.Unlock()
+		s.emit(e)
 	}
 }
 
@@ -338,7 +357,8 @@ func (s *Server) tokensEnded(now time.Time) {
 // get past by itself: any claude session's, on a token (which Claude Code
 // never replaces in a running process) or on the stored login (whose end is
 // the login's), and a session on a long-lived token. An adopted session's
-// flavor is from its record, so a claude one is said too.
+// flavor is from its record, so a claude one is said too. Called with ts.mu
+// held.
 func (ts *termSession) hardEnd() bool {
 	return rota.Flavor(ts.provider) == "claude" || ts.longToken
 }
@@ -395,7 +415,8 @@ func tokenInEnv(env []string) bool {
 /* ------------------------------------------------------------- words --- */
 
 // accountWords is the account a session runs on, as its start says it:
-// "work@x.com (claude)", and "" for none.
+// "work@x.com (claude)", and "" for none. Called with ts.mu held, as are
+// accountName and folder.
 func (ts *termSession) accountWords() string {
 	if ts.account == 0 && ts.label == "" {
 		return ""

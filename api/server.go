@@ -618,21 +618,23 @@ func (s *Server) lookAtHeld() {
 	}
 }
 
-// heldAccounts is the accounts of the held sessions still running.
+// heldAccounts is the accounts of the held sessions still running, each
+// read under its session's mu (far, on), since a live move changes both.
 func (s *Server) heldAccounts() []int {
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
 	var ids []int
 	for _, ts := range s.terms {
-		h, held := ts.back.(*heldTerm)
-		if !held || ts.account == 0 {
+		h, held := ts.far().(*heldTerm)
+		account, _, _ := ts.on()
+		if !held || account == 0 {
 			continue
 		}
 		h.mu.Lock()
 		live := h.state == heldLive
 		h.mu.Unlock()
 		if live {
-			ids = append(ids, ts.account)
+			ids = append(ids, account)
 		}
 	}
 	slices.Sort(ids)
