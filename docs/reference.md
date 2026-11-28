@@ -3208,23 +3208,25 @@ conversation lives; a folder that is gone is refused, naming it, and
 conversation's folder is copied whole.
 
 Claude Code keeps files beside a claude transcript, in a folder named for
-the conversation: its subagents' transcripts and the tool results it
-stored. When rota copies, extends or finishes a claude transcript on the
-account resuming it, or finds that account's own transcript already the
-newest, it brings that folder too. It adds the files the account lacks,
-and finishes a file the account holds the start of, a log to its last
-complete line, taking each from the copy it used, or from another holding
-the same conversation or a start of it, never from a fork. It never follows
-a link, and reads and writes nothing outside the two folders. One resume
-brings at most 5,000 files or 1 GiB; what it leaves, or cannot bring, is
-said through the store's warnings — *conversation <id> came to <account>
-without 2 of the files kept beside it: …*, each with why, such as
-*subagents/agent-1.jsonl changed while it was copied*, and *conversation
-<id> came to <account> without 40 more of the files kept beside it, past
-what one resume brings; a later resume brings them* — and a later resume
-brings it. The transcript's copy never fails because of them. This is a
-change in what the SDK's `sessions.CopyForResume` does, with the same
-signature.
+the conversation: its subagents' transcripts and the tool results it stored.
+When rota copies, extends or finishes a claude transcript on the account
+resuming it, or finds that account's own transcript already the newest, it
+brings that folder too. It adds the files the account lacks, and finishes a
+file the account holds the start of, a log to its last complete line, taking
+each from the copy it used, or from another holding the same conversation or
+a start of it, never from a fork. It never follows a link, and reads and
+writes nothing outside the two folders. One resume brings at most 5,000
+files or 1 GiB, and a later resume brings the files past that; a file larger
+than one resume brings, or one that can never be read, is left out. What it
+leaves is said through the store's warnings: *conversation <id> came to
+<account> without 2 of the files kept beside it: …*, each with why, such as
+*subagents/agent-1.jsonl changed while it was copied*; *conversation <id>
+came to <account> without 1 of the files kept beside it, each larger than
+one resume brings; they are left out*; and *conversation <id> came to
+<account> without 40 more of the files kept beside it, past what one resume
+brings; a later resume brings them*. The transcript's copy never fails
+because of them. This is a change in what the SDK's `sessions.CopyForResume`
+does, with the same signature.
 
 The session keeps its id, its name and its arguments as they were stored,
 but they are never replayed as they are. They are rebuilt: `--resume` and
