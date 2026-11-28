@@ -1,0 +1,457 @@
+//go:build linux || darwin
+
+package tui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/professor93/rota/api"
+	"github.com/professor93/rota/cmd/rota/client"
+	"github.com/professor93/rota/internal/fakecli"
+)
+
+/* ------------------------------------------------------------- the rigs --- */
+
+// sessionsClientDials is a Dial that hands out one client and keeps every
+// start it was asked with, and says it started the daemon when asked to.
+type sessionsClientDials struct {
+	c   *client.Client
+	err error
+
+	mu     sync.Mutex
+	starts []bool
+}
+
+func (d *sessionsClientDials) dial(start bool) (*client.Client, bool, error) {
+	d.mu.Lock()
+	d.starts = append(d.starts, start)
+	d.mu.Unlock()
+	if d.err != nil {
+		return nil, false, d.err
+	}
+	return d.c, start, nil
+}
+
+func (d *sessionsClientDials) asked() []bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]bool(nil), d.starts...)
+}
+
+// sessionsClientRig is a real in-process server with the terminal group
+// on, reached as this machine's own user, over a store whose one claude
+// account runs the tty fake and keeps its conversations in a home of its
+// own (conversations).
+type sessionsClientRig struct {
+	b             SessionBackend
+	dials         *sessionsClientDials
+	conversations string
+}
+
+func sessionsClientServe(t *testing.T) *sessionsClientRig {
+	t.Helper()
+	// Short, rather than t.TempDir: the store may hold a unix socket.
+	home, err := os.MkdirTemp("", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	work, err := os.MkdirTemp("", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(work) })
+	conv := t.TempDir()
+	doc, _ := json.Marshal(map[string]any{"accounts": []map[string]any{{"id": 1, "provider": "claude", "email": "a@x",
+		"config_dir": conv, "token": map[string]string{"accessToken": "t"}}}})
+	if err := os.WriteFile(filepath.Join(home, "accounts.json"), doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROTA_HOME", home)
+	bin := t.TempDir()
+	fakecli.Install(t, bin, "claude", fakecli.Spec{Tty: true})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	srv, err := api.New(api.Options{Token: "x", Dir: home, Roots: []string{work}, RefreshEvery: -1,
+		Routes: &api.Routes{API: true, WebSocket: true, Terminal: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	c, stop := client.InProcess(srv.LocalHandler(&api.Principal{Name: "local", Role: api.RoleControl, Via: "local"}))
+	t.Cleanup(stop)
+	d := &sessionsClientDials{c: c}
+	b := NewSessions(SessionsConfig{API: c.HTTP(), Dial: d.dial})
+	return &sessionsClientRig{b: b, dials: d, conversations: conv}
+}
+
+// sessionsClientCall is one request the recording handler took.
+type sessionsClientCall struct {
+	Method, Path string
+	Body         map[string]any
+}
+
+// sessionsClientRecorder answers every request as the daemon would, with a
+// session's description, and keeps what it was asked.
+type sessionsClientRecorder struct {
+	mu    sync.Mutex
+	calls []sessionsClientCall
+}
+
+func (rec *sessionsClientRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	var body map[string]any
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			body = map[string]any{"unreadable": string(raw)}
+		}
+	}
+	rec.mu.Lock()
+	rec.calls = append(rec.calls, sessionsClientCall{r.Method, r.URL.RequestURI(), body})
+	rec.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/terminals":
+		io.WriteString(w, `{"terminals":[]}`)
+	case r.Method == http.MethodDelete || body["forget"] == true:
+		io.WriteString(w, `{"ok":true}`)
+	default:
+		io.WriteString(w, `{"id":"0123456789abcdef","name":"api","state":"live","kind":"claude"}`)
+	}
+}
+
+func (rec *sessionsClientRecorder) took() []sessionsClientCall {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return append([]sessionsClientCall(nil), rec.calls...)
+}
+
+// sessionsClientRecording is a backend whose daemon is rec, with env as
+// its Env (nil sends none), and the attach it was asked for kept in made.
+func sessionsClientRecording(t *testing.T, env func() []string) (SessionBackend, *sessionsClientRecorder, *sessionsClientDials, *[]string) {
+	t.Helper()
+	rec := &sessionsClientRecorder{}
+	c, stop := client.InProcess(rec)
+	t.Cleanup(stop)
+	d := &sessionsClientDials{c: c}
+	var made []string
+	b := NewSessions(SessionsConfig{Dial: d.dial, Env: env, Attach: func(got *client.Client, id string, watch bool) Attachment {
+		if got != c {
+			t.Errorf("Attach was handed another client than Dial's")
+		}
+		w := ""
+		if watch {
+			w = ",watch"
+		}
+		made = append(made, id+w)
+		return &fakeAttachment{}
+	}})
+	return b, rec, d, &made
+}
+
+func sessionsClientJSON(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+/* ------------------------------------------------------------ the tests --- */
+
+func TestSessionsListsWhatTheDaemonHolds(t *testing.T) {
+	// A server-run terminal is named by its label: the name a held one
+	// takes from its CLI is the holder's, which these have none of.
+	r := sessionsClientServe(t)
+	ctx := context.Background()
+	made := map[string]string{}
+	for _, label := range []string{"api", "web"} {
+		s, started, err := r.b.Create(ctx, NewSession{Account: 1, Label: label, Cols: 80, Rows: 24})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !started {
+			t.Fatalf("the rig's Dial starts a daemon when asked, and Create did not say so")
+		}
+		made[s.ID] = label
+	}
+	list, err := r.b.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, s := range list {
+		got[s.ID] = s.Label
+	}
+	if !reflect.DeepEqual(got, made) {
+		t.Fatalf("listed %v, made %v", got, made)
+	}
+}
+
+func TestNoDaemonIsAnAnswer(t *testing.T) {
+	d := &sessionsClientDials{err: client.ErrNoDaemon}
+	b := NewSessions(SessionsConfig{Dial: d.dial, Attach: func(*client.Client, string, bool) Attachment {
+		t.Error("an attach was made with no daemon")
+		return nil
+	}})
+	ctx := context.Background()
+	if _, err := b.Sessions(ctx); !errors.Is(err, client.ErrNoDaemon) {
+		t.Fatalf("Sessions: %v", err)
+	}
+	_, err1 := b.Resume(ctx, "x", 80, 24)
+	_, err2 := b.Move(ctx, "x", 2, true, 80, 24)
+	err3 := b.Forget(ctx, "x")
+	err4 := b.Stop(ctx, "x")
+	w, err5 := b.Watch(ctx, "x")
+	a, err6 := b.Attach("x", false)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6} {
+		if !errors.Is(err, client.ErrNoDaemon) {
+			t.Errorf("call %d: %v", i+1, err)
+		}
+	}
+	if w != nil || a != nil {
+		t.Fatalf("no daemon, yet a watch %v or an attach %v", w, a)
+	}
+	for _, start := range d.asked() {
+		if start {
+			t.Fatalf("a daemon was asked to start by something other than Create: %v", d.asked())
+		}
+	}
+	// Nor does a backend with no Dial at all reach anything.
+	if _, err := NewSessions(SessionsConfig{}).Sessions(ctx); !errors.Is(err, client.ErrNoDaemon) {
+		t.Fatalf("no Dial: %v", err)
+	}
+}
+
+func TestCreateStartsTheDaemonOnlyForASession(t *testing.T) {
+	b, _, d, made := sessionsClientRecording(t, nil)
+	ctx := context.Background()
+	s, started, err := b.Create(ctx, NewSession{Cols: 80, Rows: 24})
+	if err != nil || !started || s.ID != "0123456789abcdef" {
+		t.Fatalf("Create: %+v %v %v", s, started, err)
+	}
+	if got := d.asked(); !reflect.DeepEqual(got, []bool{true}) {
+		t.Fatalf("Create dialled %v", got)
+	}
+	if _, err := b.Sessions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Resume(ctx, "0123456789abcdef", 80, 24); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Move(ctx, "0123456789abcdef", 2, false, 80, 24); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Forget(ctx, "0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(ctx, "0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := b.Attach("0123456789abcdef", true); err != nil || a == nil {
+		t.Fatalf("Attach: %v %v", a, err)
+	}
+	if got := d.asked(); !reflect.DeepEqual(got, []bool{true, false, false, false, false, false, false}) {
+		t.Fatalf("only Create may start a daemon; dialled %v", got)
+	}
+	if !reflect.DeepEqual(*made, []string{"0123456789abcdef,watch"}) {
+		t.Fatalf("attaches made: %v", *made)
+	}
+}
+
+func TestANewSessionCarriesWhatWasChosen(t *testing.T) {
+	b, rec, _, _ := sessionsClientRecording(t, func() []string { return []string{"PATH=/bin", "LANG=C"} })
+	ctx := context.Background()
+	n := NewSession{Account: 12, Cwd: "/w", Label: "api", Resume: "c1", Worktree: true, RemoteControl: true, Cols: 100, Rows: 30}
+	if _, _, err := b.Create(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionsClientJSON(t, `{"account":12,"args":["--worktree"],"cwd":"/w","cols":100,"rows":30,"label":"api",
+		"env":["PATH=/bin","LANG=C"],"resume":"c1","remote_control":true}`)
+	calls := rec.took()
+	if len(calls) != 1 || calls[0].Method != "POST" || calls[0].Path != "/v1/terminals" || !reflect.DeepEqual(calls[0].Body, want) {
+		t.Fatalf("sent %+v, want POST /v1/terminals %v", calls, want)
+	}
+
+	// With no Env, no environment; with nothing chosen, nothing said.
+	b, rec, _, _ = sessionsClientRecording(t, nil)
+	if _, _, err := b.Create(ctx, NewSession{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rec.took(); len(calls) != 1 || len(calls[0].Body) != 0 {
+		t.Fatalf("an empty NewSession sent %+v", calls)
+	}
+	if _, _, err := b.Create(ctx, NewSession{Account: 3, Cols: 90, Rows: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.took()[1].Body; !reflect.DeepEqual(got, sessionsClientJSON(t, `{"account":3,"cols":90,"rows":20}`)) {
+		t.Fatalf("sent %v", got)
+	}
+}
+
+func TestChangesArePATCHes(t *testing.T) {
+	ctx := context.Background()
+	const id = "0123456789abcdef"
+	b, rec, _, _ := sessionsClientRecording(t, func() []string { return []string{"PATH=/bin"} })
+	if s, err := b.Resume(ctx, id, 100, 30); err != nil || s.ID != id {
+		t.Fatalf("Resume: %+v %v", s, err)
+	}
+	if _, err := b.Move(ctx, id, 13, true, 90, 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Move(ctx, id, 13, false, 90, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Forget(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	want := []sessionsClientCall{
+		{"PATCH", "/v1/terminals/" + id, sessionsClientJSON(t, `{"resume":true,"cols":100,"rows":30,"env":["PATH=/bin"]}`)},
+		{"PATCH", "/v1/terminals/" + id, sessionsClientJSON(t, `{"account":13,"confirm":true,"cols":90,"rows":20,"env":["PATH=/bin"]}`)},
+		{"PATCH", "/v1/terminals/" + id, sessionsClientJSON(t, `{"account":13,"cols":90,"rows":20,"env":["PATH=/bin"]}`)},
+		{"PATCH", "/v1/terminals/" + id, sessionsClientJSON(t, `{"forget":true}`)},
+		{"DELETE", "/v1/terminals/" + id, nil},
+	}
+	if got := rec.took(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent\n%+v\nwant\n%+v", got, want)
+	}
+
+	// With no Env, a resume sends none.
+	b, rec, _, _ = sessionsClientRecording(t, nil)
+	if _, err := b.Resume(ctx, id, 100, 30); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.took()[0].Body; !reflect.DeepEqual(got, sessionsClientJSON(t, `{"resume":true,"cols":100,"rows":30}`)) {
+		t.Fatalf("sent %v", got)
+	}
+}
+
+func TestWatchStreamsTheTerminal(t *testing.T) {
+	r := sessionsClientServe(t)
+	ctx := context.Background()
+	s, _, err := r.b.Create(ctx, NewSession{Account: 1, Cols: 90, Rows: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := r.b.Watch(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ts.Close()
+	if h := ts.Hello(); h.ID != s.ID || h.Cols != 90 || h.Rows != 20 {
+		t.Fatalf("hello %+v, want %s at 90x20", h, s.ID)
+	}
+	if got := r.dials.asked(); !reflect.DeepEqual(got, []bool{true, false}) {
+		t.Fatalf("dialled %v", got)
+	}
+	var out strings.Builder
+	done := make(chan error, 1)
+	go func() {
+		for {
+			f, err := ts.Next()
+			if err != nil {
+				done <- err
+				return
+			}
+			out.Write(f.Output)
+			if strings.Contains(out.String(), "ready 90x20") {
+				done <- nil
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Next ended before the terminal's output: %v (%q)", err, out.String())
+		}
+	case <-time.After(10 * time.Second):
+		ts.Close()
+		<-done
+		t.Fatalf("no output within 10s: %q", out.String())
+	}
+}
+
+func TestConversationsComeFromTheListing(t *testing.T) {
+	r := sessionsClientServe(t)
+	const id = "abcdef12-3456-7890-abcd-ef1234567890"
+	project := filepath.Join(r.conversations, "projects", "-w-api")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := `{"type":"user","cwd":"/w/api","sessionId":"` + id + `","message":{"role":"user","content":"hi"}}` + "\n" +
+		`{"type":"ai-title","aiTitle":"store mirror names","sessionId":"` + id + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(project, id+".jsonl"), []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := r.b.Conversations(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("listed %+v", list)
+	}
+	c := list[0]
+	if c.ID != id || c.Name != "store mirror names" || c.Dir != "/w/api" || c.Account != 1 || c.Provider != "claude" ||
+		c.Label != "a@x" || c.Shared || c.At.IsZero() {
+		t.Fatalf("listed %+v", c)
+	}
+	if got := r.dials.asked(); len(got) != 0 {
+		t.Fatalf("the conversations are the accounts', not the daemon's, and it was dialled %v", got)
+	}
+
+	// With no API there is nothing to ask, and nothing on the network is.
+	if _, err := NewSessions(SessionsConfig{}).Conversations(context.Background()); err == nil {
+		t.Fatal("conversations with no API")
+	}
+}
+
+func TestACallEndsWithItsContext(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	b := NewSessions(SessionsConfig{Dial: func(bool) (*client.Client, bool, error) {
+		<-release
+		return nil, false, client.ErrNoDaemon
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := b.Sessions(ctx)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Sessions: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Sessions outlived its context")
+	}
+	if _, _, err := b.Create(ctx, NewSession{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Create after its context: %v", err)
+	}
+}
+
+func TestDefaultsAreWhatWasGiven(t *testing.T) {
+	def := Defaults{Cwd: "/w", Host: "h", Store: "/s", OwnEnv: true, RemoteControl: true}
+	if got := NewSessions(SessionsConfig{Defaults: def}).Defaults(); got != def {
+		t.Fatalf("%+v", got)
+	}
+}
