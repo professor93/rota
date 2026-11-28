@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -97,20 +98,26 @@ func (f *editForm) row(i, w int) []string {
 	return out
 }
 
-// input draws a field's text in w columns, cleaned as everything drawn is,
-// with the cursor where it stands while the field has focus: the text
-// scrolls so the cursor shows.
+// input draws a field's text in w columns (editInput), an empty one
+// without focus as what leaving it empty means.
 func (f *editForm) input(r *editRow, on bool, w int) string {
-	th := f.e.th
-	v := clean(r.in.Value())
+	return editInput(f.e.th, &r.in, on, w, editEmpty[r.field])
+}
+
+// editInput draws in's text in w columns, cleaned as everything drawn is,
+// with the cursor where it stands while the field has focus: the text
+// scrolls so the cursor shows. An empty field without focus reads empty,
+// Faint. Every form's fields are drawn by it: e's and n's.
+func editInput(th Theme, in *textinput.Model, on bool, w int, empty string) string {
+	v := clean(in.Value())
 	if !on {
 		if v == "" {
-			return th.Faint.Render(accountsViewLine(editEmpty[r.field], w))
+			return th.Faint.Render(accountsViewLine(empty, w))
 		}
 		return th.Text.Render(accountsViewLine(v, w))
 	}
-	runes := []rune(r.in.Value())
-	at := min(textWidth(clean(string(runes[:min(r.in.Position(), len(runes))]))), textWidth(v))
+	runes := []rune(in.Value())
+	at := min(textWidth(clean(string(runes[:min(in.Position(), len(runes))]))), textWidth(v))
 	head, rest := editSplit(v, at)
 	cur, tail := " ", ""
 	if rest != "" {
@@ -125,7 +132,7 @@ func (f *editForm) input(r *editRow, on bool, w int) string {
 		head = head[len(g):]
 	}
 	if left := w - textWidth(head) - textWidth(cur); left > 0 && tail != "" {
-		tail = strings.TrimRight(fit(tail, left), " ")
+		tail = accountsViewLine(tail, left)
 	} else {
 		tail = ""
 	}
