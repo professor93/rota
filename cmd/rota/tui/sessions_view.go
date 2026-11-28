@@ -258,7 +258,7 @@ func (t *sessionsTab) accountCell(r sessRow, w int) string {
 		case kind == "shell":
 			return sessionsViewCell(th.Muted, "shell", w)
 		case r.C != nil && r.C.Shared:
-			return sessionsViewCell(th.Muted, sessionsViewWord([]string{"shared", "shrd"}, w), w)
+			return sessionsViewCell(th.Muted, sessionsViewWord([]string{"shared", "home"}, w), w)
 		}
 		return strings.Repeat(" ", max(w, 0))
 	}
