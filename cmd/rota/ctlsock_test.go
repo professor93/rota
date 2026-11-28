@@ -263,6 +263,15 @@ func TestCtlHandlerChoosesByTheConnection(t *testing.T) {
 			t.Errorf("%s is answered %d, want %d", c.what, got, c.want)
 		}
 	}
+	// An attach that would loop is refused before either principal is
+	// asked (ctlLoops): here, one made inside the session it is to.
+	inside := context.WithValue(may(false), ctlInsideKey{}, func() string { return "00000000000000c7" })
+	r := httptest.NewRequest("GET", "/v1/terminals/00000000000000c7/ws", nil).WithContext(inside)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "you are inside 00000000000000c7; attaching to it would feed it its own output") {
+		t.Errorf("an attach inside the session it is to is answered %d %q, want the loop's 409", w.Code, w.Body)
+	}
 }
 
 // A file left at ctl.sock by a daemon that crashed — a plain file, or a
