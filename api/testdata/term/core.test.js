@@ -33,7 +33,7 @@ const foreign = { id: 'h-foreign', kind: 'account', label: '', cwd: '/src', star
     'made by rota 9.0.0, which this rota cannot attach to; stop it, or attach with that version',
     'a foreign holder says which rota made it: ' + tp.termWhyNot({ attachable: false, made_by: '9.0.0' }));
   assert(tp.termWhyNot({ attachable: false, ended: true, state: 'interrupted' }) ===
-    'this session has stopped: interrupted; its screen is not kept',
+    'interrupted: its holder went away; its screen is not kept',
     'a stopped one says how it stopped: ' + tp.termWhyNot({ attachable: false, ended: true, state: 'interrupted' }));
   assert(tp.termWhyNot({ attachable: false }) === 'this session cannot be attached to here', 'and anything else says so');
 

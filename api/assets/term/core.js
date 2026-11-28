@@ -85,7 +85,7 @@ function termWhyNot(d) {
   if (d.made_by) return `made by rota ${d.made_by}, which this rota cannot attach to; stop it, or attach with that version`;
   // One on its way back is said as the server refuses an attach to it.
   if (d.state === "resuming") return "this session is being resumed";
-  if (d.ended) return `this session has stopped: ${termEnding(d)}; its screen is not kept`;
+  if (d.ended) return `${termEnding(d)}; its screen is not kept`;
   return "this session cannot be attached to here";
 }
 
@@ -469,7 +469,8 @@ const termStateText = () => ({
   connecting: "connecting…",
   live: "live",
   reconnecting: "reconnecting in " + termWait + "s",
-  ended: termEnded === null ? "ended" : "ended, code " + termEnded,
+  // A held session ends in the TUI's words, as termEnding says them.
+  ended: termEnded === null ? "ended" : (termHeld ? "ended, exit " : "ended, code ") + termEnded,
   stopped: "stopped",
 }[termStatus] || termStatus);
 const termStatePill = () => ({ live: " ok", connecting: " busy", reconnecting: " busy", ended: " bad", stopped: " bad" }[termStatus] || "");

@@ -31,9 +31,10 @@ function termName(t) {
 }
 
 // The words and tones of a session's status. Stopped is said apart, since a
-// held session stops and a terminal that is not held ends. This table and
-// the next have no prototype, so a status the server never sends, such as
-// "constructor", finds nothing rather than something of Object's.
+// held session says how it stopped and a terminal that is not held ends.
+// This table and the next have no prototype, so a status the server never
+// sends, such as "constructor", finds nothing rather than something of
+// Object's.
 const TERM_STATUS = {
   __proto__: null,
   running: { word: "running", tone: "ok" },
@@ -55,11 +56,19 @@ function termStatusOf(t) {
     return { key: t.ended ? "stopped" : "resuming", word: "resuming", tone: "faint" };
   }
   if (t.ended || t.status === "stopped") {
-    return { key: "stopped", word: t.held ? "stopped" : "ended", tone: "faint" };
+    return { key: "stopped", word: t.held ? termStoppedWord(t) : "ended", tone: "faint" };
   }
   const key = t.status || "running";
   const known = TERM_STATUS[key] || { word: key, tone: "muted" };
   return { key, word: known.word, tone: known.tone };
+}
+
+// A held session that has stopped is said in the words of the TUI's
+// Sessions tab, so one session reads the same on a phone and in a terminal:
+// termStoppedWord is its chip there, and termEnding its line of details.
+function termStoppedWord(t) {
+  if (t.state === "interrupted" || t.state === "broken") return t.state;
+  return typeof t.exit === "number" ? "ended " + t.exit : "ended";
 }
 
 // termEnding is how a session ended, in words.
@@ -68,8 +77,9 @@ function termEnding(t) {
   // rota holding it stopped answering.
   if (t.lost) return t.ending || "the sharing process went away";
   if (t.state === "resuming") return "resuming";
-  if (t.state === "interrupted") return "interrupted";
-  if (t.state === "broken") return "its record cannot be read";
+  if (t.state === "interrupted") return "interrupted: its holder went away";
+  if (t.state === "broken") return "broken: its record cannot be read";
+  if (t.held) return typeof t.exit === "number" ? "ended, exit " + t.exit : "ended";
   return `ended, code ${t.exit}`;
 }
 

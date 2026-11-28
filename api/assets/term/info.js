@@ -51,8 +51,7 @@ function renderTermInfo() {
     d.kind === "shared" && d.pid ? row("Its process", String(d.pid)) : null,
     row("Recording", d.recording ? "on" : "off"),
     termLapse(d.token_until, row),
-    ended ? row("Ended", d.held ? termEnding(d)
-      : d.lost ? (d.ending || "the sharing process went away") : "exited, code " + termEnded) : null,
+    ended ? row("Ended", d.held || d.lost ? termEnding(d) : "exited, code " + termEnded) : null,
     d.made_by ? row("Made by", "rota " + d.made_by) : null,
     termLink(d, ended, row),
   ])];

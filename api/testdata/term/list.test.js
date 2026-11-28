@@ -77,8 +77,10 @@ const WANT = ['t-new3', HEX, 't-live2', 't-done', 't-int'];
   const named = findAll(row(HEX), e => e.tagName === 'B')[0];
   assert(named && named.textContent === HEX, 'a session with no name or label is called by its id');
   const int = text('t-int');
-  assert(int.includes('night run') && int.includes('stopped') && int.includes('interrupted · 2h'),
-    'an interrupted one says it stopped, how, and when: ' + int);
+  const intChip = findAll(row('t-int'), e => e.classList && e.classList.contains('st'))[0];
+  assert(intChip && intChip.textContent === 'interrupted', 'an interrupted one says so in its chip: ' + (intChip && intChip.textContent));
+  assert(int.includes('night run') && int.includes('interrupted: its holder went away · 2h'),
+    'and how it stopped, and when: ' + int);
   assert(text('t-live2').includes('#2 k@x · API key'), 'an account on an API key says so: ' + text('t-live2'));
   assert(text('t-new3').includes('notes') && text('t-new3').includes('a plain shell'),
     'a session with no title is its folder, and a shell says so: ' + text('t-new3'));

@@ -129,8 +129,8 @@ const marked = Object.assign({}, live, { id: '3123456789abcdef', title: '<b>x</b
   tp.renderTermInfo();
   assert(!byId(panel(), 'term_kill'), 'a stopped session cannot be stopped again');
   assert(said('Stopped') === '10m ago', 'it says when it stopped: ' + said('Stopped'));
-  assert(said('Ended') === 'interrupted', 'and how it ended: ' + said('Ended'));
-  assert(said('Status') === 'stopped', 'its status is stopped: ' + said('Status'));
+  assert(said('Ended') === 'interrupted: its holder went away', 'and how it ended: ' + said('Ended'));
+  assert(said('Status') === 'interrupted', 'its status is how it stopped: ' + said('Status'));
   assert(!rows().includes('Worktree'), 'a worktree that is its folder is not said twice');
   assert(!rows().includes('Title') && !rows().includes('Link') && !rows().includes('Made by'),
     'rows it has no reason for are left out: ' + JSON.stringify(rows()));
