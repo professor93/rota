@@ -127,6 +127,9 @@ func TestKeysOfEveryShapeAreTakenOut(t *testing.T) {
 		{"x" + legacy, "xsk-[not repeated]"},
 		{"x%0Axai-TESTONLYabcdefghijklmnop0123", "x%0Axai-TESTONLYabcdefghijklmnop0123"},
 		{"tokensk-proj-TESTONLY-abcdefghijklmnop", "tokensk-proj-TESTONLY-abcdefghijklmnop"},
+		// The marker is looked for last in a run: a glued xai- before it
+		// does not hide the one after the glued sk-.
+		{"mxai-a" + marker + "-xsk-bb" + marker + "cccccccccccc", "mxai-a" + marker + "-xsk-[not repeated]"},
 	} {
 		if got := Unsecret(c.in); got != c.want {
 			t.Errorf("Unsecret(%q) = %q, want %q", c.in, got, c.want)

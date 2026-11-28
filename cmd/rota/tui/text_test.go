@@ -339,6 +339,7 @@ func TestTextTakesOutEveryProvidersKey(t *testing.T) {
 		"Bearer%20" + project:                                                                             "Bearer%20sk-[not repeated]",
 		"token" + project:                                                                                 "tokensk-[not repeated]",
 		"x%0Axai-TESTONLYabcdefghijklmnop0123":                                                            "x%0Axai-TESTONLYabcdefghijklmnop0123",
+		"mxai-a" + marker + "-xsk-bb" + marker + "cccccccccccc":                                           "mxai-a" + marker + "-xsk-[not repeated]",
 	} {
 		if out := clean(in); out != want {
 			t.Errorf("clean(%q) = %q, want %q", in, out, want)
