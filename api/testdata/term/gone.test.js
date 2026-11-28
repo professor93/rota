@@ -1,6 +1,7 @@
 // A credential refused while the page is open: a token taken out of the
 // file and the daemon restarted, or a cookie its restart forgot. The page
-// asks with it at most twice, one upgrade and one read, and then shows the
+// asks with it at most three times, once each: an upgrade, the event stream
+// and a read (twice here, where the kit serves no stream), and then shows the
 // sign-in: each try with a refused token is counted against this address,
 // and ten of them lock everybody behind it out of signing in for an hour.
 const kit = require(process.env.T + '/term/kit.js');

@@ -3452,7 +3452,8 @@ sign-in, and stops every poll, retry, socket and stream, until another
 sign-in. Each try with a refused token counts against this address, and
 once the address is blocked nobody behind it can sign in with a password
 either, so a token taken out of `[[tokens]]`, the daemon restarted, is asked
-with at most twice, one upgrade and one read. A sign-in the restarted daemon
+with at most three times, once each: an upgrade, the event stream and a
+read. A sign-in the restarted daemon
 has forgotten ends at the sign-in the same way, rather than at an empty
 list. A browser is shown a refused upgrade only as a socket that closed, so
 a socket that closes before its `hello` asks for the list once before it is
