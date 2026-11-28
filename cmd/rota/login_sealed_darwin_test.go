@@ -2,13 +2,65 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/professor93/rota/internal/claudecode"
+	"github.com/professor93/rota/store"
 )
+
+// The question waits with the store let go: another rota opens it meanwhile.
+func TestTheStoreIsFreeWhileTheSealedQuestionWaits(t *testing.T) {
+	home := seedTwoClaude(t)
+	sealedKeychain(t)
+	finds := make(chan struct{}, 64)
+	inner := claudecode.Security
+	claudecode.Security = func(ctx context.Context, args ...string) ([]byte, int, error) {
+		if args[0] == "find-generic-password" {
+			select {
+			case finds <- struct{}{}:
+			default:
+			}
+		}
+		return inner(ctx, args...)
+	}
+	w := typing(t, "")
+	got := callAsync(t, "login", "12")
+	select {
+	case <-finds:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the home's item was never read")
+	}
+	opened := make(chan error, 1)
+	go func() {
+		other, err := store.Open(home)
+		if err == nil {
+			other.Close()
+		}
+		opened <- err
+	}()
+	select {
+	case err := <-opened:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the store stayed locked while the question waited")
+	}
+	if _, err := io.WriteString(w, "n\n"); err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, got); r.code != 1 || !strings.Contains(r.err, "[y/N]") || !strings.Contains(r.err, "nothing was signed in") {
+		t.Fatalf("asked, and no: %d %q %q", r.code, r.out, r.err)
+	}
+	if p := parked(t, home); p != "" {
+		t.Fatalf("nothing parked: %s", p)
+	}
+}
 
 // sealedKeychain stands in for a keychain whose every item is one Claude Code
 // sealed part of its store out of: a pointer, an MCP sign-in, and no login.
@@ -43,14 +95,31 @@ func pendingFor(t *testing.T, home string) string {
 func TestLoginOverASealedItemSaysTheCostFirst(t *testing.T) {
 	home := seedTwoClaude(t)
 	deletes := sealedKeychain(t)
-	for _, args := range [][]string{{"login", "12"}, {"--json", "login", "12"}} {
-		out, errOut, code := call(t, args...)
-		said := out + errOut // --json says it as the error document, on stdout
-		if code != 1 || !strings.Contains(said, "account 12's home in a second, sealed keychain item") ||
-			!strings.Contains(said, "MCP server sign-ins and plugin secrets") ||
-			!strings.Contains(said, "`rota login 12 --yes` goes ahead") || strings.Contains(said, "Open this") {
-			t.Fatalf("%v: refused with the cost and the way ahead: %d %q %q", args, code, out, errOut)
-		}
+	for _, c := range []struct {
+		what string
+		args []string
+		set  func(t *testing.T)
+	}{
+		{"off a terminal", []string{"login", "12"}, func(*testing.T) {}},
+		{"--json", []string{"--json", "login", "12"}, func(*testing.T) {}},
+		{"--json at a terminal", []string{"--json", "login", "12"}, func(t *testing.T) { typing(t, "y\n") }},
+		{"its question nowhere a person reads", []string{"login", "12"}, func(t *testing.T) {
+			typing(t, "y\n")
+			loginTerminal = func(end any) bool { _, ok := end.(*os.File); return ok } // stdin, and not stderr
+		}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			c.set(t)
+			out, errOut, code := call(t, c.args...)
+			said := out + errOut // --json says it as the error document, on stdout
+			if code != 1 || !strings.Contains(said, "account 12's home in a second, sealed keychain item") ||
+				!strings.Contains(said, "MCP server sign-ins and plugin secrets") ||
+				!strings.Contains(said, "/login inside Claude Code in that home (`rota run 12`, then /login) signs it in again and keeps them") ||
+				!strings.Contains(said, "`rota login 12 --yes` goes ahead") || strings.Contains(said, "Open this") ||
+				strings.Contains(said, "[y/N]") {
+				t.Fatalf("refused with the cost and the ways ahead, asking nothing: %d %q %q", code, out, errOut)
+			}
+		})
 	}
 	for _, answer := range []string{"\n", "n\n", "whatever\n", ""} {
 		if w := typing(t, answer); answer == "" {
@@ -81,7 +150,7 @@ func TestLoginOverASealedItemGoesAheadOnTheWord(t *testing.T) {
 		t.Fatalf("--yes asks nothing: %d %q %q", code, out, errOut)
 	}
 	id := loginIDFrom(t, out)
-	if boundTo(t, home, id) != 13 || !strings.Contains(pendingFor(t, home), `"letSealedGo": true`) {
+	if boundTo(t, home, id) != 13 || !strings.Contains(pendingFor(t, home), `"letSealedGo": "`) {
 		t.Fatalf("begun on the word: %s", pendingFor(t, home))
 	}
 	if out, errOut, code := call(t, "login", id, "AS13"); code != 0 {

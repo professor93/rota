@@ -167,14 +167,27 @@ func agree(s *Store, a *rota.Account) {
 }
 
 // keptSealed checks that a launch over a sealed item wrote and deleted
-// nothing, joined the home as it is, and said once why, with the way out.
+// nothing, joined the home as it is, and said once why, with both ways out.
 func keptSealed(t *testing.T, s *Store, a *rota.Account, k *keychain, item string, words *[]string) {
+	t.Helper()
+	keptSealedOn(t, s, a, k, item, words, true)
+}
+
+// keptSealedOn is keptSealed for a launch that joins the home (joins) or,
+// where the home holds nothing Claude Code can sign in with, runs on the
+// account's own token.
+func keptSealedOn(t *testing.T, s *Store, a *rota.Account, k *keychain, item string, words *[]string, joins bool) {
 	t.Helper()
 	*words = nil
 	home := s.Home(a)
 	env, err := launchEnv(t, s, a)
-	if err != nil || hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN") || !slices.Contains(env, "CLAUDE_CONFIG_DIR="+home) {
-		t.Fatalf("held: joins the home as it is: %v %v", err, env)
+	switch {
+	case err != nil:
+		t.Fatalf("held: launched all the same: %v", err)
+	case joins && (hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN") || !slices.Contains(env, "CLAUDE_CONFIG_DIR="+home)):
+		t.Fatalf("held: joins the home as it is: %v", env)
+	case !joins && !hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN"):
+		t.Fatalf("held: runs on its own token: %v", env)
 	}
 	if got := deletes(k); len(got) != 0 {
 		t.Fatalf("nothing deleted: %v", got)
@@ -187,10 +200,18 @@ func keptSealed(t *testing.T, s *Store, a *rota.Account, k *keychain, item strin
 			t.Fatalf("the slot %s is there", slot)
 		}
 	}
-	if len(*words) != 1 || !strings.Contains((*words)[0], "MCP server sign-ins and plugin secrets") ||
-		!strings.Contains((*words)[0], "`rota login "+strconv.Itoa(a.ID)+"` says what goes and asks") {
+	if len(*words) != 1 || !wayOut((*words)[0], a.ID) {
 		t.Fatalf("said once, why and the way out: %q", *words)
 	}
+}
+
+// wayOut reports whether a hold over a sealed item says why, and both ways out
+// of it: the one that keeps everything first.
+func wayOut(said string, id int) bool {
+	n := strconv.Itoa(id)
+	return strings.Contains(said, "MCP server sign-ins and plugin secrets") &&
+		strings.Contains(said, "/login inside Claude Code in its home (`rota run "+n+"`, then /login) signs it in again and keeps") &&
+		strings.Contains(said, "`rota login "+n+"` gives it rota's login instead, saying what that takes and asking first")
 }
 
 // A sign-in with rota over a home whose login Claude Code sealed away is what
@@ -410,9 +431,13 @@ func TestRotaLoginLiftsTheSealedHold(t *testing.T) {
 		}
 	}
 
+	*words = nil
 	finish(context.Background())
 	if a.Extra[sealedAgreedKey] != "" {
 		t.Fatal("no word was given")
+	}
+	if len(*words) != 1 || !wayOut((*words)[0], a.ID) {
+		t.Fatalf("the hold is said as the sign-in finishes: %q", *words)
 	}
 	keptSealed(t, s, a, k, sealedAwayItem, words)
 
@@ -471,7 +496,7 @@ func TestTheWordIsForASealedItemAndOneSignIn(t *testing.T) {
 		t.Fatal(b, err)
 	}
 	for _, x := range b {
-		if x.LetSealedGo {
+		if x.LetSealedGo != "" {
 			t.Fatal("no word kept for an item that is not sealed")
 		}
 	}
@@ -620,7 +645,7 @@ func TestAnOlderSealedItemGoesFromInFrontOfANewerFile(t *testing.T) {
 	file := storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000")
 	writeFile(t, filepath.Join(home, ".credentials.json"), file)
 	a.StagedWritten()
-	keptSealed(t, s, a, k, item, words)
+	keptSealedOn(t, s, a, k, item, words, false) // Claude Code reads the older item, not the file
 	if readFile(filepath.Join(home, ".credentials.json")) != file {
 		t.Fatal("the file is as it was")
 	}
@@ -845,7 +870,7 @@ func TestARescueIsNotMadeOverASealedItem(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) {
 				t.Fatal("nothing written")
 			}
-			if h := looked(t, s, a); !h.keptSealed || h.blanked || !strings.Contains(h.hold, "`rota login 1` says what goes") {
+			if h := looked(t, s, a); !h.keptSealed || h.blanked || !wayOut(h.hold, 1) {
 				t.Fatalf("the hold, and why: %q %v", h.hold, h.blanked)
 			}
 		})
@@ -874,5 +899,223 @@ func TestAHomeKeptForItsSealedItemStillMoves(t *testing.T) {
 	}
 	if got := deletes(k); !slices.Equal(got, sealedDeletes(svc)) {
 		t.Fatalf("the item, then both slots: %v", got)
+	}
+}
+
+// A home held over a sealed item Claude Code blanked has nothing to sign a run
+// in with, so a launch runs on the account's own token, and nothing goes into
+// the home. An expired token is presented under rescue's rule: the copy the home
+// held, seen there a moment before the blank, and after that the account's own,
+// which the home never held. A copy nobody saw there lately is not presented,
+// and the launch is refused, saying why and the ways out.
+func TestARunOverABlankedSealedItemGoesOnItsOwnToken(t *testing.T) {
+	setup := func(t *testing.T, synced bool) (*Store, *rota.Account, *keychain, *anthropic, string, *[]string) {
+		storedRouteHere(t)
+		claudeWorld(t)
+		k := fakeKeychain(t)
+		f := fakeAnthropic(t)
+		f.set(func(f *anthropic) { f.refresh = refreshesTo("A-new", "R-new") })
+		s := openTemp(t)
+		words := said(s)
+		a := livingClaude(s, "u1")
+		a.Token.ExpiresAt = later(-time.Hour)
+		svc := service(t, s.Home(a))
+		item := sealedWith(clearedLogin)
+		k.items[svc] = item
+		overflowItems(k, svc)
+		a.StagedWritten()
+		if synced {
+			seenInSync(a)
+		}
+		return s, a, k, f, item, words
+	}
+	untouched := func(t *testing.T, s *Store, a *rota.Account, k *keychain, item string) {
+		t.Helper()
+		if got := deletes(k); len(got) != 0 {
+			t.Fatalf("nothing deleted: %v", got)
+		}
+		if v, _ := k.item(service(t, s.Home(a))); v != item {
+			t.Fatal("the item is as it was")
+		}
+		if _, err := os.Stat(filepath.Join(s.Home(a), ".credentials.json")); !os.IsNotExist(err) {
+			t.Fatal("nothing written into the home")
+		}
+	}
+
+	t.Run("presented", func(t *testing.T) {
+		s, a, k, f, item, words := setup(t, true)
+		env, err := launchEnv(t, s, a)
+		if err != nil || !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=A-new") || f.refreshes.Load() != 1 || a.Token.Refresh != "R-new" {
+			t.Fatalf("on its own token, refreshed once: %v %d %q %v", err, f.refreshes.Load(), a.Token.Refresh, env)
+		}
+		untouched(t, s, a, k, item)
+		if len(*words) != 1 || !wayOut((*words)[0], a.ID) {
+			t.Fatalf("the hold, said once: %q", *words)
+		}
+
+		f.set(func(f *anthropic) { f.refresh = refreshesTo("A-2", "R-2") })
+		expire(a)
+		env, err = launchEnv(t, s, a)
+		if err != nil || !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=A-2") || f.refreshes.Load() != 2 || a.Dead {
+			t.Fatalf("its own token, which the home never held, again: %v %d %v", err, f.refreshes.Load(), env)
+		}
+		untouched(t, s, a, k, item)
+	})
+
+	t.Run("not seen lately", func(t *testing.T) {
+		s, a, k, f, item, _ := setup(t, false)
+		_, err := launchEnv(t, s, a)
+		if !errors.Is(err, rota.ErrBusy) || !wayOut(err.Error(), a.ID) || !strings.Contains(err.Error(), "may not be presented now") {
+			t.Fatalf("refused, saying why: %v", err)
+		}
+		if f.refreshes.Load() != 0 || a.Dead {
+			t.Fatalf("nothing presented: %d %v", f.refreshes.Load(), a.Dead)
+		}
+		untouched(t, s, a, k, item)
+	})
+}
+
+// tidy leaves a sealed item, and a file in front of it, alone without the
+// person's word; a file older than a sealed item is still stale, and goes.
+func TestTidyKeepsASealedItemAndDropsAnOlderFile(t *testing.T) {
+	t.Run("a file in front of a blanked sealed item", func(t *testing.T) {
+		storedRouteHere(t)
+		claudeWorld(t)
+		k := fakeKeychain(t)
+		s := openTemp(t)
+		words := said(s)
+		a := livingClaude(s, "u1")
+		home := s.Home(a)
+		svc := service(t, home)
+		k.items[svc] = sealedWith(storeLogin("", "", 0, "1999999999000"))
+		overflowItems(k, svc)
+		file := storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000")
+		writeFile(t, filepath.Join(home, ".credentials.json"), file)
+		a.StagedWritten()
+		seenInSync(a)
+		s.claudeHome(a, false).tidy()
+		if got := deletes(k); len(got) != 0 || len(*words) != 0 || readFile(filepath.Join(home, ".credentials.json")) != file {
+			t.Fatalf("left alone, nothing tried: %v %q", got, *words)
+		}
+	})
+	t.Run("an older file behind a sealed item", func(t *testing.T) {
+		storedRouteHere(t)
+		claudeWorld(t)
+		k := fakeKeychain(t)
+		s := openTemp(t)
+		a := livingClaude(s, "u1")
+		home := s.Home(a)
+		svc := service(t, home)
+		item := sealedWith(storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000"))
+		k.items[svc] = item
+		overflowItems(k, svc)
+		writeFile(t, filepath.Join(home, ".credentials.json"), storeLogin("A-old", "R-old", later(-48*time.Hour), "1999999999000"))
+		a.StagedWritten()
+		s.claudeHome(a, false).tidy()
+		if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) {
+			t.Fatal("the stale file goes")
+		}
+		if v, _ := k.item(svc); v != item || len(deletes(k)) != 0 {
+			t.Fatal("and the item stays")
+		}
+	})
+}
+
+// A sealed home holding the login rota refreshed away, or owed a write rota
+// could not make, is held: nothing is written or deleted. A spent login is
+// nothing to join, so a launch runs on the account's own token; a home that
+// still holds the account's current login is joined as it is.
+func TestASpentOrOwedHomeOverASealedItemIsHeld(t *testing.T) {
+	t.Run("spent", func(t *testing.T) {
+		storedRouteHere(t)
+		claudeWorld(t)
+		k := fakeKeychain(t)
+		f := fakeAnthropic(t)
+		s := openTemp(t)
+		words := said(s)
+		a := livingClaude(s, "u1")
+		svc := service(t, s.Home(a))
+		item := sealedWith(storeLogin("A-old", "R-old", later(time.Hour), "1999999999000"))
+		k.items[svc] = item
+		overflowItems(k, svc)
+		a.Staged = fingerprint("R-old") // the home holds what rota wrote there, and refreshed past since
+		if h := looked(t, s, a); !h.keptSealed || !h.spent || h.usable {
+			t.Fatalf("held, spent, nothing to join: %q %v %v", h.hold, h.spent, h.usable)
+		}
+		keptSealedOn(t, s, a, k, item, words, false)
+		if f.refreshes.Load() != 0 {
+			t.Fatal("nothing refreshed")
+		}
+	})
+	t.Run("owed a write", func(t *testing.T) {
+		storedRouteHere(t)
+		claudeWorld(t)
+		k := fakeKeychain(t)
+		fakeAnthropic(t)
+		s := openTemp(t)
+		words := said(s)
+		a := livingClaude(s, "u1")
+		svc := service(t, s.Home(a))
+		// rota refreshed, and the refresh token did not rotate: the home holds
+		// the account's login with the access token before, and is owed the new.
+		item := sealedWith(storeLogin("A-u0", "R-u1", a.Token.ExpiresAt-int64(time.Hour/time.Millisecond), "1999999999000"))
+		k.items[svc] = item
+		overflowItems(k, svc)
+		a.StagedWritten()
+		setExtra(a, seedOwedKey, "1")
+		if errs := s.Maintain(context.Background()); len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		if h := looked(t, s, a); !h.keptSealed || !h.usable {
+			t.Fatalf("held, the login there usable: %q %v", h.hold, h.usable)
+		}
+		keptSealed(t, s, a, k, item, words)
+	})
+}
+
+// The word is for the home it was given for: a sign-in begun on it and
+// finished once the account's home is another lets nothing go, and the hold
+// is said instead.
+func TestAWordForAnotherHomeLetsNothingGo(t *testing.T) {
+	storedRouteHere(t)
+	claudeWorld(t)
+	k := fakeKeychain(t)
+	f := fakeAnthropic(t)
+	s := openTemp(t)
+	words := said(s)
+	a := livingClaude(s, "u1")
+	svc := service(t, s.Home(a))
+	k.items[svc] = sealedAwayItem
+	overflowItems(k, svc)
+	f.set(func(f *anthropic) {
+		f.refresh = func() (int, any) {
+			return 200, map[string]any{"access_token": "A-new", "refresh_token": "R-new", "expires_in": 3600,
+				"account": map[string]string{"uuid": "u1", "email_address": "u1@x"}}
+		}
+	})
+	l, err := s.BeginLoginFor(claudecode.LetSealedGo(context.Background()), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.loadBound()
+	if err != nil || b[l.ID].LetSealedGo != s.Home(a) {
+		t.Fatalf("the word names the home: %+v %v", b, err)
+	}
+	x := b[l.ID]
+	x.LetSealedGo = filepath.Join(t.TempDir(), "claude-1") // as though the account had another home then
+	b[l.ID] = x
+	m, _ := s.loadPendings()
+	if err := s.saveBound(b, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	*words = nil
+	if _, _, err := s.FinishLogin(context.Background(), l.ID, "CODE"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Extra[sealedAgreedKey] != "" || sealedAgreed(a) {
+		t.Fatal("no word for this home")
+	}
+	if len(*words) != 1 || !wayOut((*words)[0], a.ID) {
+		t.Fatalf("the hold is said: %q", *words)
 	}
 }

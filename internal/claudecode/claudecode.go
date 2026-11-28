@@ -211,9 +211,10 @@ func SealedWord(ctx context.Context) (ask, yes bool) {
 
 // SealedCost is what writing rota's login into account %d's home costs while
 // its keychain item is sealed, said before anything is written.
-const SealedCost = "Claude Code keeps part of the credential store in account %d's home in a second, sealed keychain item, " +
+const SealedCost = "Claude Code keeps part of the credential store in account %[1]d's home in a second, sealed keychain item, " +
 	"which rota does not open; writing rota's login there takes that item away, and the MCP server sign-ins and " +
-	"plugin secrets kept in it must then be signed in again inside Claude Code"
+	"plugin secrets kept in it must then be signed in again inside Claude Code. " +
+	"/login inside Claude Code in that home (`rota run %[1]d`, then /login) signs it in again and keeps them"
 
 // SealedError is a sign-in refused before it began, on a context from
 // AskSealed, because writing its login would take a sealed item away.

@@ -75,12 +75,12 @@ func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) 
 			"`rota login %s` signs in whoever approves, as an account of its own, and `rota remove %d` drops this one",
 			a.ID, a.Provider, a.ID)
 	}
-	agreed := false
+	agreed := ""
 	if ask, yes := claudecode.SealedWord(ctx); (ask || yes) && s.sealedHome(a) {
 		if ask {
 			return nil, &claudecode.SealedError{Account: a.ID, Kind: rota.ErrInvalidRequest}
 		}
-		agreed = true
+		agreed = s.Home(a) // the word is for this home's item alone
 	}
 	l, err := rota.Begin(ctx, a.Provider)
 	if err != nil {
@@ -203,8 +203,11 @@ func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Accou
 	// replaces.
 	a.Quota, a.QuotaAt, a.QuotaWait = nil, 0, rota.QuotaWait{}
 	s.signedIn(a) // whatever is staged belongs to the previous login
-	if fp := a.Extra[signedInKey]; bound[id].LetSealedGo && bound[id].Account == a.ID && fp != "" {
-		setExtra(a, sealedAgreedKey, fp) // the person's word, given when it began (see sealed)
+	if fp, b := a.Extra[signedInKey], bound[id]; fp != "" && b.Account == a.ID && b.LetSealedGo != "" &&
+		sameDir(b.LetSealedGo, s.Home(a)) {
+		setExtra(a, sealedAgreedKey, fp) // the person's word, given when it began, for this home (see sealed)
+	} else if fp != "" && s.sealedHome(a) {
+		s.say(fmt.Sprintf("%s: %s", a, fmt.Sprintf(sealedKept, a.ID))) // said now, not first at the next launch
 	}
 	if err := s.Save(); err != nil {
 		return nil, false, err
@@ -464,9 +467,11 @@ type binding struct {
 	Account   int   `json:"account"`
 	CreatedAt int64 `json:"createdAt"`
 	// LetSealedGo is the person's word, given before the login began, that
-	// its login may go in over the account's sealed keychain item (see
-	// sealed). A rota from before it never reads it.
-	LetSealedGo bool `json:"letSealedGo,omitzero"`
+	// its login may go in over the sealed keychain item of the home named
+	// here, the account's home then (see sealed); "" for none. A login
+	// finished after the account moved home carries no word. A rota from
+	// before it never reads it.
+	LetSealedGo string `json:"letSealedGo,omitempty"`
 }
 
 // loadBound reads the bindings, dropping any older than a login is kept.

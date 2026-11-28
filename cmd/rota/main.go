@@ -580,7 +580,9 @@ func (c *cli) begin(s *store.Store, provider string, long bool) error {
 // anything begins the store is asked to refuse such a sign-in (AskSealed), and
 // the person is told the cost and asked, no being the answer that changes
 // nothing. Off a terminal, or with --json, nobody can be asked: the refusal
-// stands, saying how to go ahead. yes is that word given ahead (--yes).
+// stands, saying how to go ahead. yes is that word given ahead (--yes). The
+// store is let go while the question waits, since every other rota needs it
+// meanwhile, and opened again for the sign-in after a yes.
 func (c *cli) beginFor(s *store.Store, a *rota.Account, yes bool) error {
 	ctx := claudecode.AskSealed(context.Background())
 	if yes {
@@ -592,9 +594,18 @@ func (c *cli) beginFor(s *store.Store, a *rota.Account, yes bool) error {
 			return fmt.Errorf("%w; at a terminal `rota login %d` asks first, and `rota login %d --yes` goes ahead without asking",
 				err, a.ID, a.ID)
 		}
-		if !c.agrees(fmt.Sprintf("%s.\nSign account %d in, and let them go? [y/N] ", sealed, a.ID)) {
+		id := a.ID
+		_ = s.Release()
+		if !c.confirm(fmt.Sprintf("%s.\nSign account %d in with rota, and let them go? [y/N] ", sealed, id)) {
 			fmt.Fprintln(c.err, "rota: nothing was signed in, and nothing was changed")
 			return exitCode(1)
+		}
+		if s, err = c.openStore(); err != nil {
+			return err
+		}
+		defer s.Close()
+		if a = s.Find(id); a == nil {
+			return fmt.Errorf("%w; see `rota list`", rota.WrapNoAccount(id))
 		}
 		l, err = s.BeginLoginFor(claudecode.LetSealedGo(context.Background()), a.ID)
 	}
@@ -612,32 +623,6 @@ func (c *cli) beginFor(s *store.Store, a *rota.Account, yes bool) error {
 		who, oneLine(a.Provider), a.ID, l.URL)
 	c.thenFinish(l)
 	return c.afterBegin(s, l, a.ID)
-}
-
-// agrees asks a yes-or-no question on stderr and reads one line of the answer,
-// a byte at a time, so that nothing typed after it is taken from what reads
-// standard input next, the wait for the code; only y or yes is yes.
-func (c *cli) agrees(question string) bool {
-	fmt.Fprint(c.err, question)
-	var line []byte
-	b := make([]byte, 1)
-	for len(line) < 64 {
-		n, err := c.in.Read(b)
-		if n == 1 && b[0] == '\n' {
-			break
-		}
-		if n == 1 {
-			line = append(line, b[0])
-		}
-		if err != nil {
-			break
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(string(line))) {
-	case "y", "yes":
-		return true
-	}
-	return false
 }
 
 // thenFinish says how a login of this kind is finished.

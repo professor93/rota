@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -392,12 +391,32 @@ func (c *cli) atTerminal() bool {
 	return ok && isTerminal(tty)
 }
 
-// confirm asks a yes-or-no question on stderr and reads the answer; only y
-// or yes is yes.
+// confirmKept is as much of an answer as confirm looks at; the rest of the
+// line is read and let go.
+const confirmKept = 64
+
+// confirm asks a yes-or-no question on stderr and reads one line of the
+// answer, to its newline or the end of the input, a byte at a time, so that
+// nothing typed after it is taken from whatever reads standard input next (a
+// login's wait for the code). Only its first confirmKept bytes count, and only
+// y or yes is yes.
 func (c *cli) confirm(question string) bool {
 	fmt.Fprint(c.err, question)
-	line, _ := bufio.NewReader(c.in).ReadString('\n')
-	switch strings.ToLower(strings.TrimSpace(line)) {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		n, err := c.in.Read(b)
+		if n == 0 || b[0] == '\n' {
+			break // the end of the input, an error or nothing read, or the line's end
+		}
+		if len(line) < confirmKept {
+			line = append(line, b[0])
+		}
+		if err != nil {
+			break
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(string(line))) {
 	case "y", "yes":
 		return true
 	}
