@@ -3415,16 +3415,21 @@ stopped last first; two that tie go by id. The order is the page's own,
 never the order the server happened to list them in, and within its group a
 change of status never moves a row, so a poll does not put another row under
 a finger. Each row is four lines: its name, with its status as a chip —
-*running*, *needs you*, *quiet* or *stopped*, and *ended* for a terminal
-that is not held; what it is about, the title its CLI set or else its
-folder's last element, or, for a shared terminal, *shared from a local
-terminal*; what it runs on, the account and the credential it launches on —
-*login*, *long token* or *API key* — or *a plain shell*; and who holds its
-keyboard and how many are watching, or, once it has stopped, how it ended
-and, where that is known, how long ago. The Live heading counts its rows and
-the ones that need you, *Live · 3 · 1 needs you*, and the tab's title counts
-the ones that need you, *(1) rota terminal*, so a session waiting on its
-person shows in a tab that is not in front. *Stopped · N* folds its rows
+*running*, *needs you* or *quiet*, a held session that has stopped in the
+words of the TUI's Sessions tab (*interrupted*, *broken*, or *ended* with
+its exit, as *ended 0*, and *resuming* while it starts again), and *ended*
+for a terminal that is not held; what it is about, the title its CLI set or
+else its folder's last element, or, for a shared terminal, *shared from a
+local terminal*; what it runs on, the account and the credential it
+launches on — *login*, *long token* or *API key* — or *a plain shell*; and
+who holds its keyboard and how many are watching, or, once it has stopped,
+how it ended, a held session in the Sessions tab's words again
+(*interrupted: its holder went away*, *broken: its record cannot be read*
+or *ended, exit 0*), and, where that is known, how long ago. The Live
+heading counts its rows and the ones that need you,
+*Live · 3 · 1 needs you*, and the tab's title counts the ones that need
+you, *(1) rota terminal*, so a session waiting on its person shows in a tab
+that is not in front. *Stopped · N* folds its rows
 away and back again, which this device remembers; a stopped session that is
 open keeps its group unfolded. The list is refreshed when a terminal is
 started or stopped, when a frame about the open terminal arrives, and
@@ -3438,10 +3443,20 @@ with any other error, a `5xx` among them, opens again, after 1, 2, 4, 8 and
 then every 15 seconds. A hidden page holds no stream, so that tabs left open
 do not take the browser's few connections to the server, and asks for the
 list every 30 seconds instead, which keeps the count in its title true;
-shown again, it opens the stream and asks for the list once. A `401`, `403`
-or `429` refuses the credential: the stream is not tried again with it, and
-a hidden page asks nothing more with it, until another credential or another
-sign-in. A server, or a proxy in front of it, that answers the stream `404`
+shown again, it opens the stream and asks for the list once.
+
+A `401`, `403` or `429` to any of the page's reads — the list, a session's
+description or the stream — refuses the credential, and the page signs
+itself out as the server already has: it forgets a token, shows the
+sign-in, and stops every poll, retry, socket and stream, until another
+sign-in. Each try with a refused token counts against this address, and
+once the address is blocked nobody behind it can sign in with a password
+either, so a token taken out of `[[tokens]]`, the daemon restarted, is asked
+with at most twice, one upgrade and one read. A sign-in the restarted daemon
+has forgotten ends at the sign-in the same way, rather than at an empty
+list. A browser is shown a refused upgrade only as a socket that closed, so
+a socket that closes before its `hello` asks for the list once before it is
+tried again. A server, or a proxy in front of it, that answers the stream `404`
 or `405`, or a success that is not an event stream, is not asked again while
 the page is open.
 
@@ -3472,8 +3487,9 @@ it is fitted. What is typed into New stays while it is open, through every
 redraw and every poll.
 
 **The terminal**, in the middle, with one strip above it: whether the socket
-is *connecting*, *live*, *reconnecting in Ns* or *ended, code N*, or
-*stopped* for a session the page does not attach to; and the keyboard, which
+is *connecting*, *live*, *reconnecting in Ns* or *ended, code N*
+(*ended, exit N* for a held session), or *stopped* for a session the page
+does not attach to; and the keyboard, which
 has exactly three states —
 
 - you hold it, and may **Release** it;
@@ -3573,12 +3589,15 @@ record, with no screen kept, or one made by a rota this one cannot attach to
 — is given no socket, and neither is an id this server does not have,
 however long the page stays open and whatever retries, polls and sign-ins
 happen meanwhile. The strip reads *stopped*, with no keyboard to take, and
-the screen names the session and says why: *this session has stopped:
-interrupted; its screen is not kept*, *made by rota 1.4.0-beta.3, which this
+the screen names the session and says why, how it ended in the words of
+its list row: *interrupted: its holder went away; its screen is not kept*
+or *ended, exit 0; its screen is not kept*, *made by rota 1.4.0-beta.3, which this
 rota cannot attach to; stop it, or attach with that version*, or *no
 session 9a4c1e77b2d05f31 on this server*. A session the server lists keeps
 its information, from its description; an id it does not have has none,
-and the information says what the screen says.
+and the information says what the screen says. Once the list says a
+session shown so may be attached to, as after a resume from the TUI, the
+page attaches to it, from the top.
 
 **The information**, on the right: a held session's name, or another
 terminal's label; its status, with what it waits for while it does (*needs
