@@ -24,14 +24,19 @@ import (
 // it is (the profile endpoint refuses it), so it never makes an account: the
 // caller puts it on one already logged in, as that account's long-lived token.
 //
-// The two are told apart by their prefix, which is how Claude Code itself
-// tells them apart: it reads the three characters after "sk-ant-" as "api"
-// for a key and "oat" for an OAuth token. The prefix says which of the two
-// was pasted, and refuses anything else with a sentence; the provider is what
-// says a key is good.
+// Every Anthropic credential starts "sk-ant-", and the characters after it
+// say what kind it is: "oat" an OAuth access token, which is what `claude
+// setup-token` prints, and "ort" an OAuth refresh token, which is neither of
+// the two and is refused. Every other kind is a Console key: "api" for the
+// first of them, and other letters for personal and service-account keys. Claude Code takes any of them in ANTHROPIC_API_KEY and checks only
+// its characters, so rota lists no kinds of key either: the prefix says which
+// of the two was pasted, and refuses a refresh token and anything that is not
+// an Anthropic credential with a sentence; the provider is what says a key is
+// good.
 const (
-	claudeKeyPrefix   = "sk-ant-api"
-	claudeSetupPrefix = "sk-ant-oat"
+	claudeKeyPrefix     = "sk-ant-"
+	claudeSetupPrefix   = "sk-ant-oat"
+	claudeRefreshPrefix = "sk-ant-ort"
 	// claudeAPIVersion is the API version a key is checked with.
 	claudeAPIVersion = "2023-06-01"
 	// claudeKeyCheckTime bounds the one request that checks a pasted key. A
@@ -63,9 +68,10 @@ func (claudeProvider) paste(ctx context.Context, s string) (*Token, error, error
 	}, unverified, nil
 }
 
-// pasteLong takes a token from `claude setup-token` alone. A Console API key
-// pasted where one belongs is refused by its prefix, before it goes anywhere:
-// a key is asked about only when somebody meant it as a key.
+// pasteLong takes a token from `claude setup-token` alone: anything that does
+// not start sk-ant-oat is refused. A Console API key pasted where one belongs
+// is refused by its prefix, before it goes anywhere: a key is asked about
+// only when somebody meant it as a key.
 func (claudeProvider) pasteLong(s string) (*Token, error) {
 	key, err := claudeKeyShaped(s)
 	if err != nil {
@@ -79,8 +85,9 @@ func (claudeProvider) pasteLong(s string) (*Token, error) {
 }
 
 // claudeKeyShaped reads the prefix alone: true for a Console API key, false
-// for a token from `claude setup-token`, and a refusal in a sentence for
-// anything that is neither.
+// for a token from `claude setup-token`, and a refusal in a sentence for a
+// refresh token and for anything that is neither. A refresh token is refused
+// before it goes anywhere: it is no key, and the API would only refuse it.
 func claudeKeyShaped(s string) (bool, error) {
 	switch {
 	case s == "":
@@ -91,6 +98,8 @@ func claudeKeyShaped(s string) (bool, error) {
 			"a key or a token is letters, digits, - and _ only, and what was pasted has something else in it")
 	case strings.HasPrefix(s, claudeSetupPrefix):
 		return false, nil
+	case strings.HasPrefix(s, claudeRefreshPrefix):
+		return false, failf(ErrInvalidRequest, "this is a refresh token, not a key or a setup token")
 	case !strings.HasPrefix(s, claudeKeyPrefix):
 		return false, failf(ErrInvalidRequest, "a Claude Console API key starts with %s, and a token from "+
 			"`claude setup-token` with %s; what was pasted is neither", claudeKeyPrefix, claudeSetupPrefix)

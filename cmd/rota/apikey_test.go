@@ -91,6 +91,73 @@ func TestLoginKeyReadsTheKeyAndShowsOnlyItsEnd(t *testing.T) {
 	}
 }
 
+// Made-up credentials in other shapes: a Console personal key, another kind
+// of Console key, and a refresh token, which is neither a key nor a setup
+// token.
+const (
+	testUserKey    = "sk-ant-usr-TESTONLY-not-a-real-personal-key-3333"
+	testServiceKey = "sk-ant-svc01-TESTONLY-not-a-real-service-key-4444"
+	testRefresh    = "sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555"
+)
+
+// A Console key of any kind is asked about once and stored as a key; none of
+// it but its last four characters is ever shown.
+func TestLoginKeyTakesEveryKindOfConsoleKey(t *testing.T) {
+	asked := keyAPI(t, 200)
+	home := t.TempDir()
+	t.Setenv("ROTA_HOME", home)
+	for i, key := range []string{testUserKey, testServiceKey} {
+		out, errOut, code := runCLIStdin(t, key+"\n", "login", "--key")
+		if code != 0 || !strings.Contains(out, "api key ..."+key[len(key)-4:]) {
+			t.Fatalf("%d %q %q", code, out, errOut)
+		}
+		secretless(t, "login", out, errOut)
+		if n := asked.Load(); n != int64(i+1) {
+			t.Fatalf("one question per key, got %d", n)
+		}
+		raw, _ := os.ReadFile(filepath.Join(home, "accounts.json"))
+		if !strings.Contains(string(raw), key) || strings.Count(string(raw), `"credential": "apikey"`) != i+1 {
+			t.Fatal("the store holds it as a key")
+		}
+	}
+	out, errOut, _ := call(t, "list", "--json")
+	secretless(t, "list", out, errOut)
+}
+
+// A refresh token is refused for what it is, by --key and --token alike,
+// whether piped in or typed as an argument, and nothing of it is sent,
+// stored or repeated.
+func TestARefreshTokenIsRefusedBeforeItLeavesTheMachine(t *testing.T) {
+	asked := keyAPI(t, 200)
+	home := seedLong(t, time.Time{}, "")
+	for _, args := range [][]string{{"login", "--key"}, {"login", "1", "--token"}} {
+		out, errOut, code := runCLIStdin(t, testRefresh+"\n", args...)
+		if code != 1 || !strings.Contains(errOut, "this is a refresh token, not a key or a setup token") {
+			t.Fatalf("%v: %d %q %q", args, code, out, errOut)
+		}
+		secretless(t, "a refused refresh token", out, errOut)
+	}
+	for _, args := range [][]string{
+		{"login", testRefresh},
+		{"login", testUserKey},
+		{"login", "--key", testUserKey},
+		{"login", "1", "--token", testRefresh},
+		{"login", "1", "--token=" + testRefresh},
+	} {
+		out, errOut, code := runCLIStdin(t, "", args...)
+		if code != 2 {
+			t.Fatalf("on the command line: %d %q %q", code, out, errOut)
+		}
+		secretless(t, "a credential on the command line", out, errOut)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("nothing here may reach the API: %d requests", n)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(home, "accounts.json")); strings.Contains(string(raw), "TESTONLY") {
+		t.Fatal("nothing is stored")
+	}
+}
+
 func TestLoginKeyJSON(t *testing.T) {
 	keyAPI(t, 200)
 	t.Setenv("ROTA_HOME", t.TempDir())

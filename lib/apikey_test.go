@@ -19,6 +19,11 @@ const (
 	testKey      = "sk-ant-api03-TESTONLY-not-a-real-key-0000000000-WXYZ"
 	testOtherKey = "sk-ant-api03-TESTONLY-another-made-up-key-1111-ABCD"
 	testSetup    = "sk-ant-oat01-TESTONLY-not-a-real-setup-token-2222"
+	// A Console personal key, another kind of Console key in a shape of its
+	// own, and a refresh token, which is neither a key nor a setup token.
+	testUserKey    = "sk-ant-usr-TESTONLY-not-a-real-personal-key-3333"
+	testServiceKey = "sk-ant-svc01-TESTONLY-not-a-real-service-key-4444"
+	testRefresh    = "sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555"
 )
 
 // noSecret fails when a credential appears in something a person or a log
@@ -174,6 +179,77 @@ func TestClaudePasteRefusesWhatIsNeither(t *testing.T) {
 		if _, _, err := Paste(context.Background(), "codex", s); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("a provider that takes nothing pasted says so: %v", err)
 		}
+	}
+}
+
+// Every Console key is a key, whatever follows "sk-ant-": a personal key and
+// any other kind but a setup token's or a refresh token's go to the model
+// list as a key does, are named by their fingerprint, and are refused only by
+// the API's own 401 or 403 — never repeated, whatever the API answered.
+func TestEveryKindOfConsoleKeyIsAKey(t *testing.T) {
+	for _, key := range []string{testUserKey, testServiceKey} {
+		f := newFakeServer(t, false)
+		setURL(t, &ClaudeModelsEndpoint, f.URL+"/v1/models")
+		f.reply["/v1/models"] = func(r *http.Request, _ map[string]any) (int, any) {
+			if r.Header.Get("x-api-key") != key || r.Header.Get("anthropic-version") == "" || r.Header.Get("Authorization") != "" {
+				t.Errorf("the key must travel as x-api-key with a version and no bearer")
+			}
+			return 200, map[string]any{"data": []any{}}
+		}
+		tok, unverified, err := Paste(context.Background(), "claude", " "+key+"\n")
+		if err != nil || unverified != nil {
+			t.Fatalf("a Console key must be taken: %v %v", err, unverified)
+		}
+		if tok.Access != key || tok.Credential != credentialAPIKey || tok.Refresh != "" || tok.ExpiresAt != 0 ||
+			tok.Identity == nil || tok.Identity.UUID != "apikey-"+fingerprint(key) {
+			t.Fatalf("a Console key is an API key like any other: %+v", tok)
+		}
+		if n := f.count("/v1/models"); n != 1 {
+			t.Fatalf("one question, got %d", n)
+		}
+		if a := NewAccount(3, "claude", tok); !a.APIKey() || a.Label() != "api key ..."+key[len(key)-4:] {
+			t.Fatalf("it makes an account on a key: %v %q", a.APIKey(), a.Label())
+		}
+
+		for _, status := range []int{401, 403, 500} {
+			f.reply["/v1/models"] = func(*http.Request, map[string]any) (int, any) {
+				return status, `{"type":"error","error":{"message":"invalid x-api-key ` + key + `"}}`
+			}
+			tok, unverified, err := Paste(context.Background(), "claude", key)
+			switch {
+			case status == 500 && (err != nil || tok == nil || unverified == nil):
+				t.Fatalf("500 takes the key unchecked: %+v %v %v", tok, unverified, err)
+			case status == 500:
+				noSecret(t, "the warning", unverified.Error(), key)
+			case tok != nil || !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "refused"):
+				t.Fatalf("%d refuses the key: %+v %v", status, tok, err)
+			default:
+				noSecret(t, "the refusal", err.Error(), key)
+			}
+		}
+
+		tok, err = PasteLong("claude", key)
+		if tok != nil || !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "Console API key") {
+			t.Fatalf("a Console key is no setup token: %v", err)
+		}
+		noSecret(t, "the refusal", err.Error(), key)
+	}
+}
+
+// A refresh token is neither a key nor a setup token, and is refused by its
+// prefix, by name, wherever it is pasted, before it goes anywhere.
+func TestARefreshTokenIsRefusedBeforeItGoesAnywhere(t *testing.T) {
+	f := newFakeServer(t, false)
+	setURL(t, &ClaudeModelsEndpoint, f.URL+"/v1/models")
+	_, _, pasteErr := Paste(context.Background(), "claude", " "+testRefresh+"\n")
+	_, longErr := PasteLong("claude", testRefresh)
+	for name, err := range map[string]error{"Paste": pasteErr, "PasteLong": longErr} {
+		if !errors.Is(err, ErrInvalidRequest) || err.Error() != "this is a refresh token, not a key or a setup token" {
+			t.Fatalf("%s must refuse a refresh token by name: %v", name, err)
+		}
+	}
+	if n := f.count("/v1/models"); n != 0 {
+		t.Fatalf("a refresh token must go nowhere: %d requests", n)
 	}
 }
 

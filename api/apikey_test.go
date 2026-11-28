@@ -130,6 +130,34 @@ func TestAKeySentAsATokenNeverLeaves(t *testing.T) {
 	}
 }
 
+// A refresh token sent as a key or as a setup token is refused here, for what
+// it is, and goes nowhere.
+func TestARefreshTokenSentToLoginNeverLeaves(t *testing.T) {
+	const refresh = "sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555"
+	var asked atomic.Int64
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(200)
+	}))
+	defer api.Close()
+	old := rota.ClaudeModelsEndpoint
+	rota.ClaudeModelsEndpoint = api.URL
+	defer func() { rota.ClaudeModelsEndpoint = old }()
+
+	h := newHarness(t, Options{})
+	seedUUID(t, h.dir, 1, "u1")
+	for _, body := range []map[string]any{{"provider": "claude", "key": refresh}, {"account": 1, "token": refresh}} {
+		resp, raw := h.do("POST", "/v1/login", body)
+		if resp.StatusCode != 400 || !strings.Contains(string(raw), "this is a refresh token, not a key or a setup token") ||
+			strings.Contains(string(raw), "TESTONLY") {
+			t.Fatalf("%d %s", resp.StatusCode, strings.ReplaceAll(string(raw), refresh, "<token>"))
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("a refresh token must go nowhere: %d requests reached the API", n)
+	}
+}
+
 // A run over HTTP that the API refused for want of credit answers as any
 // failed run does, and leaves its key paused: the listing says limited and
 // until when, and the rotation names another account.
