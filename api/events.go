@@ -121,6 +121,9 @@ func (s *Server) emit(e events.Event) events.Event {
 // started it called it, else its folder, else its id. Never its
 // conversation's name or its title: those are the CLI's words, and may be
 // what somebody typed into it.
+//
+// Called with ts.mu held, or before the session is listed: a live move
+// changes its folder.
 func (ts *termSession) eventName() string {
 	if n := strings.TrimSpace(ts.name); n != "" {
 		return n

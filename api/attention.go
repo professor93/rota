@@ -358,13 +358,13 @@ func (h *heldTerm) attend(now time.Time) (reason string, quiet bool) {
 // keepAttending's tick, and never a state frame's: quiet, an idle title
 // held and typing put off all turn on time passing, which no frame says.
 //
-// The lock order: it takes each heldTerm's mu alone, and reads of its
-// termSession only what never changes once the session is made (id, name,
-// cwd, account). It never takes the session's mu while holding the
-// heldTerm's, which elsewhere is taken the other way round.
+// The lock order: it takes each heldTerm's mu alone, and the session's mu
+// only once it has let go of that, to read the session's far end, account
+// and name, which a live move changes. It never takes the session's mu while
+// holding the heldTerm's, which elsewhere is taken the other way round.
 func (s *Server) attendAll(now time.Time) {
 	for _, ts := range s.everyTerminal() {
-		h, ok := ts.back.(*heldTerm)
+		h, ok := ts.far().(*heldTerm)
 		if !ok || h.gone() {
 			continue
 		}
@@ -372,7 +372,9 @@ func (s *Server) attendAll(now time.Time) {
 		if reason == "" && !quiet {
 			continue
 		}
+		ts.mu.Lock()
 		e := events.Event{Account: ts.account, Session: ts.id, Name: ts.eventName()}
+		ts.mu.Unlock()
 		if reason != "" {
 			at := e
 			at.Type, at.Reason, at.Text = events.SessionAttention, reason, attnWords[reason]

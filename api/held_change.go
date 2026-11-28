@@ -310,10 +310,11 @@ var heldChangeBeforeClaim = func(string) {}
 // claimed, since it was read before (store.Open's lock among what lies
 // between): what, "resume" or "move", is refused unless the session is
 // still there (404 not_found: a forget got there first), still stopped
-// (409 running), readable (409 foreign), resumable on the same conversation
-// (409 moving), and on the same account (409 moving; for a move the
-// account it moves from), each refusal saying what changed, of the session
-// by the name it had when it was read. Its offset is taken from what was
+// (409 running), readable (409 foreign), resumable (409 conversation, as the
+// first check answers), on the same conversation (409 moving), and on the
+// same account (409 moving; for a move the account it moves from), each
+// refusal saying what changed, of the session by the name it had when it
+// was read. Its offset is taken from what was
 // just read, so a life it had in between (resumed and stopped meanwhile) is
 // gone on from where that one got to, and never from further back.
 func (s *Server) heldChangeRecheck(as *heldAs, what string) error {
@@ -329,7 +330,9 @@ func (s *Server) heldChangeRecheck(as *heldAs, what string) error {
 		return heldChangeRefuse(http.StatusConflict, "running", "session "+name+" started again while the "+what+" was asked for; stop it first")
 	case rec.State != holdwire.StateEnded && rec.State != holdwire.StateInterrupted:
 		return heldChangeRefuse(http.StatusConflict, "foreign", "session "+name+"'s record cannot be read any more, so the "+what+" is not made")
-	case !rec.Resumable() || m.Conversation != as.conversation:
+	case !rec.Resumable():
+		return heldChangeUnresumable(&rec)
+	case m.Conversation != as.conversation:
 		return heldChangeRefuse(http.StatusConflict, "moving", "session "+name+" is on another conversation now; ask again")
 	case as.account != 0 && m.Account != as.account:
 		return heldChangeRefuse(http.StatusConflict, "moving", fmt.Sprintf("session %s moved to account %d while the %s was asked for; ask again", name, m.Account, what))
@@ -405,6 +408,9 @@ func (s *Server) stoppedRecord(id string) (*holdwire.Record, error) {
 		return nil, heldChangeMoving(name)
 	}
 	if ts != nil && !ts.over() {
+		if ts.heldHandoverOn() {
+			return nil, heldChangeMoving(heldChangeName(ts))
+		}
 		return nil, heldChangeRefuse(http.StatusConflict, "running",
 			"session "+heldChangeName(ts)+" is running; only a stopped session is resumed or forgotten")
 	}
@@ -521,12 +527,13 @@ func (s *Server) heldChangeClaim(id, conv string, resume bool) error {
 // in, in memory and from its record alike.
 const heldChangeResuming holdwire.RecordState = "resuming"
 
-// heldChangeBack is ts's holder, when ts is a held session.
+// heldChangeBack is ts's holder, when ts is a held session, read under
+// ts.mu (far).
 func heldChangeBack(ts *termSession) (*heldTerm, bool) {
 	if ts == nil {
 		return nil, false
 	}
-	h, ok := ts.back.(*heldTerm)
+	h, ok := ts.far().(*heldTerm)
 	return h, ok
 }
 
@@ -648,14 +655,17 @@ func (s *Server) heldChangeOnLocked(records []holdwire.Record, conv, except stri
 		return name, true // a new terminal starting on it (terminalsClaim)
 	}
 	for id, ts := range s.terms {
-		h, ok := heldChangeBack(ts)
-		if id == except || !ok {
+		if id == except {
 			continue
 		}
 		ts.mu.Lock()
-		h.mu.Lock()
-		on, name := !ts.ended && h.conv == conv, h.name()
-		h.mu.Unlock()
+		h, ok := ts.back.(*heldTerm)
+		on, name := false, ""
+		if ok {
+			h.mu.Lock()
+			on, name = !ts.ended && h.conv == conv, h.name()
+			h.mu.Unlock()
+		}
 		ts.mu.Unlock()
 		if on {
 			return name, true

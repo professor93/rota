@@ -79,6 +79,9 @@ func (s *Server) heldMoveFind(id string) (*termSession, *holdwire.Record, error)
 		return nil, nil, refuse(http.StatusNotFound, "no terminal "+id)
 	}
 	if ts := s.findTerminal(id); ts != nil && ts.held() && !ts.over() {
+		if ts.heldHandoverOn() {
+			return nil, nil, heldChangeMoving(heldChangeName(ts))
+		}
 		rec := holdwire.Judge(s.terminals, id)
 		return ts, &rec, nil
 	}

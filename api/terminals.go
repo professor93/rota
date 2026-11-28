@@ -336,6 +336,13 @@ func (s *Server) sendTerminal(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "text is empty; a send types a message and then Enter")
 		return
 	}
+	if ts != nil {
+		// Nothing is typed into a session while it moves (I4).
+		if err := ts.heldHandoverMoving(); err != nil {
+			sendRefused(w, http.StatusConflict, "moving", err.Error(), "")
+			return
+		}
+	}
 	if name, resuming := terminalsResuming(ts, rec); resuming {
 		sendRefused(w, http.StatusConflict, "moving", terminalsBeingResumed(name), "")
 		return
@@ -348,7 +355,7 @@ func (s *Server) sendTerminal(w http.ResponseWriter, r *http.Request) {
 		sendRefused(w, http.StatusConflict, reason, recordRefusal(rec), "")
 		return
 	}
-	h, held := ts.back.(*heldTerm)
+	h, held := ts.far().(*heldTerm)
 	switch {
 	case !held:
 		sendRefused(w, http.StatusConflict, "not_held",
@@ -361,6 +368,10 @@ func (s *Server) sendTerminal(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	person := s.personOf(p)
 	x, answer := ts.letSendIn(h, person, p.Name)
+	if answer.Code == heldHandoverSent {
+		sendRefused(w, http.StatusConflict, "moving", answer.Message, "")
+		return
+	}
 	if answer.Code == sentKeyboard {
 		holder := answer.Message
 		sendRefused(w, http.StatusConflict, "keyboard", holder+" holds the keyboard of this session", holder)
