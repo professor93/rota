@@ -370,6 +370,18 @@ function termFrame(doc) {
       renderTerm();
       refreshTerminals();
       break;
+    case "moved":
+      // A held session moved to another account in place: the panel and the
+      // list say the account it is on now. The screen is left as it is,
+      // for the repaint the server sends next.
+      if (termInfo && doc.account && typeof doc.account === "object") {
+        const a = doc.account;
+        termInfo.account = { id: a.id, label: typeof a.label === "string" ? a.label : "",
+          provider: typeof a.provider === "string" ? a.provider : "" };
+      }
+      renderTermInfo(); renderTermList();
+      refreshTerminals();
+      break;
     case "error":
       termSay(doc.message || "that was refused");
       break;
