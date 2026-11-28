@@ -36,7 +36,8 @@ import (
 var (
 	// holdBeat is how often this end pings a holder, and a third of how long
 	// a link may say nothing before it is treated as gone: the holder's own
-	// Beat, so both ends judge a link alike.
+	// Beat, so both ends judge a link alike. A server reads it once, as it
+	// starts (Server.beat).
 	holdBeat = 10 * time.Second
 	// holdHandshake bounds dialling a holder and its first frames.
 	holdHandshake = 2 * time.Second
@@ -82,13 +83,13 @@ var heldFeatures = []string{holdwire.FeatScreen, holdwire.FeatState, holdwire.Fe
 /* ---------------------------------------------------------------- the link --- */
 
 // linkHolder dials a holder, agrees a major and asks for output from the
-// offset since picks, given the welcome.
-func linkHolder(dir string, since func(*holdwire.WelcomeMsg) int64) (*share.Conn, *holdwire.WelcomeMsg, error) {
+// offset since picks, given the welcome. beat is the link's beat.
+func linkHolder(dir string, beat time.Duration, since func(*holdwire.WelcomeMsg) int64) (*share.Conn, *holdwire.WelcomeMsg, error) {
 	c, err := net.DialTimeout("unix", holdwire.SockPath(dir), holdHandshake)
 	if err != nil {
 		return nil, nil, err
 	}
-	conn := share.NewConn(c, holdBeat)
+	conn := share.NewConn(c, beat)
 	conn.Deadline(time.Now().Add(holdHandshake))
 	fail := func(err error) (*share.Conn, *holdwire.WelcomeMsg, error) {
 		conn.Close()
@@ -395,7 +396,7 @@ func (h *heldTerm) run(termSink) int {
 }
 
 func (h *heldTerm) ping(stop chan struct{}) {
-	t := time.NewTicker(holdBeat)
+	t := time.NewTicker(h.s.beat)
 	defer t.Stop()
 	for {
 		select {
@@ -490,7 +491,7 @@ func (h *heldTerm) relink() (code int, back bool) {
 			}
 			return -1, false
 		}
-		conn, w, err := linkHolder(h.dir, func(*holdwire.WelcomeMsg) int64 { return h.ts.end() })
+		conn, w, err := linkHolder(h.dir, h.s.beat, func(*holdwire.WelcomeMsg) int64 { return h.ts.end() })
 		if err == nil {
 			h.mu.Lock()
 			h.conn, h.features = conn, w.Features

@@ -1,6 +1,7 @@
 package attach
 
 import (
+	"context"
 	"regexp"
 	"time"
 
@@ -28,7 +29,7 @@ const settleMax = 64 << 10
 func (r *runner) settle() bool {
 	r.write([]byte("\x1b[c"))
 	if r.out.err != nil {
-		r.end(Lost, 0, r.out.err)
+		r.end(Lost, 0, r.lostBy(r.out.err))
 		return false
 	}
 	timer := time.NewTimer(settleFor)
@@ -37,12 +38,12 @@ func (r *runner) settle() bool {
 	for {
 		select {
 		case <-r.ctx.Done():
-			r.end(Lost, 0, r.ctx.Err())
+			r.end(Lost, 0, context.Cause(r.ctx))
 			return false
 		case p, ok := <-r.t.Input():
 			if !ok {
 				r.inEnded = true
-				r.end(Lost, 0, runInputEnd(r.t))
+				r.end(Lost, 0, r.lostBy(runInputEnd(r.t)))
 				return false
 			}
 			held = append(held, p...)

@@ -251,8 +251,12 @@ func TestAChildsRecordIsAliveOnlyWithItsOwnStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		before, ok := earlierTicks(ticks)
+		if !ok {
+			t.Skipf("the child started at tick %d, and no tick since boot is earlier", ticks)
+		}
 		own = claudeRecord{pid: child, procStart: strconv.FormatInt(ticks, 10), startedAt: time.Now(), pidDomain: proc.PidDomain()}
-		earlier = own.with(func(r *claudeRecord) { r.procStart = strconv.FormatInt(ticks-6000, 10) })
+		earlier = own.with(func(r *claudeRecord) { r.procStart = strconv.FormatInt(before, 10) })
 	case "darwin":
 		started, err := proc.StartTime(child)
 		if err != nil {
@@ -272,6 +276,47 @@ func TestAChildsRecordIsAliveOnlyWithItsOwnStart(t *testing.T) {
 	earlier.write(t, home, name)
 	if live := claudeLive(home); len(live) != 0 {
 		t.Fatalf("another's record at the child's pid: %v", live)
+	}
+}
+
+// earlierTicks is a start in ticks since boot before ticks: a minute
+// earlier at 100 ticks a second, or half of ticks on a machine booted less
+// than a minute before (a fresh CI runner), so that it is always a start a
+// record may give, above zero; none before tick 2.
+func earlierTicks(ticks int64) (int64, bool) {
+	switch {
+	case ticks > 6000:
+		return ticks - 6000, true
+	case ticks >= 2:
+		return ticks / 2, true
+	}
+	return 0, false
+}
+
+// The earlier start the test above gives a leftover is a tick a record may
+// give, below the child's, however soon after boot the child started, and
+// a record that gives it is another's, by the same judgement.
+func TestAnEarlierStartIsATickARecordMayGive(t *testing.T) {
+	pid := os.Getpid()
+	for _, ticks := range []int64{2, 3, 59, 4000, 5999, 6000, 6001, 48273615} {
+		before, ok := earlierTicks(ticks)
+		if !ok || before <= 0 || before >= ticks {
+			t.Fatalf("earlier than tick %d: %d %v", ticks, before, ok)
+		}
+		t.Run(strconv.FormatInt(ticks, 10), func(t *testing.T) {
+			onLinux(t, map[int]int64{pid: ticks})
+			if !aliveIn(t, linuxWrittenBy(pid, ticks), "sessions/41.json") {
+				t.Fatalf("the writer itself, at tick %d, reads gone", ticks)
+			}
+			if aliveIn(t, linuxWrittenBy(pid, before), "sessions/41.json") {
+				t.Fatalf("a writer at tick %d, before %d, reads alive", before, ticks)
+			}
+		})
+	}
+	for _, ticks := range []int64{0, 1} {
+		if before, ok := earlierTicks(ticks); ok {
+			t.Fatalf("earlier than tick %d: %d", ticks, before)
+		}
 	}
 }
 
