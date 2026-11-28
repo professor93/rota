@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/professor93/rota/internal/events"
 	"github.com/professor93/rota/internal/holdwire"
 	rota "github.com/professor93/rota/lib"
 )
@@ -132,26 +133,47 @@ func (ts *termSession) heldHandoverClaim(hand *handover) error {
 // answers the move. next is the session going on with that holder; false
 // is the move having ended without it, answered already, after which run
 // ends the session (finish), or, when this server let go of it, leaves it.
+//
+// The life that ended is said once the move's outcome is known, in its true
+// words: moved when the session was handed over, stopped by whoever stopped
+// it, or stopped with why the move could not start there; always on the
+// account it ran on.
 func (ts *termSession) takeOver(code int) (next bool) {
 	s := ts.s
 	ts.mu.Lock()
 	hand := ts.hand
-	if hand.cancel != "" {
-		// Stopped before its CLI ended: said as the stop it is.
-		ts.endWhy, ts.endText = "", ""
-	}
 	ts.mu.Unlock()
-	// Before anything changes: its CLI ended on the account it leaves.
-	ts.sayEnded(code)
 	p := hand.plan
+	interrupted := ts.interrupted() // of the far end that returned
 	give := func(err error) bool {
 		if h := ts.heldHandoverTake(); h != nil {
 			h.done <- err
 		}
 		return false
 	}
+	// follow is the account the target's holder wrote the session's record
+	// on, if one did before the move ended: the session follows its record,
+	// which every later resume, move and forget reads.
+	var follow *rota.Account
+	var followCwd string
+	// halt answers a move a stop or this server's stopping ended. A stop is
+	// said as that person's, by finish; a session this server let go of is
+	// said here, since nothing after this does.
+	halt := func(err error) bool {
+		ts.mu.Lock()
+		left, cancel := ts.left, hand.cancel
+		ts.mu.Unlock()
+		if left && cancel == "" {
+			ts.heldHandoverSay(code, interrupted, whyStopped, "was stopped to move to "+p.to.Label()+
+				", and this server stopped before it started there", follow, followCwd)
+		} else {
+			ts.heldHandoverSay(code, interrupted, "", "", follow, followCwd) // stopped by that person
+		}
+		return give(err)
+	}
 	fail := func(why string) bool {
-		ts.endingAs("", "")
+		ts.heldHandoverSay(code, interrupted, whyStopped, "was stopped to move to "+p.to.Label()+
+			", but could not be started there: "+why, follow, followCwd)
 		return give(heldHandoverFailed(hand, why))
 	}
 
@@ -161,14 +183,14 @@ func (ts *termSession) takeOver(code int) (next bool) {
 	lock := holdwire.LockPath(dir)
 	for deadline := time.Now().Add(holdSettle + time.Second); holdwire.Locked(lock); time.Sleep(holdSettlePoll) {
 		if err := ts.heldHandoverHalted(hand); err != nil {
-			return give(err)
+			return halt(err)
 		}
 		if !time.Now().Before(deadline) {
 			return fail("its CLI did not let go of the session in time")
 		}
 	}
 	if err := ts.heldHandoverHalted(hand); err != nil {
-		return give(err)
+		return halt(err)
 	}
 	// Offsets for one id never go backwards: on from the furthest the
 	// session and its record got to.
@@ -183,9 +205,12 @@ func (ts *termSession) takeOver(code int) (next bool) {
 	// Prepared again for the target as it is now, so Remote Control and the
 	// guard against it are decided right before it starts (M4), at the size
 	// the session has, which nothing has changed since its CLI was hung up.
+	// A stop or this server's stopping is looked for before each step and
+	// after each that fails, so neither is answered as the failure it
+	// caused, and no holder is started once this server has let go.
 	handoverAt("spawn")
 	if err := ts.heldHandoverHalted(hand); err != nil {
-		return give(err)
+		return halt(err)
 	}
 	cwd, err := s.terminalCwd(p.req.Cwd)
 	if err != nil {
@@ -197,12 +222,23 @@ func (ts *termSession) takeOver(code int) (next bool) {
 	req.Cols, req.Rows = ts.cols, ts.rows
 	ts.mu.Unlock()
 	hreq, a, err := s.prepareHeld(hand.r, termKindAccount, &req, cwd, &as)
+	if stop := ts.heldHandoverHalted(hand); stop != nil {
+		return halt(stop)
+	}
 	if err != nil {
 		return fail(err.Error())
 	}
 	hreq.Cols, hreq.Rows, hreq.Offset = req.Cols, req.Rows, offset
 	h, _, ready, err := s.spawnLinked(hreq)
 	if err != nil {
+		// A holder that wrote the session's record before it failed or was
+		// told to stop has put it on the target.
+		if m, merr := holdwire.ReadMeta(dir); merr == nil && m.Account == a.ID {
+			follow, followCwd = a, cwd
+		}
+		if stop := ts.heldHandoverHalted(hand); stop != nil {
+			return halt(stop)
+		}
 		return fail(err.Error())
 	}
 	// On its conversation from the start, as a resumed session is (I5),
@@ -223,23 +259,43 @@ func (ts *termSession) takeOver(code int) (next bool) {
 	s.termsMu.Lock()
 	ts.mu.Lock()
 	cancel, stopping := hand.cancel, s.stopping || ts.left
-	if cancel == "" && !stopping {
+	old := ts.back
+	var ended events.Event
+	said := false
+	switch {
+	case cancel != "":
+		// Said as that person's stop, on the account its CLI ran on; then
+		// the session follows its record, which the new holder wrote on the
+		// target and records its own ending in.
+		ts.endWhy, ts.endText = "", ""
+		ended, said = ts.sayEndedLocked(code, interrupted)
+		ts.heldHandoverFollow(a, cwd)
+	case stopping:
+		// It moved, and goes on for the next daemon, which says nothing of
+		// a session it takes up.
+		ended, said = ts.sayEndedLocked(code, interrupted)
+		ts.left = true
+	default:
+		ended, said = ts.sayEndedLocked(code, interrupted) // moved, on the account it leaves
 		ts.back = h
-		ts.account, ts.label, ts.provider, ts.cwd = a.ID, a.Label(), a.Provider, cwd
+		ts.heldHandoverFollow(a, cwd)
 		ts.runsOn(credOf(a), ready.TokenUntil)
 		// Every per-life field starts again: this life ends in its own
-		// words, and its token's end is said of its own token.
+		// words, and its token's end is said of its own token. started is
+		// the session's, not the life's: it is one session, and its words
+		// say how long it has run.
 		ts.killing, ts.stoppedBy, ts.stoppedIdle = false, "", false
 		ts.endWhy, ts.endText, ts.unsaid, ts.endSaid = "", "", false, false
 		ts.tokenSaid = !ts.tokenUntil.IsZero() && !s.now().Before(ts.tokenUntil)
 		ts.hand = nil
 		ts.tell(map[string]any{"type": "moved",
 			"account": map[string]any{"id": a.ID, "label": a.Label(), "provider": a.Provider}})
-	} else if stopping {
-		ts.left = true
 	}
 	ts.mu.Unlock()
 	s.termsMu.Unlock()
+	if said {
+		s.emit(ended)
+	}
 	switch {
 	case cancel != "":
 		// It records its own ending, so the session reads stopped and
@@ -253,11 +309,34 @@ func (ts *termSession) takeOver(code int) (next bool) {
 		return give(refuse(http.StatusServiceUnavailable,
 			"this server is stopping; session "+p.name+" moved and goes on running, for the next rota daemon"))
 	}
+	old.close() // the link to the holder it left, whose CLI has ended
 	ts.repaintViewers()
 	ts.audit("terminal moved", "account", a.ID, "from", p.as.account, "by", hand.by)
 	s.sessionStarted(ts, hand.by, whyMoved, "")
 	hand.done <- nil
 	return true
+}
+
+// heldHandoverSay says the life a move ended has ended, as why and text say
+// ("" for their own words), on the account it ran on, and then has the
+// session follow the record to follow, when a holder on it wrote one.
+func (ts *termSession) heldHandoverSay(code int, interrupted bool, why, text string, follow *rota.Account, cwd string) {
+	ts.mu.Lock()
+	ts.endWhy, ts.endText = why, text
+	e, said := ts.sayEndedLocked(code, interrupted)
+	if follow != nil {
+		ts.heldHandoverFollow(follow, cwd)
+	}
+	ts.mu.Unlock()
+	if said {
+		ts.s.emit(e)
+	}
+}
+
+// heldHandoverFollow puts the session on account a, in cwd, as its next
+// holder's record has it. Called with ts.mu held.
+func (ts *termSession) heldHandoverFollow(a *rota.Account, cwd string) {
+	ts.account, ts.label, ts.provider, ts.cwd = a.ID, a.Label(), a.Provider, cwd
 }
 
 // heldHandoverHalted is what ended the move hand before the session was
@@ -307,10 +386,13 @@ func (ts *termSession) heldHandoverMoving() error {
 // heldHandoverSent is a send's answer (letSendIn) while the session moves,
 // or once it has moved from the far end the send was asked of, which
 // heldHandoverSentAgain says.
-const (
-	heldHandoverSent      = "moving"
-	heldHandoverSentAgain = "the session moved to another account as the send was asked for; send it again"
-)
+const heldHandoverSent = "moving"
+
+// heldHandoverSentAgain is a send that read the far end a move has since
+// replaced: it was typed into neither, and goes again.
+func heldHandoverSentAgain(name string) string {
+	return "session " + name + " moved to another account as the send was asked for; send it again"
+}
 
 // heldHandoverTyping is the refusal of keystrokes, a resize or a send while
 // the session moves (I4, R36).
@@ -336,13 +418,12 @@ func heldHandoverStopping(hand *handover) error {
 }
 
 // heldHandoverDescribe is a moving session's description: on its way, as a
-// stopped session being resumed is, and not resumable meanwhile. One whose
-// CLI has gone has not ended. Called with the session's mu held.
-func heldHandoverDescribe(doc map[string]any, ended bool) {
+// stopped session being resumed is, and not resumable meanwhile. It has not
+// ended, though the CLI it is moving from may have: a session that ends
+// answers its move as it does (finish). Called with the session's mu held.
+func heldHandoverDescribe(doc map[string]any) {
 	doc["state"], doc["resumable"] = string(heldChangeResuming), false
-	if !ended {
-		doc["ended"], doc["waiting_for"] = false, ""
-		delete(doc, "exit")
-		delete(doc, "ended_at")
-	}
+	doc["ended"], doc["waiting_for"] = false, ""
+	delete(doc, "exit")
+	delete(doc, "ended_at")
 }

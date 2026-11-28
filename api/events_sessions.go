@@ -134,18 +134,30 @@ func (ts *termSession) sessionEnded(code int) {
 }
 
 // sayEnded says this life of ts has ended with code, why and after how long,
-// once, and leaves who is attached as it is: a live move says its CLI ended
-// on the account it leaves, and its viewers stay through it (takeOver).
+// once, and leaves who is attached as it is: a live move says the life its
+// CLI ended on once the move's outcome is known, and its viewers stay
+// through it (takeOver).
+func (ts *termSession) sayEnded(code int) {
+	interrupted := ts.interrupted()
+	ts.mu.Lock()
+	e, said := ts.sayEndedLocked(code, interrupted)
+	ts.mu.Unlock()
+	if said {
+		ts.s.emit(e)
+	}
+}
+
+// sayEndedLocked is sayEnded's event, built with ts.mu held and marked said,
+// for the caller to emit once it lets go of the lock; false is nothing to
+// say. interrupted is the far end it ended on having gone without its CLI's
+// exit.
 //
 // The reason is the one endingAs gave; else interrupted, for a holder that
 // went without its CLI's exit; else stopped, for one somebody stopped; else
 // exited. A session never said to have started (unsaid) ends unsaid too.
-func (ts *termSession) sayEnded(code int) {
-	interrupted := ts.interrupted()
-	ts.mu.Lock()
+func (ts *termSession) sayEndedLocked(code int, interrupted bool) (events.Event, bool) {
 	if ts.unsaid || ts.endSaid {
-		ts.mu.Unlock()
-		return
+		return events.Event{}, false
 	}
 	ts.endSaid = true
 	why, text, by, idle := ts.endWhy, ts.endText, ts.stoppedBy, ts.stoppedIdle
@@ -165,10 +177,8 @@ func (ts *termSession) sayEnded(code int) {
 	if text == "" {
 		text = ts.endedWords(why, by, idle, code, ts.s.now().Sub(ts.started))
 	}
-	e := events.Event{Type: events.SessionEnded, Account: ts.account, Session: ts.id,
-		Name: ts.eventName(), Reason: why, Exit: &code, Text: text}
-	ts.mu.Unlock()
-	ts.s.emit(e)
+	return events.Event{Type: events.SessionEnded, Account: ts.account, Session: ts.id,
+		Name: ts.eventName(), Reason: why, Exit: &code, Text: text}, true
 }
 
 // interrupted reports whether ts is a held session whose holder went away

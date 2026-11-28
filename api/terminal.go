@@ -1046,7 +1046,10 @@ func (ts *termSession) letSendIn(h *heldTerm, person, name string) (*sending, ho
 		// Moving: nothing is typed into it until it has (I4).
 		return nil, holdwire.SentMsg{Code: heldHandoverSent, Message: heldHandoverTyping(ts.hand).Error()}
 	case ts.back != h:
-		return nil, holdwire.SentMsg{Code: heldHandoverSent, Message: heldHandoverSentAgain}
+		h.mu.Lock()
+		name := h.name()
+		h.mu.Unlock()
+		return nil, holdwire.SentMsg{Code: heldHandoverSent, Message: heldHandoverSentAgain(name)}
 	case !ts.free() && (person == "" || person != ts.holderPerson):
 		return nil, holdwire.SentMsg{Code: sentKeyboard, Message: ts.heldBy()}
 	}
@@ -1601,6 +1604,7 @@ func (ts *termSession) run() {
 			ts.letGone()
 			return
 		case !moving:
+			terminalFinishing(ts.id)
 			ts.finish(code)
 			return
 		case !ts.takeOver(code):
@@ -1619,6 +1623,11 @@ func (ts *termSession) run() {
 		}
 	}
 }
+
+// terminalFinishing is called with a terminal's id once its far end has
+// returned with no move under way, right before it finishes. A test's seam
+// for a move asked in that moment; nothing otherwise.
+var terminalFinishing = func(string) {}
 
 // isLeft reports whether this server has let go of the terminal.
 func (ts *termSession) isLeft() bool {
@@ -1815,7 +1824,7 @@ func (ts *termSession) describe() map[string]any {
 	// holding it is still there.
 	ts.back.describe(doc)
 	if ts.hand != nil {
-		heldHandoverDescribe(doc, ts.ended)
+		heldHandoverDescribe(doc)
 	}
 	if ts.ended {
 		doc["exit"] = ts.exit

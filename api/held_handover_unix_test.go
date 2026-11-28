@@ -130,6 +130,34 @@ func handoverAsk(p *terms, method, path string, body any) int {
 
 const handoverTyping = "session mv is moving to #3 b@x; typing goes on once it has"
 
+// handoverOldGone waits for the CLI a move of id stopped to have gone: its
+// far end reads stopped while the session moves.
+func handoverOldGone(t *testing.T, p *terms, id string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		ts := p.api.findTerminal(id)
+		if ts == nil {
+			continue
+		}
+		if h, ok := ts.far().(*heldTerm); ok && ts.heldHandoverOn() {
+			h.mu.Lock()
+			gone := h.state != heldLive
+			h.mu.Unlock()
+			if gone {
+				return
+			}
+		}
+	}
+	t.Fatalf("the CLI the move of %s stopped never went", id)
+}
+
+// handoverEnded is every session.ended said of id, once a moment has passed
+// for a second one to have come.
+func handoverEnded(p *terms, id string) []events.Event {
+	time.Sleep(200 * time.Millisecond)
+	return sessOf(p.api, events.SessionEnded, id)
+}
+
 /* ---------------------------------------------------------------- moving --- */
 
 // A live session moved keeps its id and its viewer: the viewer is told
@@ -199,7 +227,7 @@ func TestALiveMoveAsksFirst(t *testing.T) {
 func TestAStopDuringAMoveEndsIt(t *testing.T) {
 	p, id, reqs := handoverRig(t, []string{"FAKE_HOLDER_RECORD_LATE=1500ms"}, nil)
 	answer := heldChangeLater(p.harness, id, map[string]any{"account": 3, "confirm": true})
-	sessWait(t, p.api, events.SessionEnded, id, 5*time.Second)
+	handoverOldGone(t, p, id)
 	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("DELETE during the move: %d %s", resp.StatusCode, raw)
 	}
@@ -213,9 +241,10 @@ func TestAStopDuringAMoveEndsIt(t *testing.T) {
 	if doc := p.waitEnded(id); doc["resumable"] != true || heldMoveOn(doc) != 1 {
 		t.Fatalf("the session after: %v", doc)
 	}
-	time.Sleep(200 * time.Millisecond)
-	if ended := sessOf(p.api, events.SessionEnded, id); len(ended) != 1 {
-		t.Fatalf("session.ended was said %d times: %+v", len(ended), ended)
+	// Said once, as the stop it was, on the account its CLI ran on.
+	if ended := handoverEnded(p, id); len(ended) != 1 || ended[0].Reason != whyStopped || ended[0].Account != 1 ||
+		!strings.HasPrefix(ended[0].Text, "was stopped by token after ") {
+		t.Fatalf("session.ended said %+v", ended)
 	}
 	if rec := heldChangeWaitStopped(t, p, id); !rec.Resumable() {
 		t.Fatalf("the record is not resumable: %+v", rec.Meta)
@@ -247,8 +276,13 @@ func TestAStopJustBeforeTheSwapStillEndsIt(t *testing.T) {
 	if rec.Meta.Account != 3 || rec.Meta.Exit == nil || !rec.Resumable() {
 		t.Fatalf("the record after: %s %+v", rec.State, rec.Meta)
 	}
-	if doc := p.waitEnded(id); doc["resumable"] != true {
+	// The session follows its record, on #3, so a resume from the list
+	// lands where its record says; its life is said as stopped, on #1.
+	if doc := p.waitEnded(id); doc["resumable"] != true || heldMoveOn(doc) != 3 {
 		t.Fatalf("the session after: %v", doc)
+	}
+	if ended := handoverEnded(p, id); len(ended) != 1 || ended[0].Reason != whyStopped || ended[0].Account != 1 {
+		t.Fatalf("session.ended said %+v", ended)
 	}
 }
 
@@ -285,7 +319,7 @@ func TestTheDaemonStoppingAtTheSwapLetsTheNewHolderGo(t *testing.T) {
 func TestTheDaemonStoppingMidMoveLeavesItResumable(t *testing.T) {
 	p, id, reqs := handoverRig(t, []string{"FAKE_HOLDER_RECORD_LATE=1500ms"}, nil)
 	answer := heldChangeLater(p.harness, id, map[string]any{"account": 3, "confirm": true})
-	sessWait(t, p.api, events.SessionEnded, id, 5*time.Second)
+	handoverOldGone(t, p, id)
 	p.api.Stop()
 	doc := handoverWait(t, answer, 2*time.Second, "the move's answer")
 	if msg, _ := doc["error"].(string); doc["status"] != http.StatusServiceUnavailable || !strings.HasPrefix(msg, "this server is stopping; ") {
@@ -327,10 +361,10 @@ func TestAMoveThatCannotStartLeavesItResumable(t *testing.T) {
 	if doc := p.waitEnded(id); doc["resumable"] != true || heldMoveOn(doc) != 1 {
 		t.Fatalf("the session after: %v", doc)
 	}
-	// Its ending was said as its CLI went, and is not said again.
-	time.Sleep(200 * time.Millisecond)
-	if ended := sessOf(p.api, events.SessionEnded, id); len(ended) != 1 || ended[0].Account != 1 {
-		t.Fatalf("session.ended was said %d times: %+v", len(ended), ended)
+	// Said once, as stopped, on #1, saying why the move did not start.
+	if ended := handoverEnded(p, id); len(ended) != 1 || ended[0].Account != 1 || ended[0].Reason != whyStopped ||
+		ended[0].Text != "was stopped to move to b@x, but could not be started there: internal error" {
+		t.Fatalf("session.ended said %+v", ended)
 	}
 }
 
@@ -592,5 +626,132 @@ func TestAMoveIsAuditedAsAMove(t *testing.T) {
 	if !strings.Contains(log, `msg="terminal moving"`) || !strings.Contains(log, `msg="terminal moved"`) ||
 		strings.Contains(log, `msg="terminal killed"`) {
 		t.Fatalf("the audit:\n%s", log)
+	}
+}
+
+/* ---------------------------------------- while the target is starting --- */
+
+// handoverSpawning is handoverRig whose second holder takes slow to answer,
+// and spawning, which says that holder is on its way.
+func handoverSpawning(t *testing.T, slow string) (p *terms, id string, reqs func() []holdwire.Request, spawning <-chan struct{}) {
+	t.Helper()
+	ch := make(chan struct{}, 1)
+	p, id, reqs = handoverRig(t, nil, func(n int) []string {
+		if n != 2 {
+			return nil
+		}
+		ch <- struct{}{}
+		return []string{"FAKE_HOLDER_SLOW=" + slow}
+	})
+	return p, id, reqs, ch
+}
+
+// The daemon stopping while the target's holder starts is answered as the
+// server stopping, not as the start it made fail, and leaves no CLI that
+// nobody holds.
+func TestTheDaemonStoppingWhileTheTargetStartsIsSaid(t *testing.T) {
+	p, id, _, spawning := handoverSpawning(t, "1s")
+	answer := heldChangeLater(p.harness, id, map[string]any{"account": 3, "confirm": true})
+	handoverWait(t, spawning, 30*time.Second, "the target's holder")
+	p.api.Stop()
+	doc := handoverWait(t, answer, 3*time.Second, "the move's answer")
+	notStarted := "this server is stopping; session mv was stopped for its move to #3 b@x and is not started there; r resumes it where it was"
+	moved := "this server is stopping; session mv moved and goes on running, for the next rota daemon"
+	switch {
+	case doc["status"] != http.StatusServiceUnavailable:
+		t.Fatalf("the move answered %v, want 503", doc)
+	case doc["error"] == notStarted:
+		if rec := heldChangeWaitStopped(t, p, id); !rec.Resumable() {
+			t.Fatalf("the record after: %s %+v", rec.State, rec.Meta)
+		}
+	case doc["error"] == moved:
+		// Linked before Stop let go of the store: it goes on, for the next.
+		if rec := holdwire.Judge(p.terminals(), id); rec.State != holdwire.StateLive || rec.Meta.Account != 3 {
+			t.Fatalf("the moved session is not running: %s %+v", rec.State, rec.Meta)
+		}
+	default:
+		t.Fatalf("the move answered %v", doc)
+	}
+}
+
+// A stop while the target's holder starts wins: the move is answered with
+// the stop's words, and the session ends stopped, following its record.
+func TestAStopWhileTheTargetStartsWins(t *testing.T) {
+	p, id, reqs, spawning := handoverSpawning(t, "500ms")
+	answer := heldChangeLater(p.harness, id, map[string]any{"account": 3, "confirm": true})
+	handoverWait(t, spawning, 30*time.Second, "the target's holder")
+	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE while the target starts: %d %s", resp.StatusCode, raw)
+	}
+	doc := handoverWait(t, answer, 30*time.Second, "the move's answer")
+	if doc["status"] != http.StatusConflict || doc["reason"] != "moving" || doc["error"] != "a stop by token ended the move; the session is stopped" {
+		t.Fatalf("the move answered %v", doc)
+	}
+	rec := heldChangeWaitStopped(t, p, id)
+	if doc := p.waitEnded(id); doc["resumable"] != true || heldMoveOn(doc) != rec.Meta.Account {
+		t.Fatalf("the session after: %v, its record on #%d", doc, rec.Meta.Account)
+	}
+	if n := len(reqs()); n != 2 {
+		t.Fatalf("%d holders were started, want 2", n)
+	}
+}
+
+/* ------------------------------------------------- what it is asked during --- */
+
+// A move asked while a stop of the session is under way is refused, and
+// starts nothing: the stop that was answered 200 is what happens.
+func TestAMoveAskedWhileItStopsIsRefused(t *testing.T) {
+	p, id, reqs := handoverRig(t, nil, func(n int) []string {
+		if n == 1 {
+			return []string{"FAKE_HOLDER_DEAF=1"} // stops slowly: it ignores the stop
+		}
+		return nil
+	})
+	heldMoveBetween(t, id, func() {
+		if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusOK {
+			t.Errorf("DELETE meanwhile: %d %s", resp.StatusCode, raw)
+		}
+	})
+	status, doc := handoverMove(p, id, 3)
+	if status != http.StatusConflict || doc["reason"] != "moving" || doc["error"] != "session mv is being stopped, so it is not moved" {
+		t.Fatalf("a move during a stop: %d %v", status, doc)
+	}
+	if n := len(reqs()); n != 1 {
+		t.Fatalf("%d holders were started, want 1", n)
+	}
+}
+
+// A CLI that ends by itself as its move is claimed answers the move with
+// that ending, at once, and ends in its own words.
+func TestACLIThatEndsAsItsMoveIsAskedAnswersIt(t *testing.T) {
+	p, id, reqs := handoverRig(t, nil, nil)
+	answers := make(chan (<-chan map[string]any), 1)
+	var once sync.Once
+	terminalFinishing = func(got string) {
+		if got != id {
+			return
+		}
+		once.Do(func() {
+			answer := heldChangeLater(p.harness, id, map[string]any{"account": 3, "confirm": true})
+			answers <- answer
+			ts := p.api.findTerminal(id)
+			for deadline := time.Now().Add(10 * time.Second); !ts.heldHandoverOn() && time.Now().Before(deadline); {
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+	t.Cleanup(func() { terminalFinishing = func(string) {} })
+	heldChangeType(p, id, "exit 0")
+	answer := handoverWait(t, answers, 10*time.Second, "the move")
+	doc := handoverWait(t, answer, 5*time.Second, "the move's answer")
+	want := "session mv was stopped, but could not be started on #3 b@x: its CLI ended first, with exit 0; r resumes it where it was"
+	if doc["status"] != http.StatusBadGateway || doc["error"] != want {
+		t.Fatalf("the move answered %v", doc)
+	}
+	if ended := handoverEnded(p, id); len(ended) != 1 || ended[0].Reason != whyExited || ended[0].Account != 1 {
+		t.Fatalf("session.ended said %+v", ended)
+	}
+	if n := len(reqs()); n != 1 {
+		t.Fatalf("%d holders were started, want 1", n)
 	}
 }
