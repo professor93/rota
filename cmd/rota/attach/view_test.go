@@ -60,7 +60,11 @@ func TestViewportFollowsTheCursor(t *testing.T) {
 	}{
 		{"bottom-anchored", 100, 30, 40, 12, 29, 5, 0, 0, 19},
 		{"right to the cursor", 100, 30, 40, 12, 29, 70, 0, 31, 19},
-		{"up to the cursor", 100, 30, 40, 12, 10, 0, 0, 0, 10},
+		{"up to the cursor", 100, 30, 40, 12, 15, 0, 0, 0, 5},
+		// A fresh session has drawn its first rows and nothing below: they
+		// are what is shown, not the empty rows under the cursor.
+		{"a fresh session's top", 100, 30, 40, 12, 10, 0, 0, 0, 0},
+		{"nothing drawn yet", 100, 30, 40, 12, 0, 0, 0, 0, 0},
 		{"as wide as the session", 100, 30, 100, 12, 29, 70, 0, 0, 19},
 		{"stays where the cursor is in view", 100, 30, 40, 12, 29, 50, 31, 31, 19},
 		{"left to the cursor", 100, 30, 40, 12, 29, 20, 31, 20, 19},
@@ -147,6 +151,34 @@ func TestACropNeverWritesPastTheWindow(t *testing.T) {
 	want := ansi.Truncate(viewNote(100, 30, 40, 12), 40, "")
 	if !strings.HasPrefix(note, "\x1b[7m") || ansi.Strip(note) != want || !strings.HasPrefix(want, "100x30") {
 		t.Errorf("the note row is %q, want %q in reverse", note, want)
+	}
+}
+
+// TestAFreshSessionIsShownItsTop: a session that has drawn only its first
+// rows, as Claude Code does as it starts, with the cursor under them, is
+// shown those rows on a smaller window, the cursor on the last row shown,
+// and not the empty rows below them.
+func TestAFreshSessionIsShownItsTop(t *testing.T) {
+	v, out := viewTest(t, 100, 30, 40, 12)
+	for r := range 15 {
+		v.output([]byte(fmt.Sprintf("\x1b[%d;1Hline %d", r+1, r+1)))
+	}
+	v.output([]byte("\x1b[16;1H> "))
+	if !v.flush() {
+		t.Fatal("flush drew nothing")
+	}
+	rows := viewRows(out.Bytes())
+	for r := 1; r <= 10; r++ {
+		segs := rows[fmt.Sprint(r)]
+		if want := fmt.Sprintf("line %d", r+5); len(segs) == 0 || ansi.Strip(segs[len(segs)-1]) != want {
+			t.Errorf("row %d drew %q, want %q", r, segs, want)
+		}
+	}
+	if segs := rows["11"]; len(segs) == 0 || ansi.Strip(segs[len(segs)-1]) != ">" {
+		t.Errorf("row 11 drew %q, want the prompt", segs)
+	}
+	if !strings.HasSuffix(out.String(), "\x1b[11;3H\x1b[?25h") {
+		t.Errorf("the cursor is not on the last row shown, after the prompt: %q", out)
 	}
 }
 
