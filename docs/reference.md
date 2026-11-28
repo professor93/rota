@@ -6681,8 +6681,15 @@ its answer is the only copy of the new one. Nothing is sent once whoever asked
 has gone: what had not been sent is left for the next look, and `rota list` or
 `rota run` — headless, `--input` or the handover alike — then exits with status
 130 instead of going on, starting no CLI, after saying anything that went wrong
-beside the interrupt, such as a save that failed. An interrupt once the CLI is
-running is the CLI's, as it always was. Treat `re-auth
+beside the interrupt, such as a save that failed. A server request does the
+same. A run, open or not, or a terminal, left to the rotation, whose caller
+hangs up while the rotation reads usage starts nothing and is not answered,
+and nor does an open run whose caller hangs up while its launch refreshes the
+login; a server stopping meanwhile answers them `503`, saying it is stopping,
+and lets a `/v1/ws` start left to the rotation go with close code 1001, *the
+server is stopping*. Otherwise a `/v1/ws` start is the exception: its request
+lasts as long as the socket, so a client that goes before its run starts is
+seen only once the run has started. An interrupt once the CLI is running is the CLI's, as it always was. Treat `re-auth
 needed` as normal rather than as a fault. The refusal
 that ended the lineage is kept: `rota
 list` shows it in parentheses after `re-auth needed` — `re-auth needed
@@ -7049,7 +7056,11 @@ not a rule about it.
 `Pick` reads only what the caller already holds — it makes no network call,
 because deciding which account to spend must not depend on a provider being
 reachable. Refresh the quotas you want it to see first; `rotation.Choose`
-does exactly that, honouring the five-minute cache.
+does exactly that, honouring the five-minute cache. When it chooses (an id of
+0), a caller whose ctx is done before `Choose` begins, or while it reads
+usage, is handed no account, only ctx's error, so nothing is started for
+nobody; a refresh already sent is still waited for and saved first, as the
+store always does (see below). An account named by id is only looked up.
 
 Writing a different rule means importing `rota/lib` and ignoring
 `rota/rotation` — nothing in the SDK will argue.

@@ -118,6 +118,13 @@ type cancelWorld struct {
 
 func newCancelWorld(t *testing.T, every time.Duration, watch string, refresh ...string) *cancelWorld {
 	t.Helper()
+	return newCancelWorldWith(t, every, watch, nil, refresh...)
+}
+
+// newCancelWorldWith is newCancelWorld with tune applied to the server's
+// Options, when it is not nil.
+func newCancelWorldWith(t *testing.T, every time.Duration, watch string, tune func(*Options), refresh ...string) *cancelWorld {
+	t.Helper()
 	bin := t.TempDir()
 	if err := fakecli.Link(filepath.Join(bin, fakecli.Exe("claude"))); err != nil {
 		t.Fatal(err)
@@ -153,8 +160,12 @@ func newCancelWorld(t *testing.T, every time.Duration, watch string, refresh ...
 	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Options{Dir: dir, Token: "secret", Roots: []string{t.TempDir()}, RefreshEvery: every,
-		Routes: &Routes{API: true, WebSocket: true}})
+	opts := Options{Dir: dir, Token: "secret", Roots: []string{t.TempDir()}, RefreshEvery: every,
+		Routes: &Routes{API: true, WebSocket: true}}
+	if tune != nil {
+		tune(&opts)
+	}
+	s, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

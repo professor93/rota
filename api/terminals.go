@@ -259,6 +259,8 @@ func (s *Server) createTerminal(w http.ResponseWriter, r *http.Request) {
 		// A conversation another session is on: 409 with its reason.
 		heldChangeWrite(w, no)
 		return
+	case errors.Is(err, errGone):
+		return // the caller went away before anything was started; nobody is left to answer
 	case err != nil:
 		s.report(w, r, err)
 		return
@@ -766,10 +768,13 @@ func (s *Server) chooseTerminal(r *http.Request, kind string, id int) (*store.St
 	ctx, cancel := joinContexts(r.Context(), s.ctx)
 	defer cancel()
 	a, err := rotation.Choose(ctx, st, id)
-	if err == nil {
-		err = st.Launchable(ctx, a)
-	}
 	if err != nil {
+		// A request that ended while the rotation read usage starts nothing:
+		// nothing is answered to a caller who left, and one still there is
+		// told the server is stopping.
+		return nil, nil, s.leftOr(r, err, refuse(http.StatusServiceUnavailable, termStopping))
+	}
+	if err := st.Launchable(ctx, a); err != nil {
 		return nil, nil, err
 	}
 	handed = true
