@@ -38,7 +38,7 @@ var (
 	// a link may say nothing before it is treated as gone: the holder's own
 	// Beat, so both ends judge a link alike. A server reads it once, as it
 	// starts (Server.beat).
-	holdBeat = 10 * time.Second
+	holdBeat = holdBeatUsual
 	// holdHandshake bounds dialling a holder and its first frames.
 	holdHandshake = 2 * time.Second
 	// holdRedial is how often a lost link to a holder that is still alive
@@ -54,6 +54,10 @@ var (
 	// termKillAfter, and must have the time to record that ending.
 	holdKillLater = 2 * time.Second
 )
+
+// holdBeatUsual is holdBeat as rota ships it, and the beat of a Server
+// that New did not make.
+const holdBeatUsual = 10 * time.Second
 
 const (
 	// heldTyped is how many keystroke frames are remembered by sequence
@@ -395,8 +399,17 @@ func (h *heldTerm) run(termSink) int {
 	}
 }
 
+// linkBeat is the beat s's links to holders go by: the one New read, or
+// holdBeatUsual for a Server New did not make, which has none.
+func (s *Server) linkBeat() time.Duration {
+	if s.beat > 0 {
+		return s.beat
+	}
+	return holdBeatUsual
+}
+
 func (h *heldTerm) ping(stop chan struct{}) {
-	t := time.NewTicker(h.s.beat)
+	t := time.NewTicker(h.s.linkBeat())
 	defer t.Stop()
 	for {
 		select {
@@ -491,7 +504,7 @@ func (h *heldTerm) relink() (code int, back bool) {
 			}
 			return -1, false
 		}
-		conn, w, err := linkHolder(h.dir, h.s.beat, func(*holdwire.WelcomeMsg) int64 { return h.ts.end() })
+		conn, w, err := linkHolder(h.dir, h.s.linkBeat(), func(*holdwire.WelcomeMsg) int64 { return h.ts.end() })
 		if err == nil {
 			h.mu.Lock()
 			h.conn, h.features = conn, w.Features
