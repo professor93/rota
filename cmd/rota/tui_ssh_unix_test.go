@@ -377,6 +377,40 @@ func TestSSHGivesBackThePlacesOfAttachesNeverRun(t *testing.T) {
 	}
 }
 
+// The TUI the SSH server is handed runs an Ask with no folder of its own in
+// the home of the daemon's user, unless the daemon confines runs to roots:
+// then it sends none, and the API picks the first root, where it would
+// refuse the home.
+func TestSSHAskRunsInTheFirstRootWhereRunsAreConfined(t *testing.T) {
+	shortHome(t)
+	srv := tsshServer(t, false)
+	home, _ := os.UserHomeDir()
+	for _, c := range []struct {
+		roots []string
+		want  string
+	}{{nil, home}, {[]string{t.TempDir()}, ""}} {
+		cfg := api.DefaultConfig()
+		cfg.SSH.Enabled = true
+		cfg.Runs.Roots = c.roots
+		o, err := sshOptions(cfg, t.TempDir(), t.TempDir(), srv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _, _ := tsshSession(t, srv.LocalHandler(&tsshMe), 100, 30)
+		var got tui.Options
+		tsshStarts(t, func(_ context.Context, o tui.Options) (tui.Result, error) {
+			got = o
+			return tui.Result{}, nil
+		})
+		if err := o.TUI(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Remote || got.Cwd != c.want {
+			t.Errorf("roots %q: remote %v, cwd %q; want %q", c.roots, got.Remote, got.Cwd, c.want)
+		}
+	}
+}
+
 // tsshWait waits until the screen has shown want.
 func tsshWait(t *testing.T, screen *tsshOut, want string) {
 	t.Helper()

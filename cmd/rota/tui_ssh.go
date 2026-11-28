@@ -39,9 +39,26 @@ var sshStartTUI = tui.Run
 // held session and attaches to it on the channel (sshAttacher). A login
 // put aside and never finished is said on the way out, with where it is
 // finished.
-func sshTUI(ctx context.Context, s sshd.TUISession) error {
+func sshTUI(ctx context.Context, s sshd.TUISession) error { return sshTUIIn(ctx, s, false) }
+
+// sshTUIFor is the TUI of a daemon that confines its runs to roots ([runs]
+// roots), as sshOptions hands it to the SSH server. With roots, an Ask with
+// no folder of its own sends none, and the API runs it in the first root,
+// where it would refuse the home; with none it is sshTUI.
+func sshTUIFor(roots []string) func(ctx context.Context, s sshd.TUISession) error {
+	if len(roots) == 0 {
+		return sshTUI
+	}
+	return func(ctx context.Context, s sshd.TUISession) error { return sshTUIIn(ctx, s, true) }
+}
+
+// sshTUIIn is sshTUI, its Ask sending no folder of its own when confined.
+func sshTUIIn(ctx context.Context, s sshd.TUISession, confined bool) error {
 	host, _ := os.Hostname()
-	home, _ := os.UserHomeDir()
+	home := ""
+	if !confined {
+		home, _ = os.UserHomeDir()
+	}
 	b := tui.NewHTTP(s.Client.HTTP(), "http://rota")
 	at := &sshAttacher{s: s, who: b.Who}
 	defer at.release()

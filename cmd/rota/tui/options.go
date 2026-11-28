@@ -32,8 +32,10 @@ type Options struct {
 	Cols, Rows int
 	Resize     <-chan [2]int
 
-	// Remote says the TUI runs over SSH: on Host, for someone whose home on
-	// it is Cwd. The colour depth then comes from TERM, and no signal of
+	// Remote says the TUI runs over SSH: on Host, where Cwd is the folder an
+	// Ask with none of its own runs in, the home of the daemon's user, or
+	// empty when the daemon confines runs to roots, so that the API picks
+	// the first. The colour depth then comes from TERM, and no signal of
 	// this process is the TUI's.
 	Remote    bool
 	Host, Cwd string

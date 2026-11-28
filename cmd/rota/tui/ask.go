@@ -495,7 +495,8 @@ func (a *askTab) send() tea.Cmd {
 
 // cwd is the folder an Ask runs in (R25): the chosen account's, or for the
 // rotation's choice the account it would spend next, when that account has
-// one; else the TUI's own, which is empty locally and the home over SSH.
+// one; else the TUI's own, which is empty locally and over SSH the home,
+// or empty again when the daemon confines runs to roots.
 func (a *askTab) cwd() string {
 	id := a.account
 	if id == 0 {

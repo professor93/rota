@@ -684,9 +684,9 @@ does with the mouse on.
 waits, `enter` sends the next message into it, and `ctrl+x` closes it.
 Nothing stays open unasked, and quitting closes it, saying *the run kept
 open ends too*. A run starts in the account's folder when it has one, else
-where `rota` was started; over SSH, in the home of the daemon's user. A
-watch principal is told *asking runs an account, which the watch role may
-not do*.
+where `rota` was started; over SSH, in the home of the daemon's user, or
+its first root when `[runs] roots` confines its runs. A watch principal is
+told *asking runs an account, which the watch role may not do*.
 
 #### The mouse, colour and size
 

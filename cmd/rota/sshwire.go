@@ -34,7 +34,7 @@ var sshwireNotHere = errors.New("the SSH server runs on linux and macOS")
 // made on first use; every [[users]] entry with ssh_keys, with its role;
 // srv's LocalHandler; the chord key a local attach reads; the record of
 // who has been shown the chord; and the TUI a bare `ssh host` on a
-// terminal opens (sshTUI).
+// terminal opens (sshTUIFor, told the roots runs are confined to).
 func sshOptions(cfg *api.Config, home, terminals string, srv *api.Server, log *slog.Logger) (sshd.Options, error) {
 	if !pty.Supported {
 		return sshd.Options{}, sshwireNotHere
@@ -50,7 +50,7 @@ func sshOptions(cfg *api.Config, home, terminals string, srv *api.Server, log *s
 		Log:     log,
 		Key:     attach.DaemonKey(terminals),
 		Taught:  attach.TaughtFile(terminals),
-		TUI:     sshTUI,
+		TUI:     sshTUIFor(cfg.Runs.Roots),
 	}
 	if o.HostKey == "" {
 		o.HostKey, o.NewHostKey = filepath.Join(home, sshwireHostKey), true
