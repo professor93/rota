@@ -3425,7 +3425,14 @@ person shows in a tab that is not in front. *Stopped · N* folds its rows
 away and back again, which this device remembers; a stopped session that is
 open keeps its group unfolded. The list is refreshed when a terminal is
 started or stopped, when a frame about the open terminal arrives, and
-otherwise every ten seconds while somebody is looking at it.
+otherwise every ten seconds while somebody is looking at it. Where the server
+streams its events, the page also follows `GET /v1/events`, its credential in
+a header and never in the address, and refreshes the list half a second after
+a `session.*` or `viewer.*` event, once for all that arrive in that time — a
+session starting, ending, wanting its person, going quiet, or gaining or
+losing a viewer — and once more as a dropped stream opens again, after 1, 2,
+4, 8 and then every 15 seconds; a server that answers it `404` or `405` is
+not asked again while the page is open.
 
 **A link to a session.** The open terminal is in the address, as
 `/terminal#<id>`, so the address is a link to it; choosing another replaces

@@ -1,0 +1,289 @@
+// The list follows the server's events: GET /v1/events read as it comes,
+// a session's or a viewer's event refreshing the list at most once in
+// 500 ms, a dropped stream opened again after 1, 2, 4, 8 and then 15 s, a
+// server without the stream never asked again, and signing out ending it.
+const kit = require(process.env.T + '/term/kit.js');
+const { assert } = kit;
+
+const TOKEN = 'tok-secret-0123456789';
+const enc = new TextEncoder();
+
+(async () => {
+  const page = await kit.load({ signedIn: false });
+  const { tp, fetches } = page;
+  const settle = async () => { for (let i = 0; i < 4; i++) await page.settle(); };
+
+  // The stream: each GET /v1/events is a body of its own, fed by the test.
+  // answer says what the next one is answered with.
+  const streams = [];
+  let answer = { status: 200, type: 'text/event-stream; charset=utf-8' };
+  const kitFetch = globalThis.fetch;
+  globalThis.fetch = async (path, init = {}) => {
+    if (!String(path).startsWith('/v1/events')) return kitFetch(path, init);
+    fetches.push({ method: init.method || 'GET', path, body: undefined });
+    const s = { path, init, queue: [], waiting: null, ended: false, failed: null, reads: 0 };
+    streams.push(s);
+    const deliver = () => {
+      if (!s.waiting) return;
+      const w = s.waiting;
+      if (s.failed) { s.waiting = null; w.reject(s.failed); }
+      else if (s.queue.length) { s.waiting = null; w.resolve({ done: false, value: s.queue.shift() }); }
+      else if (s.ended) { s.waiting = null; w.resolve({ done: true, value: undefined }); }
+    };
+    s.push = chunk => { s.queue.push(typeof chunk === 'string' ? enc.encode(chunk) : chunk); deliver(); };
+    s.end = () => { s.ended = true; deliver(); };
+    s.fail = err => { s.failed = err; deliver(); };
+    if (init.signal) init.signal.addEventListener('abort', () => s.fail(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    if (answer.throws) throw new TypeError('Failed to fetch');
+    const { status, type } = answer;
+    return {
+      ok: status >= 200 && status < 300, status,
+      headers: { get: k => (String(k).toLowerCase() === 'content-type' ? type : null) },
+      body: { getReader: () => ({
+        read: () => { s.reads++; return new Promise((resolve, reject) => { s.waiting = { resolve, reject }; deliver(); }); },
+        cancel: async () => {}, releaseLock() {},
+      }) },
+      text: async () => '',
+    };
+  };
+
+  // fire runs the timers set for ms, and only those: the poll's ten seconds
+  // are left alone, so a refresh counted here is the events' own.
+  const fire = ms => {
+    const due = [];
+    for (let i = page.timers.length - 1; i >= 0; i--) if (page.timers[i].ms === ms) due.unshift(...page.timers.splice(i, 1));
+    for (const t of due) t.fn();
+    return due.length;
+  };
+  const due = ms => page.timers.filter(t => t.ms === ms).length;
+  const lists = () => fetches.filter(f => f.method === 'GET' && f.path === '/v1/terminals').length;
+  const open = () => streams.filter(s => !(s.init.signal && s.init.signal.aborted) && !s.ended);
+  const last = () => streams[streams.length - 1];
+  const frame = (type, extra = {}) => 'id: 7\nevent: ' + type + '\ndata: ' + JSON.stringify(Object.assign({ id: 7, type }, extra)) + '\n\n';
+
+  // A token goes in a header, and never in the URL.
+  page.nodes['#token'].value = TOKEN;
+  await tp.connect();
+  await settle();
+  assert(streams.length === 1, 'signing in opens one stream: ' + streams.length);
+  let s = last();
+  assert(s.path === '/v1/events', 'it is GET /v1/events and nothing else: ' + s.path);
+  assert(s.init.headers && s.init.headers.authorization === 'Bearer ' + TOKEN, 'the token is in the authorization header');
+  assert(s.init.credentials === 'same-origin' && s.init.signal, 'with the cookie, and a signal to abort it by');
+  assert(!fetches.some(f => String(f.path).includes(TOKEN)), 'no URL the page asked for carries the token');
+  assert(s.reads === 1, 'and it is being read');
+
+  // Never two streams: the page coming back, or asking again, opens none.
+  tp.termEvents();
+  await tp.load();
+  await settle();
+  assert(streams.length === 1 && open().length === 1, 'asking again opens no second stream: ' + streams.length);
+
+  // Two session.started events within 500 ms make one refresh, 500 ms on.
+  let before = lists();
+  s.push(frame('session.started', { session: 'a' }));
+  s.push(frame('session.started', { session: 'b' }));
+  await settle();
+  assert(lists() === before, 'an event asks for nothing at once');
+  assert(due(500) === 1, 'two events make one refresh, due in 500 ms: ' + due(500));
+  fire(500);
+  await settle();
+  assert(lists() === before + 1, 'which asks for the list once: ' + (lists() - before));
+  // The next one is a refresh of its own; a viewer's too; an account's none.
+  s.push(frame('account.threshold', { reason: 'up' }));
+  s.push(': ping\n\n');
+  s.push('retry: 3000\n\n');
+  await settle();
+  assert(due(500) === 0, 'an account event, a heartbeat or a retry line refreshes nothing');
+  s.push(frame('viewer.joined', { viewer: 'alice' }));
+  await settle();
+  assert(due(500) === 1, 'a viewer event refreshes the list');
+  fire(500);
+  await settle();
+  assert(lists() === before + 2, 'once more: ' + (lists() - before));
+  for (const t of ['session.ended', 'session.attention', 'session.quiet', 'viewer.left']) {
+    s.push(frame(t));
+    await settle();
+    assert(due(500) === 1, t + ' refreshes the list');
+    fire(500);
+  }
+  // Something that is not an event is not one.
+  s.push('data: {not json\n\n');
+  s.push('data: "session.started"\n\n');
+  s.push('event: session.started\n\n');
+  await settle();
+  assert(due(500) === 0, 'a frame that is no event object refreshes nothing');
+
+  // An event split across chunks, in the middle of its JSON, of a
+  // character, of its CRLF and of its blank line, is read once.
+  const heard = [];
+  const realEvent = tp.termEvEvent;
+  tp.termEvEvent = (e, run) => { heard.push(e); return realEvent(e, run); };
+  const whole = enc.encode('id: 8\r\nevent: session.ended\r\ndata: {"id":8,"type":"session.ended","name":"café","exit":0}\r\n\r\n');
+  const at = whole.indexOf(0xc3); // the first byte of é
+  const cuts = [0, 20, whole.indexOf(0x3a, 40) + 3, at + 1, whole.length - 3, whole.length - 1, whole.length];
+  for (let i = 1; i < cuts.length; i++) {
+    s.push(whole.slice(cuts[i - 1], cuts[i]));
+    await settle();
+    if (i < cuts.length - 1) assert(heard.length === 0, 'half an event is not one yet (after chunk ' + i + ')');
+  }
+  assert(heard.length === 1, 'the event is read once: ' + heard.length);
+  assert(heard[0].name === 'café' && heard[0].type === 'session.ended' && heard[0].exit === 0,
+    'and whole, its character too: ' + JSON.stringify(heard[0]));
+  assert(due(500) === 1, 'and refreshes the list');
+  fire(500);
+  tp.termEvEvent = realEvent;
+
+  // A drop retries after 1 s, then 2, 4, 8 and then 15; a stream that
+  // says anything starts it again from 1.
+  s.end();
+  await settle();
+  assert(open().length === 0 && due(1000) === 1, 'a dropped stream is opened again in 1 s: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  assert(streams.length === 1, 'and not before');
+  before = lists();
+  fire(1000);
+  await settle();
+  assert(streams.length === 2 && open().length === 1, 'after 1 s it is open again: ' + streams.length);
+  assert(last().init.headers.authorization === 'Bearer ' + TOKEN, 'with the token in its header');
+  assert(due(500) === 1, 'and what it missed is asked for once');
+  fire(500);
+  await settle();
+  assert(lists() === before + 1, 'by one refresh');
+  for (const wait of [2000, 4000, 8000, 15000, 15000]) {
+    const n = streams.length;
+    if (wait === 4000) last().fail(new TypeError('network error')); else last().end();
+    await settle();
+    assert(due(wait) === 1 && open().length === 0, 'the next drop waits ' + wait + ' ms: ' + JSON.stringify(page.timers.map(t => t.ms)));
+    fire(wait);
+    fire(500);
+    await settle();
+    assert(streams.length === n + 1 && open().length === 1, 'then opens one stream');
+  }
+  // A fetch that fails outright is a drop too; then a heartbeat resets it.
+  answer = { throws: true };
+  last().end();
+  await settle();
+  assert(due(15000) === 1, 'a drop at the longest wait waits 15 s');
+  fire(15000);
+  await settle();
+  answer = { status: 200, type: 'text/event-stream' };
+  assert(due(15000) === 1 && open().length === 0, 'a fetch that fails is a drop: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  fire(15000);
+  fire(500);
+  await settle();
+  last().push(': ping\n\n');
+  await settle();
+  last().end();
+  await settle();
+  assert(due(1000) === 1, 'a stream that said something waits 1 s after it drops: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  // A refusal that is not 404 or 405 is retried.
+  answer = { status: 503, type: 'application/json' };
+  fire(1000);
+  await settle();
+  assert(due(2000) === 1 && open().length === 0, 'a 503 is retried: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  answer = { status: 200, type: 'text/event-stream' };
+  fire(2000);
+  fire(500);
+  await settle();
+  assert(open().length === 1, 'and opens');
+  // A stream opened while a retry waits is the only one: the retry, when
+  // it comes, opens none.
+  last().push(': ping\n\n');
+  last().end();
+  await settle();
+  assert(due(1000) === 1 && open().length === 0, 'a drop waits 1 s');
+  tp.termEvents();
+  await settle();
+  assert(open().length === 1, 'asked for before then, the stream opens at once');
+  const opened = streams.length;
+  fire(1000);
+  fire(500);
+  await settle();
+  assert(streams.length === opened && open().length === 1, 'and the retry opens no second one: ' + (streams.length - opened));
+
+  // Signing out aborts it, and nothing waiting does anything after.
+  s = last();
+  s.push(frame('session.started'));
+  await settle();
+  assert(due(500) === 1, 'a refresh is due');
+  before = lists();
+  const n = streams.length;
+  await tp.signOut();
+  await settle();
+  assert(s.init.signal.aborted, 'signing out aborts the stream');
+  assert(open().length === 0 && due(1000) === 0, 'and it is not opened again: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  fire(500);
+  page.fire();
+  await settle();
+  assert(lists() === before && streams.length === n, 'nor is the list asked for');
+
+  // Signed in again by a cookie: a stream with no authorization header.
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  s = last();
+  assert(streams.length === n + 1 && open().length === 1, 'signing in again opens one stream');
+  assert(!s.init.headers.authorization && s.init.credentials === 'same-origin', 'a cookie sign-in sends no header: ' + JSON.stringify(s.init.headers));
+  // A refresh left waiting by the last sign-in is not this one's: when it
+  // comes it does nothing, and leaves this one's refresh due.
+  s.push(frame('session.started'));
+  await settle();
+  await tp.signOut();
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  s = last();
+  s.push(frame('session.started'));
+  await settle();
+  assert(due(500) === 2, 'the old refresh is waiting, and the new sign-in has its own: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  const stale = page.timers.findIndex(t => t.ms === 500);
+  const oldRefresh = page.timers.splice(stale, 1)[0];
+  before = lists();
+  oldRefresh.fn();
+  await settle();
+  assert(lists() === before, 'the old one, firing, asks for nothing');
+  s.push(frame('session.ended'));
+  await settle();
+  assert(due(500) === 1 && lists() === before, 'and the new one is still the one due: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  fire(500);
+  await settle();
+  assert(lists() === before + 1, 'which asks for the list once');
+
+  // A token on a page signed in by a cookie is a new credential, and a new
+  // stream: the old one is aborted first.
+  page.nodes['#token'].value = TOKEN;
+  await tp.connect();
+  await settle();
+  assert(s.init.signal.aborted && open().length === 1 && last().init.headers.authorization === 'Bearer ' + TOKEN,
+    'a new credential replaces the stream, never adds one');
+
+  // A 404 stops it for the page's life.
+  await tp.signOut();
+  answer = { status: 404, type: 'application/json' };
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  const after404 = streams.length;
+  assert(open().length === 0 && due(1000) === 0, 'a 404 is not retried: ' + JSON.stringify(page.timers.map(t => t.ms)));
+  answer = { status: 200, type: 'text/event-stream' };
+  await tp.signOut();
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  assert(streams.length === after404, 'nor asked for again, even after another sign-in');
+  // And a 405, and an answer that is not a stream, the same.
+  for (const a of [{ status: 405, type: 'application/json' }, { status: 200, type: 'text/html' }]) {
+    tp.termEvOff = false;
+    await tp.signOut();
+    answer = a;
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    const k = streams.length;
+    assert(open().length === 0 && due(1000) === 0 && tp.termEvOff, JSON.stringify(a) + ' stops it');
+    answer = { status: 200, type: 'text/event-stream' };
+    tp.termEvents();
+    await settle();
+    assert(streams.length === k, 'for good');
+  }
+
+  // The poll is as it was: every ten seconds.
+  assert(page.timers.some(t => t.ms === 10000), 'the list is still polled');
+
+  kit.ok();
+})().catch(e => { console.error('FAILED:', e.stack); process.exit(1); });
