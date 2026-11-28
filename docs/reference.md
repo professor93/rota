@@ -4057,6 +4057,19 @@ inside api; attaching to it would feed it its own output*, exit `1`.
 that cannot be placed is let through. Over SSH nothing can tell (*[Over
 SSH](#over-ssh)*).
 
+Nor does it close a loop. Two sessions attached into each other — inside
+`a` an attach to `b`, then inside `b` one to `a` — would each show the
+other showing itself, and every byte one prints would go round again
+without end. So the daemon remembers, while each attach made inside a held
+session lasts, which session shows which, and refuses the attach that
+would close a loop, of two sessions or of more: *rota: session a shows
+session b already, through an attach inside it; attaching to a from inside
+b would feed both their own output without end*, with the sessions' ids,
+exit `1`; `n` or `p` onto such a session says it in a note and stays. The
+TUI's attach and its preview are attaches too. It sees what `ctl.sock`
+places, as above: an attach from a process it cannot place, or over SSH,
+is let through.
+
 `--attach` takes the session and nothing else: no account (*--attach takes a
 session, not an account: rota run --attach <session>*), no prompt or CLI
 arguments, and none of `--detach`, `--share`, `--label` or
@@ -4117,9 +4130,13 @@ window while attached changes nothing in the session either.
   which would garble it. The attach keeps its own copy of the session's
   screen, and draws from it, on the window's alternate screen, the part
   that fits: the bottom rows, since Claude Code draws its prompt at the
-  bottom, moved up only as far as keeps the cursor's row in view, and
-  sideways only as far as keeps its column in view. The window's last
-  row is a note, *rota: Ctrl-\ z fits; api is 100x30, this window 40x12*.
+  bottom, moved up only as far as keeps the cursor's row in view, as the
+  last row shown, with what the session drew above it, and sideways only
+  as far as keeps its column in view. So a session that has just started,
+  and drawn only its first rows, is shown those rows rather than the empty
+  ones below them. The window's last row is a note, *rota: Ctrl-\ z fits;
+  api is 100x30, this window 40x12*, and a name too long for it is cut to
+  end in `...`, so the sizes still show.
   Mouse reporting is off while the window is cropped, because its
   positions would point at the wrong cells; the other modes the session set
   stay on. A window made large enough leaves the crop and is drawn the
@@ -4147,7 +4164,13 @@ Each note stays three seconds.
 look and never type. Their keys are dropped before they leave, and the
 chord is still read: `d`, `n`, `p` and `?` work, and `k` and `z` are
 answered with *rota: watching; this window cannot take the keyboard* and
-*rota: watching; this window cannot fit the session*. `rota run --attach`
+*rota: watching; this window cannot fit the session*. The first key that
+is dropped so, and only that one, is answered with *rota: you are watching
+api; keys are not sent*; a chord's key is read, not dropped, and a key
+that takes a card down is dropped for anybody, so neither says it. A
+watch whose input ends, as `ssh -tt host watch api </dev/null` ends it,
+leaves as `d` does, the session going on, and exits `0`; an attach whose
+input ends is lost. `rota run --attach`
 run inside a held session — by the agent in one, or anything it started —
 reaches the daemon as a watcher (*[The control
 socket](#the-control-socket)*): it shows the session, and the daemon
