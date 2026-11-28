@@ -277,3 +277,25 @@ func TestTestEventPostsAndSaysTheID(t *testing.T) {
 		t.Fatalf("a test for every sink sent %s", b)
 	}
 }
+
+// A test event the daemon does not answer is given up when its context
+// ends, not at holderWait.
+func TestTestEventEndsWithItsContext(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	c, stop := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-entered
+		cancel()
+	}()
+	began := time.Now()
+	_, err := c.TestEvent(ctx, "tg")
+	if took := time.Since(began); !errors.Is(err, context.Canceled) || took > 10*time.Second {
+		t.Fatalf("TestEvent whose context ended: %v after %s", err, took)
+	}
+}

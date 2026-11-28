@@ -84,10 +84,11 @@ type inFlight struct {
 // count is h, counted.
 func (f *inFlight) count(h nethttp.Handler) nethttp.Handler {
 	return nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
-		f.wg.Add(1)
+		// open is first in and last out, so none open is wg at zero.
 		f.open.Add(1)
-		defer f.wg.Done()
+		f.wg.Add(1)
 		defer f.open.Add(-1)
+		defer f.wg.Done()
 		h.ServeHTTP(w, r)
 	})
 }

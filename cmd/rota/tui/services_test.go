@@ -1056,6 +1056,10 @@ func TestATestEndsWhenItsTabIsLeft(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			e := newP4Env(t, Options{Services: sv}, "control", Listing{})
+			// The program's context, which Run cancels as the program ends.
+			program, end := context.WithCancel(context.Background())
+			defer end()
+			e.ctx = program
 			var tb tab = newServices(e)
 			tb, _ = tb.Update(shownMsg{Place: tabsServices})
 			tb, _ = tb.Update(serviceMsg{Service: s})
@@ -1070,20 +1074,19 @@ func TestATestEndsWhenItsTabIsLeft(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the test was never sent")
 			}
-			at := time.Now()
 			if leave == "the tab moves on" {
 				tb, _ = tb.Update(shownMsg{Place: tabsAccounts})
 			} else {
+				// As Run does: the context first, then each tab is left.
+				end()
 				tb.Leave(context.Background())
 			}
+			// Well inside servicesTestWait, 20s, the test's own deadline.
 			var msg tea.Msg
 			select {
 			case msg = <-got:
-			case <-time.After(5 * time.Second):
-				t.Fatalf("the test was still waited for 5s after %s", leave)
-			}
-			if took := time.Since(at); took >= servicesTestWait/2 {
-				t.Fatalf("the test ended %s after %s", took, leave)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("the test was still waited for 2s after %s", leave)
 			}
 			tested, ok := msg.(testedMsg)
 			if !ok || !tested.Left {
