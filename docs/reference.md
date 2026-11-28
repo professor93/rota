@@ -2194,11 +2194,12 @@ its place before handing the link on.
 anything that agent started. Then it is `local` with `watch`: it may list,
 describe and attach, every change is `403` *this caller may only watch;
 nothing here can be changed from it*, its typing is refused in the same
-words, and it never holds a keyboard. An attach it makes that would close a
-loop, to a session that shows the one it runs in already, is `409`
-(*[Attaching from a terminal](#attaching-from-a-terminal)*). The daemon tells by what the caller
-cannot say for itself: the kernel gives the pid at the other end of the
-socket, and that process is inside a held session when it is the holder or
+words, and it never holds a keyboard. An attach it makes to the session it
+runs in, or one that would close a loop, to a session that shows the one
+it runs in already, is `409` (*[Attaching from a
+terminal](#attaching-from-a-terminal)*). The daemon tells by what the
+caller cannot say for itself: the kernel gives the pid at the other end of
+the socket, and that process is inside a held session when it is the holder or
 the CLI of any session whose lock is held, descends from one, up to 64
 parents and pid 1, or is in a session one of them leads (`getsid`). So a
 command the agent runs is inside, though Claude Code starts each in a
@@ -4185,9 +4186,9 @@ refuses its typing in a note.
 **Switching.** `n` and `p` show the next session in the same window,
 cleared first. One the daemon will not open is passed over for the one
 after it, and only when every other is refused is the one shown kept,
-saying why the last was; with no other, *rota: no other live session*. What you type
-between the chord and the next session's first frame is dropped, so no key
-meant for one session ever reaches another.
+saying why the last was; with no other, *rota: no other live session*.
+What you type between the chord and the next session's first frame is
+dropped, so no key meant for one session ever reaches another.
 
 **A daemon restart is a reconnect.** When the link to the daemon goes —
 `rota serve stop` and `start`, an upgrade, a crash — the last row says
