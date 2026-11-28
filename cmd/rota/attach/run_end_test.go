@@ -99,6 +99,57 @@ func TestEveryEndGivesTheTerminalBack(t *testing.T) {
 	}
 }
 
+// TestALostAttachSaysWhyItsContextEnded: what ends an attach's context
+// gives the reason, and ending it cuts what it ran on: a stopping SSH server
+// closes the link it lent and the connection, whose input ends and whose
+// writes fail. A loop busy writing when all of that lands sees each of them
+// ready at once, and the attach is still lost for the reason, never for the
+// cut it made.
+func TestALostAttachSaysWhyItsContextEnded(t *testing.T) {
+	stopping := errors.New("the SSH server is stopping")
+	for _, c := range []struct {
+		name string
+		cut  func(t *testing.T, term *runTerm, l *runLink)
+	}{
+		{"link cut", func(t *testing.T, _ *runTerm, l *runLink) {
+			l.fail(io.ErrUnexpectedEOF)
+			runWait(t, "the cut read", func() bool { return len(l.frames) == 0 })
+		}},
+		{"input ends", func(_ *testing.T, term *runTerm, _ *runLink) { close(term.in) }},
+		{"write fails", func(_ *testing.T, term *runTerm, _ *runLink) {
+			term.mu.Lock()
+			term.fail = errors.New("broken pipe")
+			term.mu.Unlock()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Each round is the same: which of the ready ends the loop
+			// takes first is the runtime's pick.
+			for i := 0; i < 20; i++ {
+				runKnobs(t)
+				term := runNewTerm(80, 24)
+				src := runNewSrc(runSession("a", 0))
+				l := src.add(runNewLink("a", 80, 24))
+				l.out("hi")
+				ctx, cancel := context.WithCancelCause(context.Background())
+				done := runAttach(ctx, term, src, "a", Options{})
+				runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+				open := term.hold()
+				l.out("more")
+				runWait(t, "a write held", func() bool { return term.waiting.Load() > 0 })
+				cancel(stopping)
+				c.cut(t, term, l)
+				open()
+				r := runResult(t, done)
+				cancel(nil)
+				if r.Why != Lost || !errors.Is(r.Err, stopping) {
+					t.Fatalf("round %d: Result = %v (%v), want Lost with %q", i, r.Why, r.Err, stopping)
+				}
+			}
+		})
+	}
+}
+
 // TestTheEndLeavesNoPenBehind: leaving the alternate screen restores the
 // cursor as ESC 8 does, with the pen saved beside it, so the attributes are
 // reset after it: the caller's line is never in the session's colours.

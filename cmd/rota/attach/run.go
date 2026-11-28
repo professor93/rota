@@ -392,7 +392,7 @@ func (r *runner) step() {
 		r.paint(now)
 	}
 	if r.result == nil && r.out.err != nil {
-		r.end(Lost, 0, r.out.err)
+		r.end(Lost, 0, r.lostBy(r.out.err))
 	}
 }
 
@@ -528,7 +528,7 @@ func (r *runner) onInput(p []byte, err error, now time.Time) {
 		return
 	}
 	if err != nil {
-		r.end(Lost, 0, err)
+		r.end(Lost, 0, r.lostBy(err))
 		return
 	}
 	if r.ov.on && r.ov.key && r.ov.shown {
@@ -548,6 +548,18 @@ func (r *runner) onInput(p []byte, err error, now time.Time) {
 // the pen saved with it among it, so the reset comes after.
 func runPutBack() []byte {
 	return append(vtscan.ResetAll(), "\x1b[0m\x1b[r\x1b[H\x1b[2J"...)
+}
+
+// lostBy is why an attach lost to err was lost: err, unless the context
+// has ended, when it is the reason whoever ended it gave. Ending it cuts
+// what the attach runs on — a stopping SSH server closes the link it lent
+// and the connection, so the input ends and a write fails — and a loop busy
+// when that lands sees the cut and the end ready at once.
+func (r *runner) lostBy(err error) error {
+	if r.ctx.Err() != nil {
+		return context.Cause(r.ctx)
+	}
+	return err
 }
 
 // end ends the attach, the first time it is called.

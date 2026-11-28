@@ -406,8 +406,9 @@ func (r *runner) lose(err error, now time.Time) {
 		r.end(Detached, 0, nil)
 		return
 	}
-	if r.o.Redial == nil {
-		r.end(Lost, 0, err)
+	if r.o.Redial == nil || r.ctx.Err() != nil {
+		// Nor is a link redialled once the context has ended: the attach is over.
+		r.end(Lost, 0, r.lostBy(err))
 		return
 	}
 	r.drop()

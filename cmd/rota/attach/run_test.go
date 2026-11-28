@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,8 @@ type runTerm struct {
 	cols, rows int
 	fail       error // the next write fails with it, once
 	resized    chan struct{}
+	gate       chan struct{} // when set, a write waits for it to close
+	waiting    atomic.Int32  // writes waiting at the gate
 }
 
 func runNewTerm(cols, rows int) *runTerm {
@@ -58,12 +61,34 @@ func (f *runTerm) Input() <-chan []byte { return f.in }
 
 func (f *runTerm) Write(p []byte) (int, error) {
 	f.mu.Lock()
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		f.waiting.Add(1)
+		<-gate
+		f.waiting.Add(-1)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.fail; err != nil {
 		f.fail = nil
 		return 0, err
 	}
 	return f.out.Write(p)
+}
+
+// hold has every write from now on wait, until open is called.
+func (f *runTerm) hold() (open func()) {
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.gate = gate
+	f.mu.Unlock()
+	return func() {
+		f.mu.Lock()
+		f.gate = nil
+		f.mu.Unlock()
+		close(gate)
+	}
 }
 
 func (f *runTerm) Size() (int, int) {
