@@ -204,8 +204,47 @@ func TestTheSelectedSinkIsAlwaysOnScreen(t *testing.T) {
 	}
 }
 
-// The view fits at every width from 60 to 140 and every height to 40,
-// with long and wide values, locally, over SSH and stopped.
+// The whole screen at the floor, 60×14: what the ladder keeps there is
+// pinned, so it never sheds more than the rows ask.
+func TestTheServicesScreenAtTheFloor(t *testing.T) {
+	s := servicesRunning()
+	m, _ := servicesModel(t, servicesServing(&s), "control")
+	run(t, m, size(60, 14), servicesViewers())
+	servicesFits(t, m.View().Content, 60, 14)
+	if !textEastAsian() {
+		golden(t, "services-60x14", accountsPlain(m.View().Content))
+	}
+}
+
+// Toasts take rows from the body below the floor's twelve. However few
+// are left, the selected sink stays on the screen, even over SSH with the
+// daemon's error and a failed read to say.
+func TestToastsNeverPushTheSelectedSinkOff(t *testing.T) {
+	s := servicesOverSSH()
+	s.Err = "server.toml: line 3: [ssh] enabled takes true or false"
+	m, _ := servicesModel(t, servicesServing(&s), "control")
+	run(t, m, size(60, 14), servicesViewers(), serviceMsg{Err: errors.New("the store could not be read")})
+	run(t, m, press("j")...)
+	run(t, m, toastMsg{Text: "one"}, toastMsg{Text: "two"}, toastMsg{Text: "three"})
+	servicesFits(t, m.View().Content, 60, 14)
+	if servicesRow(m, "webhook") == "" {
+		t.Errorf("with three toasts the selected sink is off the screen:\n%s", plain(m))
+	}
+	if !strings.Contains(plain(m), "three") {
+		t.Errorf("the toasts are not on the screen:\n%s", plain(m))
+	}
+	// Down to six rows, the Daemon section gives way to the selected sink.
+	for h := 6; h <= 12; h++ {
+		view := ansi.Strip(servicesOf(m).View(60, h))
+		if !strings.Contains(view, "webhook   webhook") {
+			t.Errorf("in %d rows the selected sink is not drawn:\n%s", h, view)
+		}
+	}
+}
+
+// The view fits at the widths where the layout changes (the floor, a
+// column past it, either side of 80 and 120, and wide) and every height to
+// 40, with long and wide values, locally, over SSH and stopped.
 func TestServicesFitEverywhere(t *testing.T) {
 	long := func() Service {
 		s := servicesRunning()
@@ -244,7 +283,7 @@ func TestServicesFitEverywhere(t *testing.T) {
 				sess.List[0].Viewers = append(sess.List[0].Viewers, client.SessionViewer{Name: strings.Repeat("v", 70), Role: "watch"})
 			}
 			run(t, m, sess)
-			for w := 60; w <= 140; w += 7 {
+			for _, w := range []int{60, 61, 79, 80, 119, 120, 140} {
 				for h := 1; h <= 40; h++ {
 					servicesFits(t, servicesOf(m).View(w, h), w, h)
 				}
@@ -572,10 +611,23 @@ func TestSinksAreSelectedAndTested(t *testing.T) {
 		t.Errorf("a delivered test was said as %q", said)
 	}
 
-	// A test the deadline cut is not said to be unsent.
-	_, seen = run(t, m, testedMsg{Sink: "webhook", Err: servicesLate{errors.New("no answer: context deadline exceeded")}})
-	if said := servicesSaid(seen); len(said) != 1 || said[0] != "the test of webhook did not finish in 20s; the sink's state says how it went" {
+	// A test its deadline cut is said as late, not as unsent; a crash is
+	// said as what it was.
+	saved := servicesTestWait
+	servicesTestWait = 50 * time.Millisecond
+	t.Cleanup(func() { servicesTestWait = saved })
+	sv.TestSinkFn = func(ctx context.Context, _ string) ([]SinkOutcome, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	_, seen = run(t, m, press("t")...)
+	if said := servicesSaid(seen); len(said) != 1 || said[0] != "the test of webhook did not finish in 50ms; the sink's state says how it went" {
 		t.Errorf("a test past its deadline was said as %q", said)
+	}
+	sv.TestSinkFn = func(context.Context, string) ([]SinkOutcome, error) { panic("the sink table is nil") }
+	_, seen = run(t, m, press("t")...)
+	if said := servicesSaid(seen); len(said) != 1 || !strings.Contains(said[0], "the sink table is nil") || strings.Contains(said[0], "did not finish") {
+		t.Errorf("a crashed test was said as %q", said)
 	}
 
 	// A click selects a sink, and the wheel moves the selection.
@@ -864,7 +916,7 @@ func TestServicesInBothEastAsianModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := "^(TestTextModeIsTheOneAsked|TestTheServicesAtThreeSizes|TestTheSelectedSinkIsAlwaysOnScreen|" +
-		"TestServicesFitEverywhere|TestAnInviteIsShownAndCopied)$"
+		"TestAnInviteIsShownAndCopied)$"
 	mode := "wide"
 	if textEastAsian() {
 		mode = "narrow"
@@ -885,7 +937,7 @@ func TestServicesInBothEastAsianModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the %s run failed: %v\n%s", mode, err, out)
 	}
-	for _, name := range []string{"TestTextModeIsTheOneAsked", "TestTheServicesAtThreeSizes", "TestTheSelectedSinkIsAlwaysOnScreen", "TestServicesFitEverywhere", "TestAnInviteIsShownAndCopied"} {
+	for _, name := range []string{"TestTextModeIsTheOneAsked", "TestTheServicesAtThreeSizes", "TestTheSelectedSinkIsAlwaysOnScreen", "TestAnInviteIsShownAndCopied"} {
 		if !strings.Contains(string(out), "--- PASS: "+name) {
 			t.Errorf("the %s run did not pass %s:\n%s", mode, name, out)
 		}

@@ -31,11 +31,13 @@ const (
 const (
 	servicesActWait    = 70 * time.Second
 	servicesInviteWait = 10 * time.Second
-	servicesTestWait   = 20 * time.Second
 	servicesTestWithin = 15 * time.Second
 	// servicesInviteFor is how long an invite asked for here lasts.
 	servicesInviteFor = 10 * time.Minute
 )
+
+// servicesTestWait is the sink test's own deadline, which a test shortens.
+var servicesTestWait = 20 * time.Second
 
 // servicesKeys are the Services tab's keys. All but Up and Down are gated:
 // a watch principal is offered none of them.
@@ -103,11 +105,15 @@ type servicesTab struct {
 	e    *env
 	keys servicesKeys
 
-	// svc is the daemon's state as last read; read says one has been.
-	// failed is why the last read failed, until one succeeds.
-	svc    Service
-	read   bool
-	failed error
+	// svc is the daemon's state as last read, and text the same with every
+	// text in it cleaned, once per read, which is what View draws; svc's
+	// own sink names select and test. read says one has been. failed is
+	// why the last read failed, until one succeeds, and failedText that,
+	// cleaned.
+	svc, text  Service
+	read       bool
+	failed     error
+	failedText string
 	// asking says a read is out, and again that another is wanted once it
 	// is back. parked counts the reads answered for and still running
 	// (env.callOr).
@@ -236,15 +242,36 @@ func (t *servicesTab) ask() tea.Cmd {
 func (t *servicesTab) got(msg serviceMsg) tea.Cmd {
 	t.asking = false
 	if msg.Err != nil {
-		t.failed = msg.Err
+		t.failed, t.failedText = msg.Err, clean(msg.Err.Error())
 	} else {
-		t.svc, t.read, t.failed = msg.Service, true, nil
+		t.svc, t.text, t.read, t.failed, t.failedText = msg.Service, servicesCleaned(msg.Service), true, nil, ""
 		t.follow()
 	}
 	if t.again {
 		return t.ask()
 	}
 	return nil
+}
+
+// servicesCleaned is s with every text in it cleaned, for View: each is
+// cleaned once per read, not at every step of the layout.
+func servicesCleaned(s Service) Service {
+	c := s
+	for _, p := range []*string{&c.Version, &c.Store, &c.Ctl, &c.Log, &c.Config, &c.Unit, &c.HTTP, &c.SSH, &c.SSHKey, &c.Host, &c.Err} {
+		*p = clean(*p)
+	}
+	c.Sinks = make([]Sink, len(s.Sinks))
+	for i, k := range s.Sinks {
+		for _, p := range []*string{&k.Name, &k.Type, &k.Target, &k.State, &k.LastError, &k.LastTest} {
+			*p = clean(*p)
+		}
+		c.Sinks[i] = k
+	}
+	c.Audit = make([]AuditLine, len(s.Audit))
+	for i, a := range s.Audit {
+		c.Audit[i] = AuditLine{At: a.At, Text: clean(a.Text)}
+	}
+	return c
 }
 
 // follow keeps the selected sink by its name, or selects the first.
@@ -270,7 +297,8 @@ func (t *servicesTab) step(d int) {
 }
 
 // servicesViewersOf is everyone attached to a live session, the one at
-// the keyboard said so. A stopped session's list is not.
+// the keyboard said so. A stopped session's list is not. Their words are
+// cleaned here, once per poll, for View to draw.
 func servicesViewersOf(msg sessionsMsg) []servicesViewer {
 	if msg.Err != nil {
 		return nil
@@ -280,11 +308,11 @@ func servicesViewersOf(msg sessionsMsg) []servicesViewer {
 		if s.State != "live" {
 			continue
 		}
-		name, marked := servicesSession(s), false
+		name, marked := clean(servicesSession(s)), false
 		for _, v := range s.Viewers {
 			kb := !marked && s.Holder != "" && v.Name == s.Holder
 			marked = marked || kb
-			out = append(out, servicesViewer{Session: name, Name: v.Name, Role: v.Role, Keyboard: kb})
+			out = append(out, servicesViewer{Session: name, Name: clean(v.Name), Role: clean(v.Role), Keyboard: kb})
 		}
 	}
 	return out
@@ -492,26 +520,20 @@ func (t *servicesTab) test() tea.Cmd {
 	return t.e.callOr(servicesTestWait, func(ctx context.Context) tea.Msg {
 		outs, err := sv.TestSink(ctx, sink)
 		return testedMsg{Sink: sink, Outcomes: outs, Err: err}
-	}, func(err error) tea.Msg { return testedMsg{Sink: sink, Err: servicesLate{err}} }, nil)
+	}, func(err error) tea.Msg { return testedMsg{Sink: sink, Err: err} }, nil)
 }
 
-// servicesLate is a test that had not finished when its deadline came: it
-// may well have been sent.
-type servicesLate struct{ err error }
-
-func (l servicesLate) Error() string { return l.err.Error() }
-func (l servicesLate) Unwrap() error { return l.err }
-
 // tested says how each sink took the test, at the worst level among them,
-// and reads the state again.
+// and reads the state again. A test its deadline cut may well have been
+// sent, so it is said as late; any other failure, a crash among them, is
+// said as what it was.
 func (t *servicesTab) tested(msg testedMsg) tea.Cmd {
 	t.testing = false
-	var late servicesLate
 	switch {
-	case errors.As(msg.Err, &late):
+	case errors.Is(msg.Err, context.DeadlineExceeded):
 		return tea.Batch(toast(levelWarn, "the test of %s did not finish in %s; the sink's state says how it went", msg.Sink, servicesTestWait), t.ask())
 	case msg.Err != nil:
-		return tea.Batch(toast(levelErr, "the test of %s was not sent: %v", msg.Sink, msg.Err), t.ask())
+		return tea.Batch(toast(levelErr, "the test of %s failed: %v", msg.Sink, msg.Err), t.ask())
 	}
 	level, said := levelInfo, []string{}
 	for _, o := range msg.Outcomes {
