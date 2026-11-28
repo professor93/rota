@@ -5,11 +5,13 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,8 +124,18 @@ func heldMoveOn(doc map[string]any) int {
 // that the record is exactly as it was, and that no holder was started.
 func heldMoveRefused(t *testing.T, p *terms, log, id string, body map[string]any, status int, reason, msg string) map[string]any {
 	t.Helper()
+	return heldMoveRefusedBy(t, p, p.harness, log, id, body, status, reason, msg)
+}
+
+// heldMoveRefusedBy is heldMoveRefused sent through h: the control socket's
+// door, say. An empty msg asks only that there is one.
+func heldMoveRefusedBy(t *testing.T, p *terms, h *harness, log, id string, body map[string]any, status int, reason, msg string) map[string]any {
+	t.Helper()
 	before := heldMoveMeta(t, p, id)
-	got, doc := heldChangePatch(p.harness, id, body)
+	got, doc := heldChangePatch(h, id, body)
+	if msg == "" {
+		msg, _ = doc["error"].(string)
+	}
 	if got != status || doc["error"] != msg || (reason != "" && doc["reason"] != reason) {
 		t.Errorf("%v: %d %v, want %d %s %q", body, got, doc, status, reason, msg)
 	}
@@ -240,21 +252,28 @@ func TestAMoveToItsOwnAccountIsABadRequest(t *testing.T) {
 }
 
 // A move to an account that could not be launched, or that does not
-// exist, changes nothing.
+// exist, changes nothing, and is refused before it is asked to be
+// confirmed: nothing is copied to the dead account's home.
 func TestAMoveToADeadAccountChangesNothing(t *testing.T) {
 	p, log := heldChangeRig(t, nil)
+	heldMoveOrgs(t, p, map[int]string{1: "o1", 4: "o2"})
 	heldMoveWrite(t, p, 1, heldChangeConv)
 	id := heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv})
 	before := heldMoveMeta(t, p, id)
-	status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 4, "confirm": true})
-	if status != http.StatusConflict || doc["error"] == nil {
-		t.Errorf("a dead account: %d %v, want 409 with why", status, doc)
+	for _, body := range []map[string]any{{"account": 4}, {"account": 4, "confirm": true}} {
+		status, doc := heldChangePatch(p.harness, id, body)
+		if status != http.StatusConflict || doc["error"] == nil || doc["reason"] == "confirm" {
+			t.Errorf("a dead account, %v: %d %v, want 409 with why, not a confirm", body, status, doc)
+		}
 	}
 	if after := heldMoveMeta(t, p, id); !bytes.Equal(before, after) {
 		t.Errorf("a move to a dead account changed the record")
 	}
 	if _, err := os.Stat(log); err == nil {
 		t.Errorf("a move to a dead account started a holder")
+	}
+	if _, err := os.Stat(heldMoveTranscript(t, p, 4, heldChangeConv)); err == nil {
+		t.Errorf("a move to a dead account copied the transcript to its home")
 	}
 	heldMoveRefused(t, p, log, id, map[string]any{"account": 99, "confirm": true}, http.StatusNotFound, "", "no account 99")
 }
@@ -358,5 +377,277 @@ func TestAMoveOfALiveSessionSaysItsTurnIsLost(t *testing.T) {
 	}
 	if doc := p.describe(id); doc["state"] != "live" || heldMoveOn(doc) != 1 {
 		t.Fatalf("the session meanwhile: %v, want live on #1", doc)
+	}
+}
+
+/* ------------------------------------------------ what a move leaves behind --- */
+
+// A stopped session's move goes on from where its output got to, lets go of
+// its claim once it has started, is audited as a move, and the session can
+// stop and move back again.
+func TestAMoveGoesOnFromItsEndAndLetsGo(t *testing.T) {
+	var out logBuf
+	p, log := heldChangeRig(t, nil, func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	})
+	heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+	id := heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv, End: 123,
+		Args: []string{"--model", "opus", "fix it"}})
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 3}); status != http.StatusOK {
+		t.Fatalf("move: %d %v", status, doc)
+	}
+	if r := heldRequest(t, log); r.Offset != 123 {
+		t.Fatalf("the moved holder goes on from %d, want the record's end, 123", r.Offset)
+	}
+	p.api.termsMu.Lock()
+	_, pending := p.api.pending[id]
+	_, resuming := p.api.resumingRecords[id]
+	p.api.termsMu.Unlock()
+	if pending || resuming {
+		t.Fatalf("a move that started kept its claim: pending %v, resuming %v", pending, resuming)
+	}
+	wantLog := []string{`msg="terminal moved"`, "terminal=" + id, "account=3", "from=1", "by=token", "dropped=1"}
+	says := func() bool {
+		for _, w := range wantLog {
+			if !strings.Contains(out.String(), w) {
+				return false
+			}
+		}
+		return true
+	}
+	for deadline := time.Now().Add(5 * time.Second); !says() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !says() {
+		t.Fatalf("the audit does not say %q:\n%s", wantLog, out.String())
+	}
+
+	heldChangeStop(t, p, id)
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 1}); status != http.StatusOK || heldMoveOn(doc) != 1 {
+		t.Fatalf("moving it back: %d %v", status, doc)
+	}
+	if r := heldRequest(t, log); r.Account != 1 || r.Offset < 123 {
+		t.Fatalf("moved back, the holder was handed #%d from %d", r.Account, r.Offset)
+	}
+}
+
+// heldMoveBetween has f run once, with the session id planned to move and
+// nothing claimed yet.
+func heldMoveBetween(t *testing.T, id string, f func()) {
+	t.Helper()
+	heldMovePlanned = func(got string) {
+		if got == id {
+			heldMovePlanned = func(string) {}
+			f()
+		}
+	}
+	t.Cleanup(func() { heldMovePlanned = func(string) {} })
+}
+
+// heldMoveCounted is heldChangeRig on accounts 1 and 3 of one organization,
+// with a stopped session mv on heldChangeConv, counting every holder
+// started.
+func heldMoveCounted(t *testing.T) (*terms, string, *atomic.Int32) {
+	t.Helper()
+	var started atomic.Int32
+	p, _ := heldChangeRig(t, nil, func(o *Options) {
+		hold := o.HoldCommand
+		o.HoldCommand = func() *exec.Cmd {
+			started.Add(1)
+			return hold()
+		}
+	})
+	heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+	return p, heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv}), &started
+}
+
+// Whatever happened to a stopped session between the reading its move was
+// planned on and its claim is seen once it is claimed: a forget wins, a
+// session started again, put on another conversation or moved meanwhile
+// is not moved, and a resume that ran and stopped meanwhile is gone on
+// from, never gone back over.
+func TestAMoveReadsItsSessionAgainOnceClaimed(t *testing.T) {
+	refused := func(t *testing.T, p *terms, id string, started *atomic.Int32, holders int32, status int, reason, want string) {
+		t.Helper()
+		got, doc := heldChangePatch(p.harness, id, map[string]any{"account": 3})
+		if got != status || doc["reason"] != reason || doc["error"] != want {
+			t.Fatalf("%d %v, want %d %s %q", got, doc, status, reason, want)
+		}
+		if n := started.Load(); n != holders {
+			t.Fatalf("%d holders were started, want %d", n, holders)
+		}
+	}
+	t.Run("forgotten", func(t *testing.T) {
+		p, id, started := heldMoveCounted(t)
+		heldMoveBetween(t, id, func() {
+			if status, doc := heldChangePatch(p.harness, id, map[string]any{"forget": true}); status != http.StatusOK {
+				t.Errorf("forget meanwhile: %d %v", status, doc)
+			}
+		})
+		refused(t, p, id, started, 0, http.StatusNotFound, "not_found", "session mv was forgotten while the move was asked for")
+		if _, err := os.Stat(holdwire.Dir(p.terminals(), id)); err == nil {
+			t.Fatal("the forgotten session's record is back")
+		}
+	})
+	t.Run("started again", func(t *testing.T) {
+		p, id, started := heldMoveCounted(t)
+		var release func()
+		heldMoveBetween(t, id, func() {
+			var err error
+			if release, err = holdwire.Lock(holdwire.Dir(p.terminals(), id)); err != nil {
+				t.Errorf("taking the session's lock: %v", err)
+			}
+		})
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		refused(t, p, id, started, 0, http.StatusConflict, "running", "session mv started again while the move was asked for; stop it first")
+	})
+	t.Run("another conversation", func(t *testing.T) {
+		p, id, started := heldMoveCounted(t)
+		heldMoveBetween(t, id, func() {
+			dir := holdwire.Dir(p.terminals(), id)
+			m, err := holdwire.ReadMeta(dir)
+			if err == nil {
+				m.Conversation = heldChangeConv2
+				err = holdwire.WriteMeta(dir, m)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		refused(t, p, id, started, 0, http.StatusConflict, "moving", "session mv is on another conversation now; ask again")
+	})
+	t.Run("moved meanwhile", func(t *testing.T) {
+		p, id, started := heldMoveCounted(t)
+		heldMoveBetween(t, id, func() {
+			if status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 3}); status != http.StatusOK {
+				t.Errorf("a move meanwhile: %d %v", status, doc)
+				return
+			}
+			heldChangeStop(t, p, id)
+		})
+		refused(t, p, id, started, 1, http.StatusConflict, "moving", "session mv moved to account 3 while the move was asked for; ask again")
+	})
+	t.Run("resumed and stopped", func(t *testing.T) {
+		p, log := heldChangeRig(t, nil)
+		heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+		id := heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv})
+		var end int64
+		heldMoveBetween(t, id, func() {
+			if status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true}); status != http.StatusOK {
+				t.Errorf("resume meanwhile: %d %v", status, doc)
+				return
+			}
+			tm := heldChangeType(p, id, "some output to move the offset on")
+			tm.c.conn.Close()
+			rec := heldChangeStop(t, p, id)
+			end = max(rec.Meta.End, recordedEnd(p.terminals(), id))
+			if ts := p.api.findTerminal(id); ts != nil {
+				end = max(end, ts.end())
+			}
+		})
+		if status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 3}); status != http.StatusOK {
+			t.Fatalf("move: %d %v", status, doc)
+		}
+		if r := heldRequest(t, log); end == 0 || r.Account != 3 || r.Offset != end {
+			t.Fatalf("the move handed #%d offset %d; the resume meanwhile got to %d", r.Account, r.Offset, end)
+		}
+	})
+}
+
+/* ------------------------------------- what is refused before it is asked --- */
+
+// What the launch would refuse is refused before the move is asked to be
+// confirmed, on a move across organizations, and nothing is copied: the
+// policy tier lifting the guard, --settings that cannot be folded into it,
+// a folder outside the server's roots or gone, --managed-settings and
+// unreadable --settings over TCP, and a conversation another session is
+// live on.
+func TestWhatAMoveWouldBeRefusedIsRefusedBeforeItAsks(t *testing.T) {
+	rig := func(t *testing.T, m holdwire.Meta) (*terms, string, string) {
+		p, log := heldChangeRig(t, nil)
+		heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o2"})
+		heldMoveWrite(t, p, 1, heldChangeConv)
+		m.Name, m.Conversation = "mv", heldChangeConv
+		return p, log, heldChangeRecord(t, p, m)
+	}
+	notCopied := func(t *testing.T, p *terms) {
+		t.Helper()
+		if _, err := os.Stat(heldMoveTranscript(t, p, 3, heldChangeConv)); err == nil {
+			t.Error("a refused move copied the transcript to the target's home")
+		}
+	}
+	t.Run("the policy tier lifting the guard", func(t *testing.T) {
+		p, log, id := rig(t, holdwire.Meta{Args: []string{"--managed-settings", `{"disableRemoteControl":false}`}})
+		heldMoveRefusedBy(t, p, p.door(&localControl).harness, log, id, map[string]any{"account": 3},
+			http.StatusBadRequest, "", managedReenables)
+		heldMoveRefused(t, p, log, id, map[string]any{"account": 3}, http.StatusForbidden, "", managedLocal)
+		notCopied(t, p)
+	})
+	t.Run("settings that cannot be read", func(t *testing.T) {
+		p, log, id := rig(t, holdwire.Meta{Args: []string{"--settings", "/nonexistent/x.json"}})
+		heldMoveRefusedBy(t, p, p.door(&localControl).harness, log, id, map[string]any{"account": 3},
+			http.StatusBadRequest, "", guardUnread)
+		heldMoveRefused(t, p, log, id, map[string]any{"account": 3}, http.StatusForbidden, "", settingsLocal)
+		notCopied(t, p)
+	})
+	t.Run("a folder outside the roots", func(t *testing.T) {
+		p, log, id := rig(t, holdwire.Meta{Cwd: t.TempDir()})
+		if doc := heldMoveRefused(t, p, log, id, map[string]any{"account": 3}, http.StatusBadRequest, "", ""); doc["reason"] == "confirm" {
+			t.Errorf("a folder outside the roots was asked to be confirmed: %v", doc)
+		}
+		notCopied(t, p)
+	})
+	t.Run("a folder that is gone", func(t *testing.T) {
+		p, log := heldChangeRig(t, nil)
+		heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o2"})
+		gone := filepath.Join(p.root, "gone")
+		id := heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv, ConversationCwd: gone})
+		heldMoveRefused(t, p, log, id, map[string]any{"account": 3}, http.StatusBadRequest, "",
+			"the folder session mv's conversation was in, "+gone+", is gone; rota run 3 --resume "+heldChangeConv+" resumes it from another")
+	})
+	t.Run("a conversation another session is live on", func(t *testing.T) {
+		p, log, id := rig(t, holdwire.Meta{})
+		busy := p.start(map[string]any{"account": 1, "label": "busy"})["id"].(string)
+		p.waitFor(busy, 5*time.Second, func(d map[string]any) bool { return d["conversation"] == heldChangeConv })
+		status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 3})
+		if want := "session busy is on conversation 0b5c7f1e; attach to it, or m moves it"; status != http.StatusConflict ||
+			doc["reason"] != "conversation" || doc["error"] != want {
+			t.Fatalf("a move onto a conversation another session is live on: %d %v, want 409 conversation %q", status, doc, want)
+		}
+		if r := heldRequest(t, log); r.ID != busy {
+			t.Fatalf("a refused move started a holder: %+v", r)
+		}
+		notCopied(t, p)
+	})
+}
+
+// Two stopped sessions on one conversation moved at once start one CLI
+// between them: each claims the conversation as it claims its session.
+func TestTwoSessionsOnOneConversationMoveOneAtATime(t *testing.T) {
+	var started atomic.Int32
+	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s"}, func(o *Options) {
+		hold := o.HoldCommand
+		o.HoldCommand = func() *exec.Cmd {
+			started.Add(1)
+			return hold()
+		}
+	})
+	heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+	a := heldChangeRecord(t, p, holdwire.Meta{Name: "a", Conversation: heldChangeConv})
+	b := heldChangeRecord(t, p, holdwire.Meta{Name: "b", Conversation: heldChangeConv})
+	x := heldChangeLater(p.harness, a, map[string]any{"account": 3})
+	y := heldChangeLater(p.harness, b, map[string]any{"account": 3})
+	answers := []map[string]any{<-x, <-y}
+	won := slices.IndexFunc(answers, func(d map[string]any) bool { return d["status"] == http.StatusOK })
+	if won < 0 || answers[1-won]["status"] != http.StatusConflict ||
+		(answers[1-won]["reason"] != "conversation" && answers[1-won]["reason"] != "moving") {
+		t.Fatalf("two moves onto one conversation answered %v and %v, want one 200 and one 409", answers[0], answers[1])
+	}
+	if n := started.Load(); n != 1 {
+		t.Fatalf("%d holders were started, want one", n)
 	}
 }

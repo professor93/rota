@@ -15,16 +15,21 @@ import (
 // PATCH /v1/terminals/{id} with {"account":N}: a held claude session moved
 // to another claude account, on the same conversation, under the same id.
 //
-// Everything a move could be refused for is asked before anything changes,
-// so a refusal costs nothing: the session, the conversation, the target,
-// the arguments rebuilt for it, Remote Control, and then what the move
-// costs. A move that costs something is answered 409 confirm with the
+// What a move can be refused for from the request and the store as they
+// are is asked before anything changes, and before the confirm: the
+// session, the conversation, the target, the arguments rebuilt for it, its
+// folder, and Remote Control with the guard against it. Then what the move
+// costs: a move that costs something is answered 409 confirm with the
 // server's own sentence, and made only when it is asked again with
-// "confirm":true.
+// "confirm":true. What only starting can tell (the target dying meanwhile,
+// a holder that fails, a stop, the server stopping) comes after; the
+// transcript copied by then is harmless, since a copy never replaces a
+// newer one and a later move or resume finishes it.
 //
 // A stopped session moves as it resumes (held_change.go), on the target:
-// claimed with its conversation in one step, listed as resuming meanwhile,
-// its transcript copied to the target's home, and started under its own id
+// claimed with its conversation in one step, read again from its record
+// once claimed (heldMoveReread), listed as resuming meanwhile, its
+// transcript copied to the target's home, and started under its own id
 // through the one launch path, so the guard against Remote Control is
 // decided for the account it lands on. A live session's move is
 // moveLive's (held_handover.go).
@@ -60,6 +65,7 @@ func (s *Server) moveHeld(r *http.Request, id string, ch *termChange) (*termSess
 	if err != nil {
 		return nil, err
 	}
+	heldMovePlanned(id)
 	if p.live {
 		return s.moveLive(r, ts, p)
 	}
@@ -152,7 +158,23 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 				" was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach")
 		}
 	}
-	if _, err := remoteArgs(r, to, args, cwd); err != nil {
+	asks, err := remoteArgs(r, to, args, cwd)
+	if err != nil {
+		return nil, err
+	}
+	// What argsFor would refuse for an account whose Remote Control stays
+	// off, asked here as it would ask it, writing nothing: a guard the
+	// policy tier would lift, and --settings that cannot be folded into it.
+	if rota.Flavor(to.Provider) == "claude" && !to.RemoteControl && !asks {
+		if holdwire.ReadManaged(args).Reenables {
+			return nil, refuse(http.StatusBadRequest, managedReenables)
+		}
+		if _, _, err := holdwire.GuardRemoteControl(args, cwd, ""); err != nil {
+			return nil, refuse(http.StatusBadRequest, guardUnread)
+		}
+	}
+	// The folder confined as any terminal's is.
+	if _, err := s.terminalCwd(cwd); err != nil {
 		return nil, err
 	}
 
@@ -251,6 +273,11 @@ func moveSentence(name string, to *rota.Account, costs []string) string {
 	return strings.Join(out, " ")
 }
 
+// heldMovePlanned is called with a move's session id once its move is
+// planned and before anything is claimed. A test's seam for what happens
+// to the session in that moment; nothing otherwise.
+var heldMovePlanned = func(string) {}
+
 // heldMoveWho is how a move names the account it goes to: #N label.
 func heldMoveWho(a *rota.Account) string {
 	return "#" + strconv.Itoa(a.ID) + " " + a.Label()
@@ -261,11 +288,14 @@ func heldMoveWho(a *rota.Account) string {
 // terminal's is, and the session claimed with its conversation
 // (heldChangeClaim), so it is listed as resuming and no resume, move or
 // forget of it, and no other session on its conversation, can start
-// meanwhile. Only then is its transcript copied to the target's home, so a
-// move refused up to there copies nothing, and then it is started under
-// its own id. This is startStopped with the copy in it. from is the
-// account the session was on, said in the audit line even when it has
-// been removed since.
+// meanwhile. Once claimed, nothing else can change it, so its record is
+// read again (heldMoveReread): a forget, or a resume that ran and stopped,
+// between the plan and the claim is seen, and the offset is taken from
+// that reading. Only then is its transcript copied to the target's home, so
+// a move refused up to there copies nothing, and then it is started under
+// its own id. This is startStopped with the recheck and the copy in it.
+// from is the account the session was on, said in the audit line even when
+// it has been removed since.
 func (s *Server) heldMoveStopped(r *http.Request, p *movePlan, from int) (*termSession, error) {
 	id := p.as.id
 	list, err := s.reserveTerminal()
@@ -281,6 +311,11 @@ func (s *Server) heldMoveStopped(r *http.Request, p *movePlan, from int) (*termS
 		return nil, err
 	}
 	defer s.heldChangeDone(id)
+	rec, offset, err := s.heldMoveReread("move", id, p.name, p.as.conversation, from, p.as.offset)
+	if err != nil {
+		return nil, err
+	}
+	p.as.offset = offset
 	if err := s.heldMoveCopy(p); err != nil {
 		return nil, err
 	}
@@ -288,8 +323,46 @@ func (s *Server) heldMoveStopped(r *http.Request, p *movePlan, from int) (*termS
 	if err != nil {
 		return nil, err
 	}
-	ts.audit("terminal moved", "account", p.to.ID, "from", from, "by", who(r).Name)
+	_, dropped := holdwire.ResumeArgs(rec.Meta.Args, p.as.conversation)
+	ts.audit("terminal moved", "account", p.to.ID, "from", from, "by", who(r).Name, "dropped", dropped)
 	return ts, nil
+}
+
+// heldMoveReread reads the record of the stopped session id again once it
+// is claimed (heldChangeClaim), since anything could have happened to it
+// between the reading a change was planned on and the claim. what is the
+// change, "move" or "resume", and name what the session was called when it
+// was planned. The record must still be there (404 not_found: a forget got
+// there first), still stopped (409 running), resumable on the conversation
+// conv (409 moving), and on account (409 moving; 0 asks nothing of the
+// account, and for a move it is the account the session moves from).
+// offset is where its output goes on from: the furthest of first (what the
+// plan read), its record's end, its recording's, and this server's own
+// ended copy of it, so a resume that ran and stopped meanwhile is gone on
+// from, never gone back over.
+func (s *Server) heldMoveReread(what, id, name, conv string, account int, first int64) (*holdwire.Record, int64, error) {
+	rec := holdwire.Judge(s.terminals, id)
+	if noRecord(&rec) {
+		return nil, 0, heldChangeRefuse(http.StatusNotFound, "not_found",
+			"session "+name+" was forgotten while the "+what+" was asked for")
+	}
+	m := rec.Meta
+	switch {
+	case rec.State != holdwire.StateEnded && rec.State != holdwire.StateInterrupted:
+		return nil, 0, heldChangeRefuse(http.StatusConflict, "running",
+			"session "+rec.Name()+" started again while the "+what+" was asked for; stop it first")
+	case !rec.Resumable() || m.Conversation != conv:
+		return nil, 0, heldChangeRefuse(http.StatusConflict, "moving",
+			"session "+rec.Name()+" is on another conversation now; ask again")
+	case account != 0 && m.Account != account:
+		return nil, 0, heldChangeRefuse(http.StatusConflict, "moving", fmt.Sprintf(
+			"session %s moved to account %d while the %s was asked for; ask again", rec.Name(), m.Account, what))
+	}
+	offset := max(first, m.End, recordedEnd(s.terminals, id))
+	if old := s.findTerminal(id); old != nil && old.held() && old.over() {
+		offset = max(offset, old.end())
+	}
+	return &rec, offset, nil
 }
 
 // heldMoveCopy brings the session's transcript to the target's home when
