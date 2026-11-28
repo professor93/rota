@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,11 +26,13 @@ const (
 )
 
 // The calls' deadlines (R27): `rota serve stop` waits up to a minute, an
-// invite is one request, and a sink's test waits 15 s for its answer.
+// invite is one request, and a sink's test waits servicesTestWithin for
+// its answer, which the TUI outwaits.
 const (
 	servicesActWait    = 70 * time.Second
 	servicesInviteWait = 10 * time.Second
-	servicesTestWait   = 15 * time.Second
+	servicesTestWait   = 20 * time.Second
+	servicesTestWithin = 15 * time.Second
 	// servicesInviteFor is how long an invite asked for here lasts.
 	servicesInviteFor = 10 * time.Minute
 )
@@ -116,17 +119,21 @@ type servicesTab struct {
 	started, shown bool
 	gen            int
 
-	// viewers is who is attached, from the latest poll of the sessions.
-	viewers []servicesViewer
-	// sink is the selected sink's name.
-	sink string
+	// viewers is who is attached, from the latest poll of the sessions;
+	// polled says one has come, and polledErr why it failed, if it did.
+	viewers   []servicesViewer
+	polled    bool
+	polledErr error
+	// sink is the selected sink's name, and sinkAt the sink drawn on each
+	// row of the last View, "" where none is, which a click is read against.
+	sink   string
+	sinkAt []string
 
 	// acting is the `rota serve` act that runs, "" for none; inviting and
-	// testing say an invite or a test is out.
+	// testing say an invite or a test is out. The invite itself is shown
+	// only in its overlay, and leaves nothing behind on the tab.
 	acting            string
 	inviting, testing bool
-	// invite is the latest invite, which c copies while it lasts.
-	invite *Invite
 }
 
 // newServices makes the Services tab, at place 40.
@@ -162,7 +169,7 @@ func (t *servicesTab) Update(msg tea.Msg) (tab, tea.Cmd) {
 	case serviceMsg:
 		return t, t.got(msg)
 	case sessionsMsg:
-		t.viewers = servicesViewersOf(msg)
+		t.viewers, t.polled, t.polledErr = servicesViewersOf(msg), true, msg.Err
 	case actedMsg:
 		return t, t.acted(msg)
 	case invitedMsg:
@@ -173,6 +180,17 @@ func (t *servicesTab) Update(msg tea.Msg) (tab, tea.Cmd) {
 		return t, t.edited(msg)
 	case tea.KeyPressMsg:
 		return t, t.key(msg)
+	case tea.MouseClickMsg:
+		if m := msg.Mouse(); m.Button == tea.MouseLeft && m.Y >= 0 && m.Y < len(t.sinkAt) && t.sinkAt[m.Y] != "" {
+			t.sink = t.sinkAt[m.Y]
+		}
+	case tea.MouseWheelMsg:
+		switch msg.Mouse().Button {
+		case tea.MouseWheelUp:
+			t.step(-1)
+		case tea.MouseWheelDown:
+			t.step(1)
+		}
 	}
 	return t, nil
 }
@@ -288,32 +306,25 @@ func servicesSession(s client.Session) string {
 // on the daemon's own machine.
 func (t *servicesTab) can() bool { return t.e.control() && t.read && t.svc.Local }
 
-// live is the invite while it lasts.
-func (t *servicesTab) live() (Invite, bool) {
-	if t.invite == nil || !t.e.now().Before(t.invite.Expires) {
-		return Invite{}, false
-	}
-	return *t.invite, true
-}
-
 // arm sets each key: gated for the principal, then off where it means
-// nothing now. Over SSH s, i and e are not offered (R19), and v not where
-// the daemon serves no web page.
+// nothing now. Over SSH s, i and e are not offered (R19), v not where the
+// daemon serves no web page, and t not while it is stopped, since only a
+// running daemon sends a test. c is the invite overlay's alone: the link
+// is a secret, shown and copied only while that is open.
 func (t *servicesTab) arm() {
 	k := &t.keys
-	t.e.gate(&k.Daemon, &k.Unit, &k.Edit, &k.Invite, &k.Copy, &k.Test)
+	t.e.gate(&k.Daemon, &k.Unit, &k.Edit, &k.Invite, &k.Test)
 	off := func(b *key.Binding, on bool) {
 		if !on {
 			b.SetEnabled(false)
 		}
 	}
-	_, inviteLive := t.live()
 	off(&k.Daemon, t.can() && t.acting == "")
 	off(&k.Unit, t.can() && t.acting == "" && t.svc.Unit != "")
 	off(&k.Edit, t.can())
 	off(&k.Invite, t.read && t.svc.HTTP != "" && !t.inviting)
-	off(&k.Copy, inviteLive)
-	off(&k.Test, t.selected() >= 0 && !t.testing)
+	k.Copy.SetEnabled(false)
+	off(&k.Test, t.svc.Running && t.selected() >= 0 && !t.testing)
 	k.Up.SetEnabled(len(t.svc.Sinks) > 0)
 	k.Down.SetEnabled(len(t.svc.Sinks) > 0)
 	if t.svc.Running {
@@ -336,7 +347,7 @@ func (t *servicesTab) Keys() []key.Binding {
 	t.arm()
 	k := t.keys
 	var out []key.Binding
-	for _, b := range []key.Binding{k.Daemon, k.Unit, k.Edit, k.Invite, k.Copy, k.Test, k.Up, k.Down} {
+	for _, b := range []key.Binding{k.Daemon, k.Unit, k.Edit, k.Invite, k.Test, k.Up, k.Down} {
 		if b.Enabled() {
 			out = append(out, b)
 		}
@@ -370,10 +381,6 @@ func (t *servicesTab) key(msg tea.KeyPressMsg) tea.Cmd {
 		return t.edit()
 	case key.Matches(msg, k.Invite):
 		return t.askInvite()
-	case key.Matches(msg, k.Copy):
-		if inv, ok := t.live(); ok {
-			return servicesCopy(inv.URL)
-		}
 	case key.Matches(msg, k.Test):
 		return t.test()
 	}
@@ -410,11 +417,12 @@ func (t *servicesTab) acted(msg actedMsg) tea.Cmd {
 	return tea.Batch(said, t.ask())
 }
 
-// servicesLast is the last line of s that is not blank, trimmed.
+// servicesLast is the last line of s that is not blank once cleaned, so a
+// last line of escape sequences alone does not leave the answer unsaid.
 func servicesLast(s string) string {
 	lines := strings.Split(strings.ReplaceAll(s, "\r", "\n"), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" {
+		if l := strings.TrimSpace(clean(lines[i])); l != "" {
 			return l
 		}
 	}
@@ -465,9 +473,7 @@ func (t *servicesTab) invited(msg invitedMsg) tea.Cmd {
 	if msg.Err != nil {
 		return toast(levelErr, "no invite: %v", msg.Err)
 	}
-	inv := msg.Invite
-	t.invite = &inv
-	return t.e.open(servicesInviteOpen(t.e, inv))
+	return t.e.open(servicesInviteOpen(t.e, msg.Invite))
 }
 
 // servicesCopy puts an invite's link on the clipboard, and says so.
@@ -486,14 +492,25 @@ func (t *servicesTab) test() tea.Cmd {
 	return t.e.callOr(servicesTestWait, func(ctx context.Context) tea.Msg {
 		outs, err := sv.TestSink(ctx, sink)
 		return testedMsg{Sink: sink, Outcomes: outs, Err: err}
-	}, func(err error) tea.Msg { return testedMsg{Sink: sink, Err: err} }, nil)
+	}, func(err error) tea.Msg { return testedMsg{Sink: sink, Err: servicesLate{err}} }, nil)
 }
+
+// servicesLate is a test that had not finished when its deadline came: it
+// may well have been sent.
+type servicesLate struct{ err error }
+
+func (l servicesLate) Error() string { return l.err.Error() }
+func (l servicesLate) Unwrap() error { return l.err }
 
 // tested says how each sink took the test, at the worst level among them,
 // and reads the state again.
 func (t *servicesTab) tested(msg testedMsg) tea.Cmd {
 	t.testing = false
-	if msg.Err != nil {
+	var late servicesLate
+	switch {
+	case errors.As(msg.Err, &late):
+		return tea.Batch(toast(levelWarn, "the test of %s did not finish in %s; the sink's state says how it went", msg.Sink, servicesTestWait), t.ask())
+	case msg.Err != nil:
 		return tea.Batch(toast(levelErr, "the test of %s was not sent: %v", msg.Sink, msg.Err), t.ask())
 	}
 	level, said := levelInfo, []string{}
@@ -501,7 +518,7 @@ func (t *servicesTab) tested(msg testedMsg) tea.Cmd {
 		switch {
 		case !o.Answered:
 			level = max(level, levelWarn)
-			said = append(said, o.Sink+": no answer within "+servicesTestWait.String())
+			said = append(said, o.Sink+": no answer within "+servicesTestWithin.String())
 		case !o.OK:
 			level = levelErr
 			said = append(said, o.Sink+": the test failed: "+o.Error)

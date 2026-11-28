@@ -1,18 +1,18 @@
 package tui
 
-// How the Services tab draws: its five sections, top to bottom, and the
-// invite it shows over the tabs.
+// How the Services tab draws: its five sections, top to bottom, and what
+// it leaves out, step by step, where its rows run short.
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/key"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/professor93/rota/cmd/rota/client"
 )
 
 // A fact is drawn as the Accounts tab's details are: indented, its label
@@ -24,6 +24,32 @@ const (
 	servicesViewValue  = servicesViewIndent + servicesViewLabel + servicesViewGap
 )
 
+// The ladder: where the tab's rows run short, View takes these steps in
+// order until what is left fits. Steps 1 to 4 leave out the daemon's
+// files, the store's first and the config's last. A section a key acts on
+// (the Daemon's, the Sinks) is never left out, and the selected sink's row
+// stays drawn.
+const (
+	servicesShedViewers = 5  // the viewers said as a count
+	servicesShedWraps   = 6  // the Daemon section's lines and the web line cut, not wrapped
+	servicesShedAudit   = 7  // the audit tail
+	servicesShedErrors  = 8  // every last error but the selected sink's
+	servicesShedKey     = 9  // the SSH line cut, its host key with it
+	servicesShedSinks   = 10 // every sink but the selected one
+	servicesShedWho     = 11 // the Viewers section
+	servicesShedAddr    = 12 // the Addresses section
+)
+
+// servicesViewFiles are the daemon's files the Daemon section names, in
+// the order they are left out.
+var servicesViewFiles = []string{"store", "control socket", "log", "config"}
+
+// servicesViewPart is one section's lines, and for the Sinks the sink each
+// line draws, "" where it draws none.
+type servicesViewPart struct {
+	lines, sinks []string
+}
+
 // servicesViewNone is what the tab says where there is no ServiceBackend.
 func servicesViewNone() string {
 	if runtime.GOOS == "windows" {
@@ -32,9 +58,12 @@ func servicesViewNone() string {
 	return "no rota daemon can be reached from here"
 }
 
-// View draws the Daemon, Addresses, Viewers, Sinks and Audit sections. The
-// audit tail takes the rows the others leave, its newest lines kept.
+// View draws the Daemon, Addresses, Viewers, Sinks and Audit sections in
+// the rows the tab is given, taking the ladder's steps until they fit. The
+// audit tail takes the rows the others leave, its newest lines kept. A
+// heading is never drawn with nothing under it.
 func (t *servicesTab) View(width, height int) string {
+	t.sinkAt = nil
 	if width <= 0 || height <= 0 {
 		return ""
 	}
@@ -48,40 +77,75 @@ func (t *servicesTab) View(width, height int) string {
 		return th.Muted.Render(servicesViewLine("reading the daemon's state…", width))
 	}
 	t.arm()
-	// Where the rows run short, the daemon's files are left out first, the
-	// store's first and the config's last, so the audit keeps its heading
-	// and a line.
-	audit := t.auditLines(width)
-	var lines []string
-	for drop := 0; ; drop++ {
-		lines = nil
-		for _, part := range [][]string{t.daemonLines(width, drop), t.addressLines(width), t.viewerLines(width), t.sinkLines(width)} {
-			lines = append(lines, part...)
+	var parts []servicesViewPart
+	for lv := 0; ; lv++ {
+		parts = t.parts(width, lv)
+		n := 0
+		for _, p := range parts {
+			n += len(p.lines)
 		}
-		if len(lines)+min(len(audit), 2) <= height || drop >= len(servicesViewFiles) {
+		audit := t.auditLines(width, lv)
+		if lv < servicesShedAudit && n+min(len(audit), 2) <= height {
+			parts = append(parts, servicesViewPart{lines: servicesViewTail(audit, height-n)})
+			break
+		}
+		if lv >= servicesShedAudit && n <= height || lv >= servicesShedAddr {
 			break
 		}
 	}
-	if room := height - len(lines); room < len(audit) && t.svc.Local {
-		// The heading, and the newest lines that fit under it.
-		if room <= 1 {
-			audit = audit[:max(room, 0)]
-		} else {
-			audit = append(audit[:1:1], audit[len(audit)-(room-1):]...)
+	var out []string
+	for _, p := range parts {
+		room := height - len(out)
+		if room < min(len(p.lines), 2) {
+			break
+		}
+		for i := range min(room, len(p.lines)) {
+			out = append(out, p.lines[i])
+			name := ""
+			if p.sinks != nil {
+				name = p.sinks[i]
+			}
+			t.sinkAt = append(t.sinkAt, name)
 		}
 	}
-	return strings.Join(servicesViewCut(append(lines, audit...), height), "\n")
+	return strings.Join(out, "\n")
 }
 
-// servicesViewFiles are the daemon's files the Daemon section names, in
-// the order they are left out where the rows run short.
-var servicesViewFiles = []string{"store", "control socket", "log", "config"}
+// parts are the sections but the audit, at step lv of the ladder.
+func (t *servicesTab) parts(w, lv int) []servicesViewPart {
+	ps := []servicesViewPart{{lines: t.daemonLines(w, lv)}}
+	if lv < servicesShedAddr {
+		ps = append(ps, servicesViewPart{lines: t.addressLines(w, lv)})
+	}
+	if lv < servicesShedWho {
+		ps = append(ps, servicesViewPart{lines: t.viewerLines(w, lv)})
+	}
+	lines, sinks := t.sinkLines(w, lv)
+	return append(ps, servicesViewPart{lines: lines, sinks: sinks})
+}
+
+// servicesViewTail is a section cut to room rows: its heading and its last
+// lines, or nothing where the heading would be alone.
+func servicesViewTail(lines []string, room int) []string {
+	switch {
+	case room >= len(lines):
+		return lines
+	case room < 2:
+		return nil
+	}
+	return append(lines[:1:1], lines[len(lines)-(room-1):]...)
+}
 
 // daemonLines are the Daemon section: whether it runs, where its files
-// are, but the first drop of them, its unit and its sessions, and over SSH
-// where its commands are run.
-func (t *servicesTab) daemonLines(w, drop int) []string {
-	th, s, now := t.e.th, t.svc, t.e.now()
+// are, its unit and its sessions, and over SSH where its commands are run.
+func (t *servicesTab) daemonLines(w, lv int) []string {
+	th, s, now, cut := t.e.th, t.svc, t.e.now(), lv >= servicesShedWraps
+	say := func(style lipgloss.Style, text string) []string {
+		if cut {
+			return []string{servicesViewPad + style.Render(servicesViewLine(text, w-servicesViewIndent))}
+		}
+		return servicesViewWrap(style, text, w, servicesViewIndent)
+	}
 	out := []string{servicesViewHead(th, "Daemon", w)}
 	if s.Running {
 		parts := []string{"● running"}
@@ -94,26 +158,26 @@ func (t *servicesTab) daemonLines(w, drop int) []string {
 		if !s.Started.IsZero() {
 			parts = append(parts, "since "+servicesViewClock(s.Started, now, t.e.o.Loc)+" ("+servicesViewSpan(now.Sub(s.Started))+")")
 		}
-		out = append(out, servicesViewWrap(th.Good, strings.Join(parts, " · "), w, servicesViewIndent)...)
+		out = append(out, say(th.Good, strings.Join(parts, " · "))...)
 	} else {
-		say := "○ not running"
+		line := "○ not running"
 		if t.can() {
-			say += " · s starts it"
+			line += " · s starts it"
 		}
-		out = append(out, servicesViewWrap(th.Muted, say, w, servicesViewIndent)...)
+		out = append(out, say(th.Muted, line)...)
 	}
 	if t.acting != "" {
-		out = append(out, servicesViewWrap(th.Warn, t.Busy()+"…", w, servicesViewIndent)...)
+		out = append(out, say(th.Warn, t.Busy()+"…")...)
 	}
 	if t.failed != nil {
-		out = append(out, servicesViewWrap(th.Over, "the daemon's state could not be read: "+clean(t.failed.Error()), w, servicesViewIndent)...)
+		out = append(out, say(th.Over, "the daemon's state could not be read: "+clean(t.failed.Error()))...)
 	}
 	if s.Err != "" {
-		out = append(out, servicesViewWrap(th.Over, clean(s.Err), w, servicesViewIndent)...)
+		out = append(out, say(th.Over, clean(s.Err))...)
 	}
 	for i, path := range []string{s.Store, s.Ctl, s.Log, s.Config} {
-		if i >= drop {
-			out = append(out, servicesViewField(th, servicesViewFiles[i], servicesViewOr(clean(path), "not known"), w)...)
+		if i >= lv {
+			out = append(out, servicesViewField(th, servicesViewFiles[i], servicesViewOr(clean(path), "not known"), w, cut)...)
 		}
 	}
 	unit := "none on this system"
@@ -126,18 +190,18 @@ func (t *servicesTab) daemonLines(w, drop int) []string {
 			unit += " · i installs it"
 		}
 	}
-	out = append(out, servicesViewField(th, "unit", unit, w)...)
-	out = append(out, servicesViewField(th, "sessions", fmt.Sprintf("%d running, %d stopped", s.Live, s.Stopped), w)...)
+	out = append(out, servicesViewField(th, "unit", unit, w, cut)...)
+	out = append(out, servicesViewField(th, "sessions", fmt.Sprintf("%d running, %d stopped", s.Live, s.Stopped), w, cut)...)
 	if !s.Local {
-		say := "on " + servicesViewHost(s) + ": rota serve start|stop|install|uninstall; $EDITOR " + servicesViewOr(clean(s.Config), "server.toml")
-		out = append(out, servicesViewWrap(th.Muted, say, w, servicesViewIndent)...)
+		out = append(out, say(th.Muted, "on "+servicesViewHost(s)+": rota serve start|stop|install|uninstall; $EDITOR "+servicesViewOr(clean(s.Config), "server.toml"))...)
 	}
 	return out
 }
 
-// addressLines are the Addresses section: the web page, SSH with its host
-// key, and the invite while it lasts.
-func (t *servicesTab) addressLines(w int) []string {
+// addressLines are the Addresses section: the web page, and SSH with its
+// host key. An invite's link is never here: it is a secret, shown only in
+// its overlay.
+func (t *servicesTab) addressLines(w, lv int) []string {
 	th, s := t.e.th, t.svc
 	stopped := "none: the daemon is not running"
 	web := clean(s.HTTP)
@@ -159,25 +223,29 @@ func (t *servicesTab) addressLines(w int) []string {
 		ssh = "off ([ssh] enabled in server.toml turns it on)"
 	}
 	out := []string{servicesViewHead(th, "Addresses", w)}
-	out = append(out, servicesViewField(th, "web", web, w)...)
-	out = append(out, servicesViewField(th, "ssh", ssh, w)...)
-	if inv, ok := t.live(); ok {
-		say := clean(inv.URL) + " · expires in " + timeLeft(inv.Expires, t.e.now())
-		if t.keys.Copy.Enabled() {
-			say += " · c copies it"
-		}
-		out = append(out, servicesViewField(th, "invite", say, w)...)
-	}
-	return out
+	out = append(out, servicesViewField(th, "web", web, w, lv >= servicesShedWraps)...)
+	return append(out, servicesViewField(th, "ssh", ssh, w, lv >= servicesShedKey)...)
 }
 
 // viewerLines are the Viewers section: one line per person attached to a
-// live session.
-func (t *servicesTab) viewerLines(w int) []string {
+// live session, or how many once the rows run short.
+func (t *servicesTab) viewerLines(w, lv int) []string {
 	th := t.e.th
 	out := []string{servicesViewHead(th, "Viewers", w)}
-	if len(t.viewers) == 0 {
-		return append(out, th.Muted.Render(servicesViewLine(servicesViewPad+"nobody is attached", w)))
+	muted := func(say string) []string {
+		return append(out, th.Muted.Render(servicesViewLine(servicesViewPad+say, w)))
+	}
+	switch {
+	case t.e.o.Sessions == nil:
+		return muted("the sessions cannot be read from here")
+	case !t.polled:
+		return muted("not known until the sessions are read")
+	case t.polledErr != nil && !errors.Is(t.polledErr, client.ErrNoDaemon):
+		return append(out, th.Warn.Render(servicesViewLine(servicesViewPad+"the sessions could not be read", w)))
+	case len(t.viewers) == 0:
+		return muted("nobody is attached")
+	case lv >= servicesShedViewers && len(t.viewers) > 1:
+		return append(out, servicesViewLine(servicesViewPad+strconv.Itoa(len(t.viewers))+" attached", w))
 	}
 	for _, v := range t.viewers {
 		say := clean(v.Session) + ": " + clean(v.Name) + " (" + clean(v.Role) + ")"
@@ -193,12 +261,19 @@ func (t *servicesTab) viewerLines(w int) []string {
 var servicesViewPad = strings.Repeat(" ", servicesViewIndent)
 
 // sinkLines are the Sinks section: each sink's name, type and state, what
-// it sent, and its last error; the selected one in reverse.
-func (t *servicesTab) sinkLines(w int) []string {
+// it sent, and its last error; the selected one in reverse. With them, the
+// sink each line draws.
+func (t *servicesTab) sinkLines(w, lv int) (lines, sinks []string) {
 	th, now := t.e.th, t.e.now()
-	out := []string{servicesViewHead(th, "Sinks", w)}
-	if len(t.svc.Sinks) == 0 {
-		return append(out, th.Muted.Render(servicesViewLine(servicesViewPad+"none: [[events.sink]] in server.toml adds one", w)))
+	head := "Sinks"
+	all := t.svc.Sinks
+	if i := t.selected(); lv >= servicesShedSinks && i >= 0 && len(all) > 1 {
+		head = fmt.Sprintf("Sinks · %d of %d", i+1, len(all))
+		all = all[i : i+1]
+	}
+	lines, sinks = []string{servicesViewHead(th, head, w)}, []string{""}
+	if len(all) == 0 {
+		return append(lines, th.Muted.Render(servicesViewLine(servicesViewPad+"none: [[events.sink]] in server.toml adds one", w))), append(sinks, "")
 	}
 	nameW, typeW, stateW := 4, 4, 2
 	for _, s := range t.svc.Sinks {
@@ -207,13 +282,12 @@ func (t *servicesTab) sinkLines(w int) []string {
 		stateW = max(stateW, min(textWidth(clean(s.State)), 8))
 	}
 	room := w - servicesViewIndent
-	for _, s := range t.svc.Sinks {
+	for _, s := range all {
 		sent := "sent " + strconv.Itoa(s.Sent)
 		if !s.LastSent.IsZero() {
 			sent += " · last " + servicesViewClock(s.LastSent, now, t.e.o.Loc)
 		}
-		row := fit(clean(s.Name), nameW) + "  " + fit(clean(s.Type), typeW) + "  " + fit(clean(s.State), stateW) + "  " + sent
-		row = servicesViewLine(row, room)
+		row := servicesViewLine(fit(clean(s.Name), nameW)+"  "+fit(clean(s.Type), typeW)+"  "+fit(clean(s.State), stateW)+"  "+sent, room)
 		switch {
 		case s.Name == t.sink:
 			row = th.Selected.Render(row)
@@ -224,26 +298,32 @@ func (t *servicesTab) sinkLines(w int) []string {
 		default:
 			row = th.Muted.Render(row)
 		}
-		out = append(out, servicesViewPad+row)
-		if s.LastError != "" {
-			say := "last error " + clean(s.LastError)
-			if !s.LastErrorAt.IsZero() {
-				say += " (" + servicesViewClock(s.LastErrorAt, now, t.e.o.Loc) + ")"
-			}
-			pad := strings.Repeat(" ", servicesViewIndent+nameW+2)
-			out = append(out, pad+th.Over.Render(servicesViewLine(say, w-len(pad))))
+		lines, sinks = append(lines, servicesViewPad+row), append(sinks, s.Name)
+		if s.LastError == "" || lv >= servicesShedErrors && s.Name != t.sink {
+			continue
 		}
+		// The error is cut, never its time.
+		pad := strings.Repeat(" ", servicesViewIndent+nameW+2)
+		at := ""
+		if !s.LastErrorAt.IsZero() {
+			at = " (" + servicesViewClock(s.LastErrorAt, now, t.e.o.Loc) + ")"
+		}
+		say := servicesViewLine("last error "+clean(s.LastError), w-len(pad)-textWidth(at)) + at
+		lines, sinks = append(lines, pad+th.Over.Render(servicesViewLine(say, w-len(pad)))), append(sinks, s.Name)
 	}
-	return out
+	return lines, sinks
 }
 
 // auditLines are the Audit section: the daemon's audit tail, each line
 // cleaned, the oldest first; over SSH, where the log is.
-func (t *servicesTab) auditLines(w int) []string {
+func (t *servicesTab) auditLines(w, lv int) []string {
 	th, s := t.e.th, t.svc
 	out := []string{servicesViewHead(th, "Audit", w)}
 	if !s.Local {
 		say := "the audit log is on " + servicesViewHost(s) + " at " + servicesViewOr(clean(s.Log), "its daemon.log")
+		if lv >= servicesShedWraps {
+			return append(out, servicesViewPad+th.Muted.Render(servicesViewLine(say, w-servicesViewIndent)))
+		}
 		return append(out, servicesViewWrap(th.Muted, say, w, servicesViewIndent)...)
 	}
 	if len(s.Audit) == 0 {
@@ -287,11 +367,11 @@ func servicesViewWrap(style lipgloss.Style, text string, w, indent int) []string
 }
 
 // servicesViewField is a fact: its label, and its value, which clean gave,
-// wrapped under itself.
-func servicesViewField(th Theme, label, value string, w int) []string {
+// wrapped under itself, or cut to one line.
+func servicesViewField(th Theme, label, value string, w int, cut bool) []string {
 	lines := wrap(value, w-servicesViewValue)
-	if len(lines) == 0 {
-		lines = []string{""}
+	if len(lines) == 0 || cut {
+		lines = []string{value}
 	}
 	head := servicesViewPad + th.Muted.Render(fit(label, servicesViewLabel)) + strings.Repeat(" ", servicesViewGap)
 	under := strings.Repeat(" ", servicesViewValue)
@@ -338,78 +418,4 @@ func servicesViewSpan(d time.Duration) string {
 		return fmt.Sprintf("%dh %dm", d/time.Hour, d%time.Hour/time.Minute)
 	}
 	return fmt.Sprintf("%dm", d/time.Minute)
-}
-
-// servicesInviteBindings are the invite's keys: c copies its link, and esc
-// or enter closes it.
-type servicesInviteBindings struct{ Copy, Close key.Binding }
-
-func servicesInviteKeys() servicesInviteBindings {
-	return servicesInviteBindings{
-		Copy:  key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy the link")),
-		Close: key.NewBinding(key.WithKeys("esc", "enter"), key.WithHelp("esc", "close")),
-	}
-}
-
-// servicesInvite shows an invite over the tabs: its link, wrapped, how
-// long it lasts, and its QR code when there is one (qrRows).
-type servicesInvite struct {
-	e      *env
-	keys   servicesInviteBindings
-	inv    Invite
-	closed bool
-}
-
-func servicesInviteOpen(e *env, inv Invite) overlay {
-	return &servicesInvite{e: e, keys: servicesInviteKeys(), inv: inv}
-}
-
-func (o *servicesInvite) About() (string, int) { return "invite", 0 }
-func (o *servicesInvite) Closed() bool         { return o.closed }
-func (o *servicesInvite) Typing() bool         { return false }
-
-func (o *servicesInvite) lasts() bool { return o.e.now().Before(o.inv.Expires) }
-
-func (o *servicesInvite) Keys() []key.Binding {
-	o.keys.Copy.SetEnabled(o.lasts())
-	if o.lasts() {
-		return []key.Binding{o.keys.Copy, o.keys.Close}
-	}
-	return []key.Binding{o.keys.Close}
-}
-
-func (o *servicesInvite) Update(msg tea.Msg) (overlay, tea.Cmd) {
-	k, ok := msg.(tea.KeyPressMsg)
-	if !ok {
-		return o, nil
-	}
-	o.keys.Copy.SetEnabled(o.lasts())
-	switch {
-	case key.Matches(k, o.keys.Close):
-		o.closed = true
-	case key.Matches(k, o.keys.Copy):
-		return o, servicesCopy(o.inv.URL)
-	}
-	return o, nil
-}
-
-func (o *servicesInvite) View(w, h int) string {
-	th := o.e.th
-	out := []string{servicesViewHead(th, "An invite to this rota", w), ""}
-	out = append(out, servicesViewWrap(th.Accent, clean(o.inv.URL), w, 0)...)
-	if o.lasts() {
-		out = append(out, th.Muted.Render(servicesViewLine("expires in "+timeLeft(o.inv.Expires, o.e.now())+" · c copies it", w)))
-	} else {
-		out = append(out, th.Warn.Render(servicesViewLine("expired: esc closes it, and v asks for another", w)))
-	}
-	if rows := qrRows(o.inv.URL); len(rows) > 0 && len(out)+1+len(rows) <= h {
-		fits := true
-		for _, r := range rows {
-			fits = fits && textWidth(r) <= w
-		}
-		if fits {
-			out = append(append(out, ""), rows...)
-		}
-	}
-	return strings.Join(servicesViewCut(out, h), "\n")
 }

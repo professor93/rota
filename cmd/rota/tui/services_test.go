@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -77,7 +78,7 @@ func servicesModel(t *testing.T, sv *fakeServices, role string, with ...func(*Op
 		b.WhoFn = func(context.Context) (Principal, error) { return Principal{Name: "w", Role: "watch", Via: "ssh"}, nil }
 	}
 	ticks := &fakeTicks{clock: p4FakesNow}
-	m := shellModel(t, b, ticks, append([]func(*Options){func(o *Options) { o.Services = sv }}, with...)...)
+	m := shellModel(t, b, ticks, append([]func(*Options){func(o *Options) { o.Services, o.Sessions = sv, &fakeSessions{} }}, with...)...)
 	shellStart(t, m)
 	return m, ticks
 }
@@ -146,8 +147,11 @@ func TestTheServicesAtThreeSizes(t *testing.T) {
 			s := servicesRunning()
 			m, _ := servicesModel(t, servicesServing(&s), "control")
 			run(t, m, size(sz[0], sz[1]), servicesViewers())
-			view := servicesOf(m).View(sz[0], sz[1])
-			servicesFits(t, view, sz[0], sz[1])
+			// The tab is drawn in the rows the shell's chrome leaves it.
+			_, body := m.body()
+			view := servicesOf(m).View(sz[0], body)
+			servicesFits(t, view, sz[0], body)
+			servicesFits(t, m.View().Content, sz[0], sz[1])
 			for h := 1; h <= sz[1]; h++ {
 				servicesFits(t, servicesOf(m).View(sz[0], h), sz[0], h)
 			}
@@ -156,6 +160,97 @@ func TestTheServicesAtThreeSizes(t *testing.T) {
 			if !textEastAsian() {
 				golden(t, fmt.Sprintf("services-%dx%d", sz[0], sz[1]), accountsPlain(view))
 			}
+		})
+	}
+}
+
+// servicesRow is the line of plain(m) that draws sink name, or "".
+func servicesRow(m *Model, name string) string {
+	for _, l := range strings.Split(plain(m), "\n") {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == name && strings.Contains(l, "sent ") {
+			return l
+		}
+	}
+	return ""
+}
+
+// However short the screen, the selected sink is on it, the keys that act
+// on it are not left acting on nothing, and no heading stands alone.
+func TestTheSelectedSinkIsAlwaysOnScreen(t *testing.T) {
+	for _, sz := range [][2]int{{60, 14}, {60, 20}, {80, 14}, {80, 24}} {
+		t.Run(fmt.Sprintf("%dx%d", sz[0], sz[1]), func(t *testing.T) {
+			s := servicesRunning()
+			m, _ := servicesModel(t, servicesServing(&s), "control")
+			viewers := servicesViewers()
+			viewers.List[0].Viewers = append(viewers.List[0].Viewers, client.SessionViewer{Name: "cy", Role: "watch"})
+			run(t, m, size(sz[0], sz[1]), viewers)
+			servicesFits(t, m.View().Content, sz[0], sz[1])
+			if servicesRow(m, "telegram") == "" {
+				t.Errorf("the selected sink is not on the screen:\n%s", plain(m))
+			}
+			run(t, m, press("j")...)
+			if servicesRow(m, "webhook") == "" {
+				t.Errorf("after j the selected sink is not on the screen:\n%s", plain(m))
+			}
+			_, body := m.body()
+			lines := strings.Split(ansi.Strip(servicesOf(m).View(sz[0], body)), "\n")
+			if last := lines[len(lines)-1]; !strings.HasPrefix(last, " ") {
+				t.Errorf("the tab ends on a heading %q:\n%s", last, strings.Join(lines, "\n"))
+			}
+			if sz[1] >= 20 && !strings.Contains(plain(m), "Audit") {
+				t.Errorf("at %dx%d the audit tail is gone:\n%s", sz[0], sz[1], plain(m))
+			}
+		})
+	}
+}
+
+// The view fits at every width from 60 to 140 and every height to 40,
+// with long and wide values, locally, over SSH and stopped.
+func TestServicesFitEverywhere(t *testing.T) {
+	long := func() Service {
+		s := servicesRunning()
+		s.Store = "/home/" + strings.Repeat("长目录", 20) + "/.rota"
+		s.Host = strings.Repeat("h", 90)
+		s.Unit = "/home/me/.config/systemd/user/" + strings.Repeat("u", 80) + ".service"
+		s.HTTP = "https://" + strings.Repeat("a", 100) + ":8787"
+		s.SSH = strings.Repeat("s", 70) + ":2222"
+		s.Err = strings.Repeat("broken ", 30)
+		s.Sinks = append(s.Sinks, Sink{Name: strings.Repeat("名", 30), Type: strings.Repeat("t", 30), State: strings.Repeat("x", 30),
+			Sent: 123456789, LastSent: servicesAt(-10 * 24 * time.Hour), LastError: strings.Repeat("e ", 100), LastErrorAt: servicesAt(-3 * 24 * time.Hour)})
+		for i := range 30 {
+			s.Audit = append(s.Audit, AuditLine{At: servicesAt(-time.Duration(i) * time.Minute), Text: strings.Repeat("😀", 50)})
+		}
+		return s
+	}
+	cases := map[string]func() Service{
+		"long": long,
+		"ssh": func() Service {
+			s := long()
+			s.Local, s.Audit = false, nil
+			return s
+		},
+		"stopped": func() Service {
+			s := long()
+			s.Running, s.HTTP, s.SSH, s.SSHKey = false, "", "", ""
+			return s
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			m, _ := servicesModel(t, servicesServing(&s), "control")
+			sess := servicesViewers()
+			for range 10 {
+				sess.List[0].Viewers = append(sess.List[0].Viewers, client.SessionViewer{Name: strings.Repeat("v", 70), Role: "watch"})
+			}
+			run(t, m, sess)
+			for w := 60; w <= 140; w += 7 {
+				for h := 1; h <= 40; h++ {
+					servicesFits(t, servicesOf(m).View(w, h), w, h)
+				}
+			}
+			run(t, m, size(60, 14))
+			servicesFits(t, m.View().Content, 60, 14)
 		})
 	}
 }
@@ -199,7 +294,8 @@ func TestTheDaemonStopsOnlyAfterAConfirm(t *testing.T) {
 	sv := servicesServing(&s)
 	sv.ActFn = func(_ context.Context, act string) (string, error) {
 		s.Running = act == "start"
-		return "starting rota\nrota serve " + act + ": done (pid 4123)\n", nil
+		// A last line of escape sequences alone is not the answer.
+		return "starting rota\nrota serve " + act + ": done (pid 4123)\n\x1b[0m\n", nil
 	}
 	m, _ := servicesModel(t, sv, "control")
 
@@ -356,7 +452,7 @@ func TestAnInviteIsShownAndCopied(t *testing.T) {
 	sv.InviteFn = func(context.Context, time.Duration) (Invite, error) {
 		return Invite{URL: link, Expires: servicesAt(9 * time.Minute)}, nil
 	}
-	m, _ := servicesModel(t, sv, "control", func(o *Options) {})
+	m, ticks := servicesModel(t, sv, "control")
 	run(t, m, size(60, 20))
 	run(t, m, press("v")...)
 	if acts := servicesActs(sv); !slices.Equal(acts, []string{"Invite(10m0s)"}) {
@@ -378,11 +474,27 @@ func TestAnInviteIsShownAndCopied(t *testing.T) {
 	if len(m.stack) != 0 {
 		t.Errorf("esc left %d overlays", len(m.stack))
 	}
-	// The tab copies it again while it lasts.
+	// The link is a secret: once its overlay is closed, the tab neither
+	// shows it nor copies it.
+	for _, h := range []int{18, 40} {
+		if v := servicesOf(m).View(120, h); strings.Contains(v, "a1b2c3d4") || strings.Contains(v, "/invite/") {
+			t.Errorf("the closed invite is still on the tab:\n%s", ansi.Strip(v))
+		}
+	}
 	_, seen = run(t, m, press("c")...)
-	if clips := loginWaitOf[clipboardMsg](seen); len(clips) != 1 || clips[0].Text != link {
+	if clips := loginWaitOf[clipboardMsg](seen); len(clips) != 0 {
 		t.Errorf("c in the tab copied %+v", clips)
 	}
+
+	// Once it has expired, the overlay says so and copies nothing.
+	run(t, m, press("v")...)
+	run(t, m, ticks.advance(10*time.Minute)...)
+	servicesHas(t, plain(m), "expired: esc closes it, and v asks for another")
+	_, seen = run(t, m, press("c")...)
+	if clips := loginWaitOf[clipboardMsg](seen); len(clips) != 0 {
+		t.Errorf("c on an expired invite copied %+v", clips)
+	}
+	run(t, m, press("esc")...)
 
 	// A refusal is said, and nothing opens.
 	sv.InviteFn = func(context.Context, time.Duration) (Invite, error) { return Invite{}, errors.New("403 forbidden") }
@@ -459,12 +571,47 @@ func TestSinksAreSelectedAndTested(t *testing.T) {
 	if said := servicesSaid(seen); !slices.Equal(said, []string{"webhook: the test was delivered"}) {
 		t.Errorf("a delivered test was said as %q", said)
 	}
+
+	// A test the deadline cut is not said to be unsent.
+	_, seen = run(t, m, testedMsg{Sink: "webhook", Err: servicesLate{errors.New("no answer: context deadline exceeded")}})
+	if said := servicesSaid(seen); len(said) != 1 || said[0] != "the test of webhook did not finish in 20s; the sink's state says how it went" {
+		t.Errorf("a test past its deadline was said as %q", said)
+	}
+
+	// A click selects a sink, and the wheel moves the selection.
+	tb := servicesOf(m)
+	for y, l := range strings.Split(ansi.Strip(tb.View(80, 40)), "\n") {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "telegram" {
+			tb.Update(tea.MouseClickMsg{X: 4, Y: y, Button: tea.MouseLeft})
+		}
+	}
+	if got := selected(); !slices.Equal(got, []string{"telegram"}) {
+		t.Errorf("after a click the selected sink is %v", got)
+	}
+	tb.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if got := selected(); !slices.Equal(got, []string{"webhook"}) {
+		t.Errorf("after the wheel the selected sink is %v", got)
+	}
+
+	// A stopped daemon sends no test, so t is not offered.
+	s.Running = false
+	run(t, m, serviceMsg{Service: s})
+	if keys := servicesKeysOf(m); slices.Contains(keys, "t") {
+		t.Errorf("t is offered while the daemon is stopped: %v", keys)
+	}
+	before := len(sv.calls())
+	run(t, m, press("t")...)
+	if calls := sv.calls()[before:]; len(calls) != 0 {
+		t.Errorf("t on a stopped daemon did %v", calls)
+	}
 }
 
 func TestViewersComeFromTheSessions(t *testing.T) {
 	s := servicesRunning()
 	m, _ := servicesModel(t, servicesServing(&s), "control")
-	servicesHas(t, ansi.Strip(servicesOf(m).View(80, 40)), "nobody is attached")
+	servicesHas(t, ansi.Strip(servicesOf(m).View(80, 40)), "not known until the sessions are read")
+	run(t, m, sessionsMsg{Err: errors.New("the daemon hung up")})
+	servicesHas(t, ansi.Strip(servicesOf(m).View(80, 40)), "the sessions could not be read")
 	run(t, m, servicesViewers())
 	view := ansi.Strip(servicesOf(m).View(80, 40))
 	servicesHas(t, view, "refactor: ana (control), has the keyboard", "refactor: bo (watch)")
@@ -490,6 +637,82 @@ func TestTheAuditTailIsCleaned(t *testing.T) {
 		}
 	}
 	servicesHas(t, ansi.Strip(view), "20:16 terminal typed")
+}
+
+// servicesKeyBody is a key's body, which must never reach the screen.
+const servicesKeyBody = "Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9"
+
+// servicesScreen is everything the model draws, raw, and the tab's own
+// view at a few sizes.
+func servicesScreen(m *Model) string {
+	var b strings.Builder
+	b.WriteString(m.View().Content)
+	for _, sz := range [][2]int{{60, 12}, {60, 18}, {80, 22}, {120, 38}, {200, 60}} {
+		b.WriteString(servicesOf(m).View(sz[0], sz[1]))
+	}
+	return b.String()
+}
+
+func servicesNoKey(t *testing.T, where, screen string) {
+	t.Helper()
+	for _, no := range []string{servicesKeyBody, "Zq9Zq9Zq9", "api03-Zq", "\x1b[2J", "\x1b]52"} {
+		if strings.Contains(screen, no) || strings.Contains(ansi.Strip(screen), no) {
+			t.Errorf("%s: the screen holds %q:\n%s", where, no, ansi.Strip(screen))
+		}
+	}
+}
+
+// A key, however it is dressed, reaches no part of the screen: not the
+// audit tail, a sink's name or error, the daemon's error, version, host,
+// paths or addresses, a viewer or a session, nor any toast.
+func TestServicesNeverDrawAKey(t *testing.T) {
+	k := "sk-ant-api03-" + servicesKeyBody
+	forms := []string{
+		"text=" + k,
+		"text=\"" + k + "\"",
+		"\x1b[31m" + k + "\x1b[0m",
+		"sk-ant-api03-Zq9Zq9Zq9Zq9Zq9\x1b[0mZq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9",
+		"x \x1b]0;" + k + "\x07 y",
+		"key:" + k + ",",
+		"\u200b" + k,
+		k + "\x1b[2J",
+	}
+	for i, form := range forms {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			s := servicesRunning()
+			s.Audit = append(s.Audit, AuditLine{At: servicesAt(-time.Minute), Text: "terminal typed " + form})
+			s.Sinks[1].LastError = "the hook said " + form
+			s.Sinks[0].Name = "tg " + form
+			s.Err = "server.toml: " + form
+			s.Version, s.Host, s.SSHKey = form, form, form
+			s.Store = "/x/" + form
+			s.HTTP = "http://box:8787/" + form
+			sv := servicesServing(&s)
+			sv.ActFn = func(context.Context, string) (string, error) { return "", errors.New("act " + form) }
+			sv.TestSinkFn = func(_ context.Context, sink string) ([]SinkOutcome, error) {
+				return []SinkOutcome{{Sink: sink, Answered: true, Error: "502 " + form}}, nil
+			}
+			sv.InviteFn = func(context.Context, time.Duration) (Invite, error) { return Invite{}, errors.New("inv " + form) }
+			m, _ := servicesModel(t, sv, "control")
+			sess := servicesViewers()
+			sess.List[0].Viewers[0].Name = "ana " + form
+			sess.List[0].Holder = "ana " + form
+			sess.List[0].Name = form
+			run(t, m, size(80, 40), sess)
+			servicesNoKey(t, "state", servicesScreen(m))
+			run(t, m, press("t")...)
+			servicesNoKey(t, "test toast", servicesScreen(m))
+			run(t, m, press("s", "y")...)
+			servicesNoKey(t, "act toast", servicesScreen(m))
+			run(t, m, press("v")...)
+			servicesNoKey(t, "invite toast", servicesScreen(m))
+			sv.ServiceFn = func(context.Context) (Service, error) { return Service{}, errors.New("read " + form) }
+			run(t, m, serviceMsg{Err: errors.New("read " + form)})
+			servicesNoKey(t, "read failure", servicesScreen(m))
+			run(t, m, actedMsg{Act: "start", Said: "ok\nstarted " + form + "\n"})
+			servicesNoKey(t, "act said", servicesScreen(m))
+		})
+	}
 }
 
 func TestWatchSeesNoActions(t *testing.T) {
@@ -584,6 +807,88 @@ func TestServicesReadEveryFiveSecondsWhileShown(t *testing.T) {
 	run(t, m, ticks.advance(5*time.Second)...)
 	if reads() != 4 {
 		t.Errorf("shown, %d reads after 10 s, want 4", reads())
+	}
+}
+
+// However often the tab is shown and hidden, the timers of the rates it
+// left are let go: the reads never multiply.
+func TestServicesReadsNeverMultiply(t *testing.T) {
+	s := servicesRunning()
+	sv := servicesServing(&s)
+	shellRegistry(t)
+	register(tabsAccounts, func(e *env) tab { return &shellTab{title: "Accounts", e: e} })
+	register(tabsServices, newServices)
+	ticks := &fakeTicks{clock: p4FakesNow}
+	m := shellModel(t, &fakeBackend{}, ticks, func(o *Options) { o.Services = sv })
+	shellStart(t, m)
+	reads := func() int { return len(sv.calls()) }
+	for range 20 {
+		run(t, m, press("4")...)
+		run(t, m, press("1")...)
+	}
+	flapped := reads()
+	for range 300 {
+		run(t, m, ticks.advance(time.Second)...)
+	}
+	if hidden := reads() - flapped; hidden > 11 {
+		t.Errorf("hidden 300 s after 20 switches gave %d reads, want at most 11", hidden)
+	}
+	run(t, m, press("4")...)
+	before := reads()
+	for range 60 {
+		run(t, m, ticks.advance(time.Second)...)
+	}
+	if shown := reads() - before; shown > 13 {
+		t.Errorf("shown 60 s gave %d reads, want at most 13", shown)
+	}
+	run(t, m, press("1")...)
+	before = reads()
+	for range 60 {
+		run(t, m, ticks.advance(time.Second)...)
+	}
+	if n := reads() - before; n > 2 {
+		t.Errorf("hidden again 60 s gave %d reads", n)
+	}
+}
+
+// TestServicesInBothEastAsianModes runs the tests that hold the tab to its
+// size again in the mode this run is not in, as the Accounts tab's do: so
+// the sections, the ladder and the invite fit where ambiguous characters
+// (●, ○, ·, …) are drawn wide as well as narrow.
+func TestServicesInBothEastAsianModes(t *testing.T) {
+	if os.Getenv(textModeVar) != "" {
+		t.Skip("a child run")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := "^(TestTextModeIsTheOneAsked|TestTheServicesAtThreeSizes|TestTheSelectedSinkIsAlwaysOnScreen|" +
+		"TestServicesFitEverywhere|TestAnInviteIsShownAndCopied)$"
+	mode := "wide"
+	if textEastAsian() {
+		mode = "narrow"
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "RUNEWIDTH_EASTASIAN=") && !strings.HasPrefix(kv, textModeVar+"=") && !strings.HasPrefix(kv, "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, textModeVar+"="+mode, "PATH="+os.Getenv("PATH"))
+	if mode == "wide" {
+		env = append(env, "RUNEWIDTH_EASTASIAN=1")
+	}
+	cmd := exec.Command(exe, "-test.run", tests, "-test.count=1", "-test.v", "-test.timeout=10m")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the %s run failed: %v\n%s", mode, err, out)
+	}
+	for _, name := range []string{"TestTextModeIsTheOneAsked", "TestTheServicesAtThreeSizes", "TestTheSelectedSinkIsAlwaysOnScreen", "TestServicesFitEverywhere", "TestAnInviteIsShownAndCopied"} {
+		if !strings.Contains(string(out), "--- PASS: "+name) {
+			t.Errorf("the %s run did not pass %s:\n%s", mode, name, out)
+		}
 	}
 }
 
