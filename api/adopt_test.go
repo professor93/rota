@@ -239,7 +239,7 @@ func TestEveryRecordIsJudgedOnItsOwn(t *testing.T) {
 	if err := os.WriteFile(holdwire.MetaPath(holdwire.Dir(terminals, broken)), []byte("not a record"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	interrupted := writeRecord(t, terminals, holdwire.Meta{Name: "audit", Conversation: "conv-i", ConversationCwd: "/w/tree"})
+	interrupted := writeRecord(t, terminals, holdwire.Meta{Name: "audit", Conversation: "c0ffee0a", ConversationCwd: "/w/tree"})
 	stopped := time.Now().Add(-time.Minute).Truncate(time.Second)
 	ended := writeRecord(t, terminals, holdwire.Meta{Exit: code(3), Ended: stopped})
 
@@ -253,7 +253,7 @@ func TestEveryRecordIsJudgedOnItsOwn(t *testing.T) {
 	})
 	wants(t, "the interrupted record", list[interrupted], map[string]any{
 		"held": true, "state": "interrupted", "status": "stopped", "ended": true, "exit": float64(-1),
-		"resumable": true, "conversation": "conv-i", "conversation_cwd": "/w/tree", "name": "audit", "label": "audit",
+		"resumable": true, "conversation": "c0ffee0a", "conversation_cwd": "/w/tree", "name": "audit", "label": "audit",
 	})
 	wants(t, "the ended record", list[ended], map[string]any{
 		"held": true, "state": "ended", "status": "stopped", "ended": true, "exit": float64(3),

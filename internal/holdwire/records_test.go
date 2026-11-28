@@ -313,8 +313,8 @@ func TestARecordSaysWhatItIsCalledAndHowItStands(t *testing.T) {
 	}{
 		{Record{State: StateLive, Meta: &Meta{}}, true, false, -1},
 		{Record{State: StateUnreadable, Meta: &Meta{}}, true, false, -1},
-		{Record{State: StateEnded, Meta: &Meta{Exit: &code, Conversation: "c"}}, false, false, 3},
-		{Record{State: StateInterrupted, Meta: &Meta{Conversation: "c"}}, false, true, -1},
+		{Record{State: StateEnded, Meta: &Meta{Kind: KindAccount, Provider: "claude", Exit: &code, Conversation: "c"}}, false, true, 3},
+		{Record{State: StateInterrupted, Meta: &Meta{Kind: KindAccount, Provider: "claude", Conversation: "c"}}, false, true, -1},
 		{Record{State: StateInterrupted, Meta: &Meta{}}, false, false, -1},
 		{Record{State: StateBroken}, false, false, -1},
 	} {

@@ -69,14 +69,14 @@ func TestStoppedSessionsStayForKeepStopped(t *testing.T) {
 // Every other session goes on as it was (Review Focus 1).
 func TestAKilledHolderReadsInterrupted(t *testing.T) {
 	var spawned atomic.Int32
-	p := withHeld(t, []string{"FAKE_HOLDER_CONVERSATION=conv-9", "FAKE_HOLDER_CONVERSATION_CWD=/w/tree"}, func(o *Options) {
+	p := withHeld(t, []string{"FAKE_HOLDER_CONVERSATION=c0ffee09", "FAKE_HOLDER_CONVERSATION_CWD=/w/tree"}, func(o *Options) {
 		hold := o.HoldCommand
 		o.HoldCommand = func() *exec.Cmd { spawned.Add(1); return hold() }
 	})
 	one := p.start(nil)
 	id, pid := one["id"].(string), int(one["pid"].(float64))
 	other := p.start(nil)["id"].(string)
-	p.waitFor(id, 5*time.Second, func(d map[string]any) bool { return d["conversation"] == "conv-9" })
+	p.waitFor(id, 5*time.Second, func(d map[string]any) bool { return d["conversation"] == "c0ffee09" })
 	tm := p.attach(other, p.alice, "")
 	tm.waitType("hello")
 
@@ -85,7 +85,7 @@ func TestAKilledHolderReadsInterrupted(t *testing.T) {
 	}
 	doc := p.waitFor(id, 2*time.Second, func(d map[string]any) bool { return d["state"] == "interrupted" })
 	wants(t, "a killed holder's session", doc, map[string]any{
-		"ended": true, "exit": float64(-1), "status": "stopped", "conversation": "conv-9",
+		"ended": true, "exit": float64(-1), "status": "stopped", "conversation": "c0ffee09",
 		"conversation_cwd": "/w/tree", "resumable": true, "reachable": false,
 	})
 
@@ -102,7 +102,7 @@ func TestAKilledHolderReadsInterrupted(t *testing.T) {
 	// And once this server has forgotten it, the record says the same.
 	p.api.dropTerminal(id)
 	wants(t, "the record of a killed holder", p.describe(id), map[string]any{
-		"held": true, "state": "interrupted", "ended": true, "conversation": "conv-9",
+		"held": true, "state": "interrupted", "ended": true, "conversation": "c0ffee09",
 		"conversation_cwd": "/w/tree", "resumable": true,
 	})
 }

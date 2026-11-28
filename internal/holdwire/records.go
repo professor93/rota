@@ -361,10 +361,16 @@ func (r *Record) ExitCode() int {
 	return -1
 }
 
-// Resumable reports whether Resume can start the session again: it was
-// interrupted, on a conversation its record knows.
+// Resumable reports whether Resume and Move can start the session again: a
+// claude account's session that has stopped, whether it ended or was
+// interrupted, on a conversation its record knows, whose id ResumeArgs takes
+// (conversationID). A codex session, a shell and a session still running
+// are not, and nor is one whose arguments ran its conversation elsewhere, a
+// cloud or a teleport session (resumeElsewhere).
 func (r *Record) Resumable() bool {
-	return r.State == StateInterrupted && r.Meta != nil && r.Meta.Conversation != ""
+	m := r.Meta
+	return (r.State == StateEnded || r.State == StateInterrupted) && m != nil && m.Kind == KindAccount &&
+		rota.Flavor(m.Provider) == "claude" && conversationID(m.Conversation) && !elsewhere(m.Args)
 }
 
 // IsID says whether s is a session id: sixteen lower-case hex characters,
