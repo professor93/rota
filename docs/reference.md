@@ -6674,10 +6674,11 @@ beside the interrupt, such as a save that failed. A server request does the
 same. A run, open or not, or a terminal, left to the rotation, whose caller
 hangs up while the rotation reads usage starts nothing and is not answered,
 and nor does an open run whose caller hangs up while its launch refreshes the
-login; a server stopping meanwhile answers them `503`, saying it is stopping.
-A `/v1/ws` start is the exception: its request lasts as long as the socket, so
-a client that goes before its run starts is seen only once the run has
-started. An interrupt once the CLI is running is the CLI's, as it always was. Treat `re-auth
+login; a server stopping meanwhile answers them `503`, saying it is stopping,
+and lets a `/v1/ws` start left to the rotation go with close code 1001, *the
+server is stopping*. Otherwise a `/v1/ws` start is the exception: its request
+lasts as long as the socket, so a client that goes before its run starts is
+seen only once the run has started. An interrupt once the CLI is running is the CLI's, as it always was. Treat `re-auth
 needed` as normal rather than as a fault. The refusal
 that ended the lineage is kept: `rota
 list` shows it in parentheses after `re-auth needed` — `re-auth needed
