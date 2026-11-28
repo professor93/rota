@@ -258,6 +258,41 @@ func TestResolveByIDPrefixAndLabel(t *testing.T) {
 	}
 }
 
+// Spaces at either end of what was typed are not read, nor at either end of
+// a name: so a space never stands in for one of an id's four characters,
+// and a name typed with one, or a name given one, finds what it says.
+func TestMatchReadsNoSpaceAtAnEnd(t *testing.T) {
+	all := []Session{
+		{ID: "a1b2c3d4e5f60718", State: "live", Label: "refactor", Name: "refactor", Cwd: "/src/r"},
+		{ID: "c3d4000000000001", State: "live", Name: "fake ", Cwd: "/src/api1755"},
+		{ID: "d4e5000000000002", State: "ended", Label: "old"},
+	}
+	for in, want := range map[string]string{
+		" a1b2c3d4e5f60718":  "a1b2c3d4e5f60718", // the whole id
+		"d4e5000000000002\t": "d4e5000000000002", // a stopped one, by its whole id
+		" c3d4":              "c3d4000000000001", // a prefix of four
+		"a1b2c3 ":            "a1b2c3d4e5f60718", // a longer one
+		"refactor ":          "a1b2c3d4e5f60718", // a label
+		"  refactor":         "a1b2c3d4e5f60718",
+		"fake":               "c3d4000000000001", // a name its CLI gave with a space at its end
+		" api1755 ":          "c3d4000000000001", // its folder
+	} {
+		s, err := Match(all, in)
+		if err != nil || s.ID != want {
+			t.Errorf("Match(%q) = %q, %v; want %s", in, s.ID, err, want)
+		}
+	}
+	// Three characters and a space are three: too few to begin an id.
+	for _, in := range []string{"c3d ", " c3d", "a1b ", "    ", " ", " old"} {
+		if s, err := Match(all, in); !errors.Is(err, ErrNoSession) {
+			t.Errorf("Match(%q) found %s, %v; it matches nothing", in, s.ID, err)
+		}
+	}
+	if _, err := Match(all, "c3d "); err == nil || err.Error() != `no session is "c3d ": it is not an id, the start of one, or the name of a live session` {
+		t.Errorf("Match(%q) says %v; it says what was typed", "c3d ", err)
+	}
+}
+
 // Ensure starts a daemon only where the lock is free (Review Focus 2): with
 // the claim held and nothing answering, it returns Dial's own error and never
 // calls start. With the lock free it starts one and dials it, and a start

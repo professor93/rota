@@ -1956,7 +1956,9 @@ the start of one four characters or longer, or the label, the name or the
 folder of a running one — an id it begins before a name, and two of either
 an error that names their ids. So the word `--detach` said, the folder for
 a session nobody labelled, goes on finding it once its CLI names the
-conversation; the title the CLI sets finds nothing. A run started with `--input` of that id is tried first, as it always
+conversation; the title the CLI sets finds nothing. Spaces at either end
+of the word, or of a name, are not read: `" api"` finds api, and three
+characters of an id and a space are three, too few to begin one. A run started with `--input` of that id is tried first, as it always
 was; a target with a path in it is never a run's. It waits until the CLI
 is ready for a message — idle, by Claude Code's own record of the session,
 or 1.5 seconds without output where there is none — for up to 30
