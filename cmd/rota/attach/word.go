@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/professor93/rota/cmd/rota/client"
+	"github.com/professor93/rota/internal/holdwire"
 )
 
 // KeyName is a chord key as a person types it: 0x1C is Ctrl-\, 0x1D Ctrl-],
@@ -44,6 +45,48 @@ func Word(s client.Session) string {
 		return n
 	}
 	return "'" + strings.ReplaceAll(n, "'", `'\''`) + "'"
+}
+
+// ShellSafe says w is a word no shell changes and that reads back as it is
+// when typed after `ssh -t host`. It must be at least one character long,
+// made only of ASCII letters, digits and . _ @ % + = : , / -, and must not
+// begin with =, which zsh turns into the path of a command of that name.
+// Anything else is not: a space, a quote, a backslash, any other character
+// a shell acts on, or one beyond ASCII. Word is stricter only in quoting
+// what this refuses; over SSH the person's shell takes those quotes off
+// before ssh joins the words with spaces, so a quoted word never arrives.
+func ShellSafe(w string) bool {
+	if strings.HasPrefix(w, "=") {
+		return false
+	}
+	for i := 0; i < len(w); i++ {
+		switch c := w[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			strings.IndexByte("._@%+=:,/-", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return w != ""
+}
+
+// Named says a name may find s among those an SSH server lists. That is a
+// held session, which says its state, or a terminal the server started:
+// an account's CLI or a shell. A shared terminal is found, and so is given
+// back, by its id alone, since its label is whatever the process that
+// shared it chose.
+func Named(s client.Session) bool {
+	return s.State != "" || s.Kind == holdwire.KindAccount || s.Kind == holdwire.KindShell
+}
+
+// SSHWord is what to type after `ssh -t host attach` to reach s again,
+// given w, Word of s. That is w when no shell changes it and a name finds
+// s, and otherwise s's id.
+func SSHWord(s client.Session, w string) string {
+	if !ShellSafe(w) || !Named(s) {
+		return OneLine(s.ID)
+	}
+	return w
 }
 
 // OneLine is s with every control character, a newline among them, and every

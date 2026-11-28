@@ -308,6 +308,51 @@ func TestSSHARefusedAttachSaysWhyAndGivesItsPlaceBack(t *testing.T) {
 	}
 }
 
+// An attach from the TUI that is lost says the way back as the SSH server's
+// own attach does: typed after `ssh -t host`, so a name a shell would
+// change, or one zsh reads as a command's path, is given as the session's
+// id, and a plain one as it is.
+func TestSSHALostAttachSaysAWayBackTypedAsItIs(t *testing.T) {
+	r := tsshTerminals(t)
+	for _, c := range []struct{ label, word string }{
+		{"fix login bug", ""}, // "" is the session's id
+		{"=api", ""},
+		{"api", "api"},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			held, err := r.c.Create(rotaclient.Create{Account: 1, Label: c.label, Cols: 80, Rows: 24})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.c.Stop(held.ID) })
+			cl, stop := rotaclient.InProcess(r.srv.LocalHandler(&tsshMe))
+			defer stop()
+			a := &sshAttacher{s: sshd.TUISession{Client: cl}}
+			att := a.command(held.ID, false, func() (int, int) { return 80, 24 }, nil, func() {})
+			var screen tsshOut
+			att.SetStdin(&tsshPump{c: make(chan []byte)})
+			att.SetStdout(&screen)
+			ran := make(chan error, 1)
+			go func() { ran <- att.Run() }()
+			tsshWait(t, &screen, "ready 80x24")
+			stop() // the link to the daemon goes
+			select {
+			case <-ran:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the attach never ended with its link")
+			}
+			end := att.Ended()
+			word := c.word
+			if word == "" {
+				word = held.ID
+			}
+			if end.Err == nil || !strings.HasSuffix(end.Err.Error(), "; attach "+word+" tries again") {
+				t.Fatalf("Ended says %+v; want the way back by %q", end, word)
+			}
+		})
+	}
+}
+
 // The places an attach took and never ran with are given back when the TUI
 // ends.
 func TestSSHGivesBackThePlacesOfAttachesNeverRun(t *testing.T) {
@@ -410,8 +455,11 @@ func TestABareSSHOpensTheTUI(t *testing.T) {
 
 // ⏎ in the TUI over SSH, end to end: the channel's one reader goes from the
 // TUI to the attach and back with nothing lost. The session opens at the
-// TUI's size, what is typed reaches the CLI, Ctrl-\ d comes back to the
-// TUI, which reads keys again, and the session goes on.
+// TUI's size. A window-change while attached reaches the attach, and
+// Ctrl-\ z fits the session to it. What is typed reaches the CLI, and the
+// session's bytes reach the channel as they are, with no return added to
+// a newline as the TUI's own output has. Ctrl-\ d comes back to the TUI,
+// drawn at the new size and reading keys again, and the session goes on.
 func TestSSHEnterAttachesAndComesBack(t *testing.T) {
 	r := tsshTerminals(t)
 	a := tsshBare(t, r.srv, 120, 40)
@@ -427,10 +475,24 @@ func TestSSHEnterAttachesAndComesBack(t *testing.T) {
 		}
 	}
 	a.wait("rota: to leave, press Ctrl-\\ then d; the session goes on")
+	start := len(a.out.String())
+	if err := a.sess.WindowChange(30, 100); err != nil {
+		t.Fatal(err)
+	}
+	a.wait("this window 100x30")
+	a.typ("\x1cz")
+	a.wait("size 100x30")
 	a.typ("hi\r")
 	a.wait("got:hi")
+	time.Sleep(100 * time.Millisecond)
+	// The pty's echo of hi ends with one return, its own ONLCR's; the fake
+	// writes its own return, so got:hi may legitimately end with two.
+	during := a.out.String()[start:]
+	if !strings.Contains(during, "hi\r\ngot:hi") || strings.Contains(during, "\r\r\r\n") {
+		t.Errorf("the session's bytes did not reach the channel as they are: %q", during)
+	}
 	a.typ("\x1cd")
-	tsshShows(t, a, "got:hi", 120, 40)
+	tsshShows(t, a, "got:hi", 100, 30)
 	tsshQuit(t, a)
 	all, err := r.c.List()
 	if err != nil || len(all) != 1 || all[0].Ended != nil {

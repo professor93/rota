@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/sshd"
 	"github.com/professor93/rota/cmd/rota/tui"
+	"github.com/professor93/rota/internal/holdwire"
 	rota "github.com/professor93/rota/lib"
 )
 
@@ -121,13 +123,14 @@ func sshDaemon(c *rotaclient.Client) func(ctx context.Context) tui.Daemon {
 // following its changes, with the server's chord and its record of who has
 // been shown it. Each attach takes one of the server's places (Slot), as
 // `ssh host attach` does, and gives it back when it ends; one never run
-// gives it back when the TUI ends.
+// gives it back when the TUI ends, and one taken after that at once.
 type sshAttacher struct {
 	s   sshd.TUISession
 	who func(ctx context.Context) (tui.Principal, error)
 
-	mu    sync.Mutex
-	gives []func()
+	mu       sync.Mutex
+	gives    []func()
+	released bool
 }
 
 // attach starts a session on account for the person and gives the attach
@@ -147,6 +150,11 @@ func (a *sshAttacher) attach(ctx context.Context, account int, size func() (cols
 		if give, err = a.place(); err != nil {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		// The TUI is ending: nothing is started that nobody will attach to.
+		give()
+		return nil, err
 	}
 	cols, rows := sshSize(size, a.s)
 	held, err := a.s.Client.Create(rotaclient.Create{Account: account, Cols: cols, Rows: rows})
@@ -175,7 +183,10 @@ func (a *sshAttacher) watching(ctx context.Context) (bool, error) {
 }
 
 // place takes one of the server's places for an attach, and gives the
-// once-only way to give it back, which release also calls.
+// once-only way to give it back, which release also calls. A place taken
+// once the TUI has ended, by an attach Bubble Tea did not wait for, is
+// given back at once, and the attach refused: the server's places are
+// counted for its whole life.
 func (a *sshAttacher) place() (func(), error) {
 	give := func() {}
 	if a.s.Slot != nil {
@@ -186,17 +197,22 @@ func (a *sshAttacher) place() (func(), error) {
 		give = sync.OnceFunc(done)
 	}
 	a.mu.Lock()
+	if a.released {
+		a.mu.Unlock()
+		give()
+		return nil, errors.New("the TUI has ended")
+	}
 	a.gives = append(a.gives, give)
 	a.mu.Unlock()
 	return give, nil
 }
 
-// release gives back every place an attach took: those that ran have given
-// theirs already.
+// release gives back every place an attach took (those that ran have given
+// theirs already), and every place taken after it.
 func (a *sshAttacher) release() {
 	a.mu.Lock()
 	gives := a.gives
-	a.gives = nil
+	a.gives, a.released = nil, true
 	a.mu.Unlock()
 	for _, give := range gives {
 		give()
@@ -215,9 +231,10 @@ func (a *sshAttacher) command(id string, watch bool, size func() (cols, rows int
 		Watch:  watch,
 		Settle: true,
 		Teach:  a.s.Taught,
-		// The way back is the SSH server's own: what is typed after `ssh -t
-		// host`, as an SSH attach's last line says it.
-		Again: func(w string) string { return "attach " + w },
+		// The way back is the SSH server's own, as an SSH attach's last line
+		// says it: what is typed after `ssh -t host`, the session's id for a
+		// name a shell would change or no name finds.
+		Again: func(w string) string { return "attach " + attach.SSHWord(x.session(), w) },
 	}
 	x.cmd = attach.Command(a.s.Client, id, x.o)
 	x.cmd.SetWindow(size, resized)
@@ -235,13 +252,13 @@ func sshSize(size func() (cols, rows int), s sshd.TUISession) (cols, rows uint16
 	if c <= 0 || r <= 0 {
 		c, r = s.Cols, s.Rows
 	}
-	hold := func(n, none int) uint16 {
+	hold := func(n, none, most int) uint16 {
 		if n <= 0 {
 			return uint16(none)
 		}
-		return uint16(min(n, 1000))
+		return uint16(min(n, most))
 	}
-	return hold(c, 120), hold(r, 40)
+	return hold(c, 120, holdwire.MaxCols), hold(r, 40, holdwire.MaxRows)
 }
 
 // sshAttached is an attach on the channel as the TUI hands the terminal to
@@ -277,14 +294,30 @@ func (x *sshAttached) Run() error {
 	return x.cmd.Run()
 }
 
+// session is the session the attach showed last, called as the SSH
+// server's list calls it. A terminal the server runs itself has no name,
+// so it is called by its label, its folder or its id, which an SSH attach
+// finds it by.
+func (x *sshAttached) session() rotaclient.Session {
+	s := x.cmd.Result().Session
+	switch {
+	case s.Name != "":
+	case s.Label != "":
+		s.Name = s.Label
+	case s.Cwd != "":
+		s.Name = filepath.Base(s.Cwd)
+	default:
+		s.Name = s.ID
+	}
+	return s
+}
+
 // Ended is how the attach ended. A lost or refused one says why as the
 // line an attach ends with says it.
 func (x *sshAttached) Ended() tui.AttachEnd {
 	r := x.cmd.Result()
+	r.Session = x.session()
 	end := tui.AttachEnd{Detached: r.Why == attach.Detached, Session: attach.OneLine(r.Session.Name)}
-	if end.Session == "" {
-		end.Session = attach.OneLine(r.Session.ID)
-	}
 	switch r.Why {
 	case attach.Detached:
 	case attach.Ended:
