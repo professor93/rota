@@ -1,0 +1,17 @@
+Move refactor to another account
+
+    account                   5h               7d               state
+>   #13 home@example.com      ▕███░░░│░▏  40%  ▕█░░░░░│░▏  12%  ok
+    #14 old@example.com       ▕██░░░░│░▏  30%  ▕█░░░░░│░▏  10%  needs a login
+----
+Move docs pass to another account
+
+    account                   5h               7d               state
+>   #12 work@example.com      ▕███░░░│░▏  40%  ▕██░░░░│░▏  20%  ok
+    #14 old@example.com       ▕██░░░░│░▏  30%  ▕█░░░░░│░▏  10%  needs a login
+
+rota cannot tell whether #12 is in the same organization: Claude Code keeps
+Claude's earlier thinking to the organization it was written in with Sonnet
+5.5, Haiku 5.5 and Fable 5.2, not with Opus 5.5, so with those models that
+thinking is not used there, and Claude Code says the next responses may be
+slower and use more tokens.
