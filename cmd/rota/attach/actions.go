@@ -167,33 +167,44 @@ func (r *runner) onListed(l runListed, now time.Time) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	// Every other one, in the order n or p reaches them from this one; when
+	// this session is no longer in the list, from the first or the last.
 	at := slices.IndexFunc(live, func(s client.Session) bool { return s.ID == r.sess.ID })
-	var next client.Session
-	switch {
-	case at >= 0 && len(live) > 1:
-		next = live[(at+l.dir+len(live))%len(live)]
-	case at < 0 && len(live) > 0:
-		// This session is no longer in the list: the first or the last.
-		next = live[0]
-		if l.dir < 0 {
-			next = live[len(live)-1]
+	var order []client.Session
+	for k := range len(live) {
+		i := k
+		switch {
+		case at >= 0:
+			i = at + l.dir*(k+1)
+		case l.dir < 0:
+			i = -1 - k
 		}
-	default:
+		if s := live[(i%len(live)+len(live))%len(live)]; s.ID != r.sess.ID {
+			order = append(order, s)
+		}
+	}
+	if len(order) == 0 {
 		r.note("rota: no other live session", now)
 		return
 	}
 	r.phase = runSwitching
-	r.target = next
-	r.start(next.ID)
+	r.target, r.targets = order[0], order[1:]
+	r.start(r.target.ID)
 }
 
-// switchFailed keeps the session shown when the next one cannot be opened.
-// The daemon's no is said in a note. A transport that failed is a lost
+// switchFailed takes the next session the daemon refused to open: the one
+// after it is tried, and once every one has been refused the session shown
+// stays, the last no said in a note. A transport that failed is a lost
 // link, since the daemon may be going: the session shown is redialled, or
 // the attach is lost.
 func (r *runner) switchFailed(op runOpened, now time.Time) {
 	if runRefusal(op.err) == nil {
 		r.lose(op.err, now)
+		return
+	}
+	if len(r.targets) > 0 {
+		r.target, r.targets = r.targets[0], r.targets[1:]
+		r.start(r.target.ID)
 		return
 	}
 	r.phase = runLive
