@@ -139,16 +139,19 @@ func (c *cli) openTUI() error {
 	defer said.done()
 	defer quit() // a panic out of the TUI still waits for the save
 	host, _ := os.Hostname()
+	sessions, services := c.localTUIBackends(home, terminals, cl.HTTP())
 	res, err := startTUI(ctx, tui.Options{
-		Backend: tui.NewHTTP(cl.HTTP(), "http://rota"),
-		In:      c.in,
-		Out:     c.out,
-		Daemon:  localDaemon(terminals),
-		Exec:    selfCmd,
-		Attach:  localAttach(terminals),
-		OpenURL: localBrowser(),
-		Host:    host,
-		Ended:   said.begin,
+		Backend:  tui.NewHTTP(cl.HTTP(), "http://rota"),
+		Sessions: sessions,
+		Services: services,
+		In:       c.in,
+		Out:      c.out,
+		Daemon:   localDaemon(terminals),
+		Exec:     selfCmd,
+		Attach:   localAttach(terminals),
+		OpenURL:  localBrowser(),
+		Host:     host,
+		Ended:    said.begin,
 	})
 	said.begin() // a TUI that ended without saying so has ended now
 	quit()
@@ -311,8 +314,9 @@ func heldLeft(terminals string) tui.Daemon {
 // leaves it with the session still running. The attach settles the
 // replies the terminal still owes the TUI first, shows the chord's card to
 // whoever has not seen it, dials the daemon again when it goes, and passes
-// over the held session this TUI itself runs in. It follows this
-// terminal's own window, so resized is not read.
+// over the held session this TUI itself runs in: heldAttach's, which every
+// tab's attach is. It follows this terminal's own window, so resized is
+// not read.
 //
 // A daemon not running is tui.ErrNoDaemon, and the TUI then runs the CLI
 // here. A refusal is the daemon's sentence: one for an account another
@@ -354,17 +358,7 @@ func localAttach(terminals string) func(ctx context.Context, account int, size f
 			_ = cl.Stop(s.ID)
 			return nil, err
 		}
-		inside, err := heldSessionOf(os.Getpid(), terminals)
-		if err != nil {
-			inside = ""
-		}
-		return tuiAttach{attach.Command(cl, s.ID, attach.Options{
-			Key:    attach.DaemonKey(terminals),
-			Settle: true,
-			Teach:  attach.TaughtFile(terminals),
-			Redial: func() (*rotaclient.Client, error) { return rotaclient.Dial(terminals) },
-			Inside: inside,
-		})}, nil
+		return heldAttach(cl, s.ID, terminals, false, nil).(*tuiAttached), nil
 	}
 }
 
@@ -380,14 +374,8 @@ func heldSize(size func() (cols, rows int)) (cols, rows uint16) {
 	return detachCols, detachRows
 }
 
-// tuiAttach is an attach as the TUI hands it the terminal, saying how it
-// ended in the TUI's words. A lost or refused attach is said by its own
-// last line, which names the session and how to come back.
-type tuiAttach struct{ *attach.Cmd }
-
-func (x tuiAttach) Ended() tui.AttachEnd { return attachEnd(x.Result()) }
-
-// attachEnd is r in the TUI's words.
+// attachEnd is r in the TUI's words. A lost or refused attach is said by
+// its own last line, which names the session and how to come back.
 func attachEnd(r attach.Result) tui.AttachEnd {
 	end := tui.AttachEnd{Session: attach.OneLine(r.Session.Name)}
 	if end.Session == "" {

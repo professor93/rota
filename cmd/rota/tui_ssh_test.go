@@ -182,8 +182,29 @@ func TestSSHSeesTheDaemonAlways(t *testing.T) {
 	s.Resize = resize
 	var got tui.Options
 	var daemon tui.Daemon
+	var sized [2]int
 	tsshStarts(t, func(ctx context.Context, o tui.Options) (tui.Result, error) {
 		got, daemon = o, o.Daemon(ctx)
+		if o.Resize == nil {
+			return tui.Result{}, nil // the second TUI below, on a channel with no sizes
+		}
+		// The channel's sizes reach the TUI, the last one included, through
+		// the reader the Sessions tab's attaches follow too; read late, the
+		// TUI is handed the latest, and the channel never waits on it.
+		for _, sz := range [][2]int{{90, 25}, {91, 26}} {
+			select {
+			case resize <- sz:
+			case <-time.After(5 * time.Second):
+				t.Error("the channel's size was not taken")
+			}
+		}
+		for deadline := time.After(5 * time.Second); sized != [2]int{91, 26}; {
+			select {
+			case sized = <-o.Resize:
+			case <-deadline:
+				return tui.Result{}, nil
+			}
+		}
 		return tui.Result{}, nil
 	})
 	if err := sshTUI(context.Background(), s); err != nil {
@@ -195,7 +216,7 @@ func TestSSHSeesTheDaemonAlways(t *testing.T) {
 		t.Errorf("remote %v, host %q, cwd %q; want remote on %q for %q", got.Remote, got.Host, got.Cwd, host, home)
 	}
 	// The screen is the channel's, each newline given its return.
-	if got.In != s.In || got.Out != io.Writer(sshNewlines{s.Out}) || got.Cols != 100 || got.Rows != 30 || got.Resize != (<-chan [2]int)(resize) ||
+	if got.In != s.In || got.Out != io.Writer(sshNewlines{s.Out}) || got.Cols != 100 || got.Rows != 30 || sized != [2]int{91, 26} ||
 		strings.Join(got.Env, " ") != "TERM=xterm-256color" {
 		t.Errorf("the TUI was not started on the session's terminal: %+v", got)
 	}

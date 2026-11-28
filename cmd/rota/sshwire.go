@@ -50,7 +50,7 @@ func sshOptions(cfg *api.Config, home, terminals string, srv *api.Server, log *s
 		Log:     log,
 		Key:     attach.DaemonKey(terminals),
 		Taught:  attach.TaughtFile(terminals),
-		TUI:     sshTUIFor(cfg.Runs.Roots),
+		TUI:     sshTUIFor(cfg.Runs.Roots, home, terminals),
 	}
 	if o.HostKey == "" {
 		o.HostKey, o.NewHostKey = filepath.Join(home, sshwireHostKey), true
