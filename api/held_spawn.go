@@ -76,15 +76,16 @@ func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd s
 	if err != nil {
 		return nil, err
 	}
-	var label, provider string
 	if a != nil {
-		hreq.Args, err = s.argsFor(r, st, a, req)
+		var guard []byte
+		hreq.Args, hreq.Keep, guard, err = s.argsFor(r, st, a, req, cwd, holdwire.GuardFile(holdwire.Dir(s.terminals, hreq.ID)))
+		hreq.Guard = string(guard)
 		// The store is let go of before a holder opens it.
 		st.Close()
 		if err != nil {
 			return nil, err
 		}
-		hreq.Account, label, provider = a.ID, a.Label(), a.Provider
+		hreq.Account = a.ID
 	}
 	// On its way from here: a sweep finding its record before this has
 	// linked to it must not link to it as well.
@@ -113,15 +114,7 @@ func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd s
 		return nil, fmt.Errorf("linking to the holder of %s: %w", hreq.ID, err)
 	}
 	h.conn, h.features = conn, w.Features
-	cols, rows := boundSize(w.Cols, w.Rows)
-	ts := &termSession{
-		s: s, id: hreq.ID, log: s.log.Info,
-		kind: kind, account: hreq.Account, label: label, provider: provider,
-		name: hreq.Name, cwd: cwd, started: s.now(), tokenUntil: ready.TokenUntil,
-		back: h, cols: cols, rows: rows, ring: ring.NewAt(s.opts.Terminal.Scrollback, w.Oldest),
-	}
-	ts.idleAt = ts.started
-	h.ts = ts
+	ts := s.heldSession(&hreq, cwd, a, ready, w, h)
 	s.recordTerminal(ts)
 	if !list(ts) {
 		// Stop has begun and let go of every held session it found. This
@@ -135,8 +128,31 @@ func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd s
 			"this server is stopping; session "+ts.id+" was started and goes on running, for the next rota daemon to take up")
 	}
 	ts.audit("terminal created", "kind", kind, "account", hreq.Account, "by", who(r).Name, "pid", h.pid)
+	s.sessionStarted(ts, who(r).Name, req.why, "")
 	go ts.run()
 	return ts, nil
+}
+
+// heldSession is the session for the holder h of hreq, once it has answered
+// ready and welcomed its link w: on account a, as chosen, or none for a
+// shell. What its credential is comes from a as it was chosen, before its
+// holder prepared it, and from how long ready says it lasts (runsOn).
+func (s *Server) heldSession(hreq *holdwire.Request, cwd string, a *rota.Account, ready *holdwire.Ready, w *holdwire.WelcomeMsg, h *heldTerm) *termSession {
+	var label, provider string
+	if a != nil {
+		label, provider = a.Label(), a.Provider
+	}
+	cols, rows := boundSize(w.Cols, w.Rows)
+	ts := &termSession{
+		s: s, id: hreq.ID, log: s.log.Info,
+		kind: hreq.Kind, account: hreq.Account, label: label, provider: provider,
+		name: hreq.Name, cwd: cwd, started: s.now(),
+		back: h, cols: cols, rows: rows, ring: ring.NewAt(s.opts.Terminal.Scrollback, w.Oldest),
+	}
+	ts.runsOn(credOf(a), ready.TokenUntil)
+	ts.idleAt = ts.started
+	h.ts = ts
+	return ts
 }
 
 // spawnHolder starts one holder, in a session of its own and pointed at this
@@ -190,7 +206,7 @@ func (s *Server) spawnHolder(req *holdwire.Request) (*exec.Cmd, *holdwire.Ready,
 		}
 		return cmd, &a.r, nil
 	case <-holdDeadline():
-		s.giveUpOnHolder(cmd)
+		s.giveUpOnHolder(cmd, req.ID)
 		return nil, nil, fmt.Errorf("the holder of %s did not answer within %s", req.ID, holdReady)
 	}
 }
@@ -200,18 +216,28 @@ func (s *Server) spawnHolder(req *holdwire.Request) (*exec.Cmd, *holdwire.Ready,
 var holdDeadline = func() <-chan time.Time { return time.After(holdReady) }
 
 // holdKillAfter is how long a holder that has not answered has, once it is told
-// to stop, before it is killed: all a refresh under way may take, and a margin
-// for its save. A variable so that a test need not wait for it.
+// to stop, before it is killed if it has not become a session: all a refresh
+// under way may take, and a margin for its save. A variable so that a test need
+// not wait for it.
 var holdKillAfter = func() time.Duration { return store.RefreshTimeout() + stopMargin }
 
 // giveUpOnHolder tells a holder that has not answered in time to stop, and kills
-// it only once it has had all the time a refresh under way can take. It may be
-// preparing its account, with the provider's answer still to come: a SIGTERM
-// lets that finish, the save and the write into the home included, and starts
-// nothing else, where a SIGKILL would lose the new token with the one it
-// replaced already spent. The holder is this server's child until it is reaped
-// here, so its pid can be nobody else's while it is signalled.
-func (s *Server) giveUpOnHolder(cmd *exec.Cmd) {
+// it only once it has had all the time a refresh under way can take, and only
+// if it has not become a session. It may be preparing its account, with the
+// provider's answer still to come: a SIGTERM lets that finish, the save and the
+// write into the home included, and starts nothing else, where a SIGKILL would
+// lose the new token with the one it replaced already spent. The holder is this
+// server's child until it is reaped here, so its pid can be nobody else's while
+// it is signalled.
+//
+// One that goes on regardless, having lost the signal as an older holder could
+// when it came just as its prepare ended, may become a session, which a sweep
+// links to and lists and somebody may be at work in by then. A holder writes
+// its record only once its prepare is over and its CLI has started, so one
+// with a record has no refresh under way, and it is left to live as any
+// session does. One that writes it between the look and the kill is killed
+// with a CLI that started a moment before, which nobody had been told of.
+func (s *Server) giveUpOnHolder(cmd *exec.Cmd, id string) {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	exited := make(chan struct{})
 	go func() {
@@ -222,7 +248,9 @@ func (s *Server) giveUpOnHolder(cmd *exec.Cmd) {
 		select {
 		case <-exited:
 		case <-time.After(s.killHolderAfter):
-			_ = cmd.Process.Kill()
+			if m, err := holdwire.ReadMeta(holdwire.Dir(s.terminals, id)); err != nil || m.HolderPID != cmd.Process.Pid {
+				_ = cmd.Process.Kill()
+			}
 		}
 	}()
 }

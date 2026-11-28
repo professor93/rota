@@ -72,9 +72,18 @@ import (
 //	FAKE_HOLDER_KEPT=yes          say in State that a screen is kept; with
 //	                              nothing, say nothing of it, as an older
 //	                              holder does
+//	FAKE_HOLDER_STATE_AFTER=<path> send the State a link opens with only once
+//	                              path exists, as a holder slow to say it
+//	FAKE_HOLDER_TOKEN_UNTIL=<t>   say in the Ready line and in meta.json that
+//	                              the credential inside lasts until t (RFC 3339)
 //
 // The conversation and its folder are written into meta.json as well, as a
 // real holder keeps them there for a session that has stopped.
+//
+// Three typed lines each report one State, the last one reported with one
+// thing changed, as a CLI's own signals would change it: "title <text>"
+// sets the title, "status <s> [waiting]" the registry's status and what it
+// waits for, and "bell" rings the bell once more.
 //
 // Typed lines are its commands: "exit N" ends it with code N, "count N"
 // prints N numbered lines, "flood N" prints N lines of a kilobyte as fast as
@@ -135,7 +144,7 @@ func fakeHolder() {
 	// signal at once, and a hangup before Notify would end this process by
 	// default rather than be recorded.
 	f.signals()
-	fakeReady(holdwire.Ready{OK: true, PID: os.Getpid()})
+	fakeReady(holdwire.Ready{OK: true, PID: os.Getpid(), TokenUntil: fakeTokenUntil()})
 	if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
 		os.Stdout.Close()
 		os.Stdout = null
@@ -176,6 +185,13 @@ func fakePrepare(req *holdwire.Request, tokenURL string) {
 	fail(errors.New("the fake holder prepares and goes no further"))
 }
 
+// fakeTokenUntil is when the credential inside is said to end: what
+// FAKE_HOLDER_TOKEN_UNTIL says, else never.
+func fakeTokenUntil() time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, os.Getenv("FAKE_HOLDER_TOKEN_UNTIL"))
+	return at
+}
+
 func fakeReady(r holdwire.Ready) {
 	raw, _ := json.Marshal(r)
 	os.Stdout.Write(append(raw, '\n'))
@@ -199,6 +215,9 @@ type fake struct {
 	refused    int
 	line       []byte
 	kept       bool // what a State says of the screen
+	// attnState is the State the typed title, status and bell lines last
+	// reported, nil before the first.
+	attnState *holdwire.StateMsg
 }
 
 // major is the protocol this fake speaks: this rota's, or the one its
@@ -235,7 +254,7 @@ func (f *fake) open(req *holdwire.Request) error {
 		Provider: "claude", HolderPID: os.Getpid(), HolderStart: start, BootID: boot,
 		Protocol: fakeMajor(), Version: version, Cwd: req.Cwd, Args: req.Args, Started: time.Now(),
 		Conversation: os.Getenv("FAKE_HOLDER_CONVERSATION"), ConversationCwd: os.Getenv("FAKE_HOLDER_CONVERSATION_CWD"),
-		ConversationName: os.Getenv("FAKE_HOLDER_CONVERSATION_NAME")}
+		ConversationName: os.Getenv("FAKE_HOLDER_CONVERSATION_NAME"), TokenUntil: fakeTokenUntil()}
 	return holdwire.WriteMeta(f.dir, f.meta)
 }
 
@@ -326,7 +345,7 @@ func (f *fake) serve(c net.Conn) {
 	w := holdwire.WelcomeMsg{Major: major, Features: []string{holdwire.FeatScreen, holdwire.FeatState, holdwire.FeatSend, holdwire.FeatStop},
 		Version: "fake", Oldest: f.ring.Oldest(), End: f.ring.End(), Cols: f.cols, Rows: f.rows}
 	f.mu.Unlock()
-	if conn.SendJSON(holdwire.Welcome, w) != nil || conn.SendJSON(holdwire.State, f.state()) != nil {
+	if conn.SendJSON(holdwire.Welcome, w) != nil || f.attnLinkState(conn) != nil {
 		return
 	}
 	conn.Clear()
@@ -363,9 +382,14 @@ func (f *fake) unlink(conn *share.Conn) {
 
 func (f *fake) state() holdwire.StateMsg {
 	f.mu.Lock()
-	kept := f.kept
-	f.mu.Unlock()
-	st := holdwire.StateMsg{Title: os.Getenv("FAKE_HOLDER_TITLE"), Screen: kept}
+	defer f.mu.Unlock()
+	return f.stateLocked()
+}
+
+// stateLocked is the State the environment asks for, with the screen as
+// kept says, for a caller that holds f.mu.
+func (f *fake) stateLocked() holdwire.StateMsg {
+	st := holdwire.StateMsg{Title: os.Getenv("FAKE_HOLDER_TITLE"), Screen: f.kept}
 	conv, wait, name := os.Getenv("FAKE_HOLDER_CONVERSATION"), os.Getenv("FAKE_HOLDER_WAITING"), os.Getenv("FAKE_HOLDER_CONVERSATION_NAME")
 	if conv != "" || wait != "" || name != "" {
 		st.Registry = &holdwire.Registry{SessionID: conv, Name: name, Status: "idle", WaitingFor: wait,
@@ -548,10 +572,10 @@ func (f *fake) command(line string) {
 	case "kept":
 		f.mu.Lock()
 		f.kept = arg == "yes"
-		link := f.link
+		link, st := f.link, f.reportedLocked()
 		f.mu.Unlock()
 		if link != nil {
-			_ = link.SendJSON(holdwire.State, f.state())
+			_ = link.SendJSON(holdwire.State, st)
 		}
 		f.print([]byte("kept:" + arg + "\r\n"))
 	case "relink":
@@ -563,6 +587,8 @@ func (f *fake) command(line string) {
 			}
 			f.print([]byte("flood done\r\n"))
 		}()
+	case "title", "status", "bell":
+		f.attnSay(word, arg)
 	default:
 		f.print([]byte("got:" + line + "\r\n"))
 	}
@@ -621,6 +647,73 @@ func (f *fake) relink(kept bool) {
 			}
 		}
 	}()
+}
+
+// reportedLocked is the State to send now, for a caller that holds f.mu:
+// what the typed lines last reported, else the environment's, with the
+// screen as kept says.
+func (f *fake) reportedLocked() holdwire.StateMsg {
+	if f.attnState != nil {
+		st := *f.attnState
+		st.Screen = f.kept
+		return st
+	}
+	return f.stateLocked()
+}
+
+// attnSay reports the State a typed title, status or bell line asks for:
+// the one reported last, or the environment's at first, with that one
+// thing changed. A registry is made for a status if there was none.
+func (f *fake) attnSay(word, arg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.attnState == nil {
+		st := f.stateLocked()
+		f.attnState = &st
+	}
+	st := f.attnState
+	switch word {
+	case "title":
+		st.Title = arg
+	case "status":
+		var reg holdwire.Registry
+		if st.Registry != nil {
+			reg = *st.Registry
+		}
+		reg.Status, reg.WaitingFor, _ = strings.Cut(arg, " ")
+		st.Registry = &reg
+	case "bell":
+		st.Bells++
+	}
+	if f.link != nil {
+		_ = f.link.SendJSON(holdwire.State, f.reportedLocked())
+	}
+}
+
+// attnLinkState sends the State a link opens with, as the real holder does
+// right after the Welcome: what the typed lines last reported, else the
+// environment's. With FAKE_HOLDER_STATE_AFTER it is sent only once that
+// path exists, and the link goes on meanwhile.
+func (f *fake) attnLinkState(conn *share.Conn) error {
+	now := func() holdwire.StateMsg {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.reportedLocked()
+	}
+	gate := os.Getenv("FAKE_HOLDER_STATE_AFTER")
+	if _, err := os.Stat(gate); gate == "" || err == nil {
+		return conn.SendJSON(holdwire.State, now())
+	}
+	go func() {
+		for {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = conn.SendJSON(holdwire.State, now())
+	}()
+	return nil
 }
 
 // exit is the CLI having ended with code: the link is told, the record says

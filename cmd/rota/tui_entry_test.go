@@ -365,14 +365,14 @@ func TestAHangUpEndsTheTUIAsQuittingDoes(t *testing.T) {
 			if code != 130 || out != "" || errs != "" {
 				t.Fatalf("%v: %d %q %q", sig, code, out, errs)
 			}
-			if !slices.Equal(f.sigs, interruptSignals()) || f.released.Load() != 1 {
-				t.Fatalf("asked for %v, let go %d times; want %v once", f.sigs, f.released.Load(), interruptSignals())
+			if !slices.Equal(f.sigs, interrupts()) || f.released.Load() != 1 {
+				t.Fatalf("asked for %v, let go %d times; want %v once", f.sigs, f.released.Load(), interrupts())
 			}
 		})
 	}
 	if runtime.GOOS != "windows" {
 		for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM, os.Interrupt} {
-			if !slices.Contains(interruptSignals(), sig) && !signal.Ignored(sig) {
+			if !slices.Contains(interrupts(), sig) && !signal.Ignored(sig) {
 				t.Fatalf("%v is not taken", sig)
 			}
 		}

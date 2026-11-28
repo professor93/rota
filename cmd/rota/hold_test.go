@@ -249,8 +249,25 @@ func TestAHeldSessionIsWarnedAboutTheSettingsOfItsOwnFolder(t *testing.T) {
 // conversation it names. What each read does with another claude's file, or
 // with none, is tested a read at a time in package hold
 // (TestEachRegistryReadKeepsTheConversationItKnows), where no poll has to be
-// waited for.
+// waited for. The fake writes its procStart and pidDomain as Claude Code
+// does on the system the test runs on, and the holder reads them so, with
+// no seam: on Linux the tick the CLI started at, on macOS its start in UTC.
+// The holder and its CLI run in a zone other than UTC, so that on macOS the
+// fake's procStart and the holder's reading of it must both be in UTC for
+// the two to meet.
 func TestTheConversationComesFromTheRegistry(t *testing.T) {
+	for _, zone := range []string{"Asia/Tashkent", "America/New_York"} {
+		t.Run(zone, func(t *testing.T) {
+			if _, err := time.LoadLocation(zone); err != nil {
+				t.Skipf("no zone data for %s: %v", zone, err)
+			}
+			t.Setenv("TZ", zone)
+			conversationFromTheRegistry(t)
+		})
+	}
+}
+
+func conversationFromTheRegistry(t *testing.T) {
 	_, terminals := holdStore(t)
 	bin := holdFake(t, "claude", fakecli.Spec{})
 	h := startHolderProc(t, terminals, bin, holdRequest(t))
@@ -554,5 +571,48 @@ func TestATermToTheHolderHangsUpTheCLI(t *testing.T) {
 	}
 	if m := h.meta(); m.Exit == nil || m.Ended.IsZero() {
 		t.Fatalf("the ending is recorded: %+v", m)
+	}
+}
+
+// A holder killed outright, with no daemon to see it go, records no
+// ending, and its record and `rota list --sessions --json` agree: the
+// session is listed interrupted, exit -1, with the record's ended_at. How
+// close that is to the kill is the hold package's
+// TestAHolderKilledOutrightIsDatedWithinATouch.
+func TestAHolderKilledWithNoDaemonIsListedAsItsRecordSays(t *testing.T) {
+	_, terminals := holdStoreAlone(t)
+	bin := holdFake(t, "claude", fakecli.Spec{})
+	req := holdRequest(t)
+	h := startHolderProc(t, terminals, bin, req)
+	if !h.ready.OK {
+		t.Fatalf("%+v", h.ready)
+	}
+	if err := h.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	h.code()
+	var r holdwire.Record
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r = holdwire.Judge(terminals, req.ID)
+		if r.State == holdwire.StateInterrupted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session reads %s", r.State)
+		}
+	}
+	if r.Stopped.IsZero() {
+		t.Fatal("the record says no time it stopped")
+	}
+	out, errb, code := call(t, "--json", "list", "--short", "--sessions")
+	var doc struct {
+		Held []map[string]any `json:"held"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Held) != 1 {
+		t.Fatalf("list --sessions --json: exit %d %q\n%s", code, errb, out)
+	}
+	got := doc.Held[0]
+	if got["state"] != "interrupted" || got["exit"] != float64(-1) || got["ended_at"] != r.Stopped.Format(time.RFC3339) {
+		t.Fatalf("the session is listed as %v; it stopped at %s", got, r.Stopped.Format(time.RFC3339))
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,8 @@ import (
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
 	"github.com/professor93/rota/cmd/rota/sshd"
 	"github.com/professor93/rota/cmd/rota/tui"
+	"github.com/professor93/rota/store"
+	"github.com/professor93/rota/wire"
 )
 
 // The TUI over SSH: sshTUI on a TUISession made here as the SSH server
@@ -286,5 +289,53 @@ func TestSSHSaysTheTUIsFailureOnlyWhileSomebodyIsThere(t *testing.T) {
 	cancel()
 	if err := sshTUI(ctx, s); err != nil {
 		t.Fatalf("sshTUI once its channel has gone: %v, want nothing", err)
+	}
+}
+
+// Remote Control is this machine's own user's to change. The local TUI's
+// server answers it as that user (Via "local"), so its form changes the
+// setting; the TUI over SSH answers as the key's person (Via "user"), and
+// the server refuses the change there, which its form never sends anyway.
+func TestOnlyTheLocalTUIChangesRemoteControl(t *testing.T) {
+	shortHome(t)
+	t.Setenv("PATH", t.TempDir())
+	tuiAt(t, true)
+	var changed bool
+	var err error
+	tuiStarts(t, func(ctx context.Context, o tui.Options) (tui.Result, error) {
+		var a wire.Account
+		a, err = o.Backend.Change(ctx, 1, tui.Change{RemoteControl: new(true)})
+		changed = a.RemoteControl
+		return tui.Result{}, nil
+	})
+	var out, errs bytes.Buffer
+	if code := run(nil, &out, &errs); code != 0 {
+		t.Fatalf("bare rota: %d %q", code, errs.String())
+	}
+	if err != nil || !changed {
+		t.Fatalf("the local TUI's change of remote_control: %v %v", changed, err)
+	}
+	st, err := store.Open(os.Getenv("ROTA_HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := st.Find(1).RemoteControl
+	st.Close()
+	if !on {
+		t.Fatal("the local TUI's change of remote_control was not kept")
+	}
+
+	srv := tsshServer(t, false)
+	s, _, _ := tsshSession(t, srv.LocalHandler(&tsshMe), 100, 30)
+	tsshStarts(t, func(ctx context.Context, o tui.Options) (tui.Result, error) {
+		_, err = o.Backend.Change(ctx, 1, tui.Change{RemoteControl: new(false)})
+		return tui.Result{}, nil
+	})
+	if err := sshTUI(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	var no *rotaclient.Refusal
+	if !errors.As(err, &no) || no.Status != 403 || !strings.Contains(no.Message, "remote_control is taken only over the control socket") {
+		t.Fatalf("over SSH a change of remote_control: %v", err)
 	}
 }

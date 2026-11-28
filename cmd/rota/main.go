@@ -24,6 +24,7 @@ import (
 
 	"github.com/professor93/rota/api"
 	"github.com/professor93/rota/cmd/rota/sshd"
+	"github.com/professor93/rota/internal/askmodel"
 	"github.com/professor93/rota/internal/logins"
 	"github.com/professor93/rota/internal/pty"
 	rota "github.com/professor93/rota/lib"
@@ -892,7 +893,7 @@ func (c *cli) sayLongNotes(shown []*rota.Account, width int) {
 		if note := wire.LongNote(a); note != "" {
 			say(c.out, width, fmt.Sprintf("\n%s: %s\n", nameOf(a), note))
 		}
-		if note := wire.LoginNote(a); note != "" {
+		if note := loginNote(a); note != "" {
 			say(c.out, width, fmt.Sprintf("\n%s: %s\n", nameOf(a), note))
 		}
 		// Here too, because --short has no STATUS to say it in.
@@ -900,6 +901,38 @@ func (c *cli) sayLongNotes(shown []*rota.Account, width int) {
 			say(c.out, width, fmt.Sprintf("\n%s: %s\n", nameOf(a), note))
 		}
 	}
+}
+
+// loginNoteLead is how close to its end a login has to be before rota list's
+// note says so: a week, not the three days of wire.LoginSoon. With several
+// accounts there is a login to make again every few days, and three days'
+// notice is too little to plan them. The STATUS cell keeps its three days,
+// when Claude Code's own warning starts.
+const loginNoteLead = 7 * 24 * time.Hour
+
+// loginNote is what rota list says under its table about when an account's
+// login ends, or "" when that is more than loginNoteLead away or unknown: in
+// whole days and hours, "5d 12h", and in hours alone in its last day, never
+// fewer than one. The date is UTC's, as wire.LoginNote gives it, and a login
+// that is over is said as wire says it.
+func loginNote(a *rota.Account) string {
+	t := a.LoginUntil()
+	if t.IsZero() || a.Dead {
+		return ""
+	}
+	// The clock the end is kept by, as wire's note and STATUS cell read it.
+	left := t.Sub(rota.Now())
+	if left <= 0 {
+		return wire.LoginNote(a)
+	}
+	if left >= loginNoteLead {
+		return ""
+	}
+	in := fmt.Sprintf("%dh", max(int(left.Hours()), 1))
+	if h := int(left.Hours()); h >= 24 {
+		in = fmt.Sprintf("%dd %dh", h/24, h%24)
+	}
+	return fmt.Sprintf("login ends in %s (%s); rota login %d before then", in, t.UTC().Format(time.DateOnly), a.ID)
 }
 
 // showSessions prints what the CLIs are doing: what is running now, and what
@@ -1210,13 +1243,15 @@ func (c *cli) run(args []string) error {
 
 // account resolves what the command line named — an id, or nothing at all,
 // which means the rotation's choice — and adds the one hint that only a
-// terminal can act on.
-func account(s *store.Store, id int) (*rota.Account, error) {
+// terminal can act on. model is the one the request named with --model, or
+// "": the rotation passes by an account that has spent that model's own
+// window.
+func account(s *store.Store, id int, model string) (*rota.Account, error) {
 	var (
 		a   *rota.Account
 		err error
 	)
-	if interruptedDuring(func(ctx context.Context) { a, err = rotation.Choose(ctx, s, id) }) {
+	if interruptedDuring(func(ctx context.Context) { a, err = rotation.Choose(askmodel.With(ctx, model), s, id) }) {
 		return nil, errInterrupted
 	}
 	if errors.Is(err, rota.ErrNoAccount) {
@@ -1287,13 +1322,18 @@ func (c *cli) handOver(id int, args []string, ask shareAsk, remote remoteAsk) (e
 		return err
 	}
 	defer s.Close()
-	a, err := account(s, id)
+	a, err := account(s, id, "")
 	if err != nil {
 		return err
 	}
 	// An account another run has is named with the held session that has
 	// it, when that is what does.
 	defer func() { err = heldBusy(s, a, err) }()
+	if rota.Flavor(a.Provider) == "claude" {
+		if err := remoteOwnArgs(s, args); err != nil {
+			return err
+		}
+	}
 	more, err := c.remoteControl(s, a, remote)
 	if err != nil {
 		return err
@@ -1517,7 +1557,7 @@ func (c *cli) answer(id int, args []string) error {
 		return err
 	}
 	defer s.Close()
-	a, err := account(s, id)
+	a, err := account(s, id, spec.Model)
 	if err != nil {
 		return err
 	}
@@ -2575,6 +2615,9 @@ func (c *cli) serve(args []string) (err error) {
 		say("warning: --token is visible to every process on this machine; put it in ROTA_TOKEN instead")
 	}
 	for _, note := range serveNotes(&opts, listener, false) {
+		say(note)
+	}
+	for _, note := range eventNotes(cfg) {
 		say(note)
 	}
 	// The SSH server, where the file turns it on, reaches this server's own

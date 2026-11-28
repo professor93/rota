@@ -93,6 +93,10 @@ func (c *cli) startDaemon(ctlOnly bool, conf string) error {
 	return nil
 }
 
+// daemonBinary is the rota serve start runs as the daemon: invokedAs. A
+// variable so a test can name one that cannot be run.
+var daemonBinary = invokedAs
+
 // spawnDaemon starts the daemon in a session of its own, in /, on the store
 // this command names, written down by absolute path, with nothing of this
 // terminal's or of an account a CLI rota launched runs as (daemonEnv), and
@@ -138,7 +142,7 @@ func (c *cli) spawnDaemon(ctlOnly bool, conf string) (*daemonStart, error) {
 		from = fi.Size()
 	}
 
-	exe, err := invokedAs()
+	exe, err := daemonBinary()
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +165,7 @@ func (c *cli) spawnDaemon(ctlOnly bool, conf string) (*daemonStart, error) {
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting the rota daemon: %w", err)
+		return nil, fmt.Errorf("starting the rota daemon: %w", oneLineError{err})
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
@@ -188,7 +192,7 @@ func (c *cli) spawnDaemon(ctlOnly bool, conf string) (*daemonStart, error) {
 			return nil, fmt.Errorf("the rota daemon did not start, and wrote nothing to %s", oneLine(logPath))
 		case d := <-tried:
 			if d != nil && d.PID == pid {
-				return &daemonStart{home: home, sock: sock, started: d}, nil
+				return &daemonStart{home: home, sock: sock, started: d, sinks: sinkNames(cfg)}, nil
 			}
 		case <-deadline.C:
 			// Another daemon answering, which this one is slow to lose the
@@ -243,10 +247,13 @@ func daemonOf(terminals string) (*holdwire.Daemon, bool) {
 // It claims the store (api.New, for a server with HoldCommand) — and exits
 // 0, saying so in the log, when another daemon already has — opens a TCP
 // port, and the SSH server, only where server.toml asks and --ctl-only does
-// not forbid, and serves ctl.sock until SIGTERM or an interrupt. A hangup is
-// not a stop. On the way out, all within serveGrace, the SSH server closes
-// first, ending each attach over it with its line; then both listeners
-// close, then Stop ends their WebSockets and lets go of every session, still
+// not forbid, and serves ctl.sock until SIGTERM or an interrupt, sending its
+// events to the sinks server.toml names. A hangup is not a stop. On the way
+// out, all within serveGrace, the SSH server closes first, ending each
+// attach over it with its line; then both listeners close; the sinks get
+// until eventsDrain, also from the start of the shutdown, to send what they
+// have, daemon.stopped last; then Stop ends the WebSockets and lets go of
+// every session, still
 // running, for the next daemon to take up, and of the claim last; then the
 // WebSockets' goodbyes are waited for.
 func (c *cli) runDaemon(ctlOnly bool, conf string) error {
@@ -321,7 +328,7 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 	// pid file and socket would be another store's.
 	if !srv.HoldsDaemon(terminals) {
 		srv.Stop()
-		return failed(fmt.Errorf("the server did not claim %s", holdwire.DaemonLock(terminals)))
+		return failed(fmt.Errorf("the server did not claim %s", oneLine(holdwire.DaemonLock(terminals))))
 	}
 	requests := &inFlight{}
 	port, err := daemonPort(cfg, ctlOnly, listener, srv, requests, log)
@@ -367,6 +374,7 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 		srv.Stop()
 		return failed(err)
 	}
+	ev := startEvents(cfg, terminals, log)
 	served := make(chan error, 1)
 	said := []any{"version", wire.Version, "store", home, "ctl", holdwire.CtlSock(terminals)}
 	if port != nil {
@@ -415,12 +423,24 @@ func (c *cli) runDaemon(ctlOnly bool, conf string) error {
 	}
 	stopCtl()
 	wg.Wait()
+	// Then the sinks, which StopRefreshing handed daemon.stopped and the end
+	// of the stream: what they have is sent while this daemon still holds
+	// the store, so serve stop, which waits for the claim, returns once it
+	// has been, and no successor's sinks.json is written over.
+	if !ev.Wait(began.Add(eventsDrain)) {
+		log.Warn("events were still being sent as the rota daemon stopped")
+	}
 	// Then the server, which ends every WebSocket either listener handed
 	// over, lets go of every held session, still running, and lets go of
 	// the claim last; and what it ended has the rest of serveGrace to say
-	// goodbye before this process is gone.
+	// goodbye before this process is gone, and daemonGoodbye at least: a
+	// drain that ran out has taken the rest.
+	bye := began.Add(serveGrace)
+	if least := time.Now().Add(daemonGoodbye); least.After(bye) {
+		bye = least
+	}
 	srv.Stop()
-	if !requests.wait(began.Add(serveGrace)) {
+	if !requests.wait(bye) {
 		log.Warn("requests were still open as the rota daemon stopped")
 	}
 	if portErr != nil && !errors.Is(portErr, nethttp.ErrServerClosed) {
@@ -461,7 +481,7 @@ func daemonPort(cfg *api.Config, ctlOnly bool, listener api.Listener, srv *api.S
 	if listener.Cert != "" {
 		pair, err := tls.LoadX509KeyPair(listener.Cert, listener.Key)
 		if err != nil {
-			return nil, fmt.Errorf("tls: %w", err)
+			return nil, fmt.Errorf("tls: %w", oneLineError{err})
 		}
 		server.TLSConfig.Certificates = []tls.Certificate{pair}
 	}
@@ -652,10 +672,11 @@ func (c *cli) stopHolders(home, terminals string, yes bool) error {
 /* --------------------------------------------------------------- status --- */
 
 // daemonStatus is `rota serve status`: what daemon.pid says of the daemon,
-// and what the daemon says of its sessions, or with no daemon what their
-// records say. A daemon that holds the store and does not answer is an
-// error, never no daemon.
-func (c *cli) daemonStatus() error {
+// what the daemon says of its sessions and its sinks.json of its sinks, or
+// with no daemon what the sessions' records say. A daemon that holds the
+// store and does not answer is an error, never no daemon. With test, it is
+// `serve status --test`, which with no daemon says what status says.
+func (c *cli) daemonStatus(test string) error {
 	home, terminals, err := daemonStore()
 	if err != nil {
 		return err
@@ -674,6 +695,9 @@ func (c *cli) daemonStatus() error {
 			return err
 		}
 		return exitCode(3)
+	}
+	if test != "" {
+		return c.testSinks(terminals, test)
 	}
 	cl, err := rotaclient.Dial(terminals)
 	if err == nil {
@@ -707,5 +731,6 @@ func (c *cli) daemonStatus() error {
 			doc.Sessions.Stopped++
 		}
 	}
+	doc.Sinks = statusSinks(terminals, d.PID)
 	return c.sayStatus(doc)
 }

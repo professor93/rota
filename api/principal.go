@@ -45,7 +45,10 @@ type Principal struct {
 	Role Role   `json:"role"`
 	// Via is "token" for a bearer token, "user" for a page sign-in,
 	// "invite" for a watcher who followed a link, and "local" for this
-	// machine's own user on the control socket (LocalHandler).
+	// machine's own user on the control socket (LocalHandler). "local" is
+	// reserved for that user and is never given to a key or a sign-in: only
+	// that principal may hand a held session its env, or decide whose
+	// identity an account's Remote Control acts as (localPrincipal).
 	Via string `json:"via"`
 	// Expires is when a session dies. A bearer token has none and leaves it
 	// zero: it lasts as long as the file that names it.
@@ -111,6 +114,10 @@ var roleFor = map[string]Role{
 	"POST /v1/auth/{id}":       RoleControl,
 	// Handing somebody else a way in.
 	"POST /v1/invites": RoleControl,
+	// The server's events: reading them is reading, and the test event
+	// sends a message through every sink, which is a change.
+	"GET /v1/events":  RoleWatch,
+	"POST /v1/events": RoleControl,
 	// The terminals. Looking at one is reading; starting one runs a CLI on
 	// this machine, and ending one takes it away from whoever is using it.
 	"GET /v1/terminals":         RoleWatch,

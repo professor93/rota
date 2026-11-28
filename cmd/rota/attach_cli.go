@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/professor93/rota/cmd/rota/attach"
 	rotaclient "github.com/professor93/rota/cmd/rota/client"
+	"github.com/professor93/rota/cmd/rota/internal/signals"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/pty"
 )
@@ -107,15 +109,22 @@ func (c *cli) attachTo(id int, rest []string, ask shareAsk, remote remoteAsk) er
 		return c.sendFailed("you are inside %s; attaching to it would feed it its own output", heldCell(name))
 	}
 
-	ctx, stop := interrupted()
-	defer stop()
+	signals.During(interrupts(), func(ctx context.Context) {
+		err = c.attachUnder(ctx, in, out, cl, s.ID, terminals, inside)
+	})
+	return err
+}
+
+// attachUnder is attachTo's attach itself, once the session is found, under
+// the context its signals cancel.
+func (c *cli) attachUnder(ctx context.Context, in, out *os.File, cl *rotaclient.Client, id, terminals, inside string) error {
 	t, restore, err := attach.Local(in, out)
 	if err != nil {
 		return err
 	}
 	defer restore()
 	defer attachRescue(t, out, restore)
-	res := attachRun(ctx, t, cl, s.ID, attach.Options{
+	res := attachRun(ctx, t, cl, id, attach.Options{
 		Key:    attach.DaemonKey(terminals),
 		Teach:  attach.TaughtFile(terminals),
 		Redial: func() (*rotaclient.Client, error) { return rotaclient.Dial(terminals) },

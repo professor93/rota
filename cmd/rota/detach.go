@@ -47,7 +47,8 @@ const (
 // --remote-control with an account named is readied here, as a run that
 // opens the CLI readies it, and its flag added to the arguments. With none
 // named the account is not known until the daemon has chosen it, so the
-// daemon is asked to ready whichever it chooses.
+// daemon is asked to ready whichever it chooses. Remote Control asked for
+// in the CLI's own arguments, after -- or -i, is the daemon's to ready.
 func (c *cli) detach(id int, rest []string, ask shareAsk, remote remoteAsk) error {
 	if ask.on {
 		return usageErr("%s", detachWithShare)
@@ -82,6 +83,10 @@ func (c *cli) detach(id int, rest []string, ask shareAsk, remote remoteAsk) erro
 	case remote.on:
 		req.RemoteControl, req.RemoteControlName = true, remote.name
 		off = c.remoteControlOff()
+	case asksRemoteControl(req.Args, req.Cwd):
+		// Claude Code's own flag or subcommand among the CLI's arguments,
+		// which the daemon readies as it readies the option.
+		off = c.remoteControlOff()
 	}
 
 	// What a start found is said in this command's own words, on stderr:
@@ -96,7 +101,8 @@ func (c *cli) detach(id int, rest []string, ask shareAsk, remote remoteAsk) erro
 	switch {
 	case spawned == nil:
 	case spawned.started != nil:
-		fmt.Fprintf(c.err, "rota: started the rota daemon for %s (control socket only; rota serve stop ends it)\n", oneLine(spawned.home))
+		fmt.Fprintf(c.err, "rota: started the rota daemon for %s (control socket only; rota serve stop ends it)%s\n",
+			oneLine(spawned.home), eventsTo(spawned.sinks))
 	default:
 		fmt.Fprintf(c.err, "rota: a rota daemon is already running for %s%s\n", oneLine(spawned.home), pidOf(spawned.running))
 	}
@@ -190,7 +196,7 @@ func (c *cli) remoteControlFor(id int, remote remoteAsk) ([]string, error) {
 		return nil, err
 	}
 	defer s.Close()
-	a, err := account(s, id)
+	a, err := account(s, id, "")
 	if err != nil {
 		return nil, err
 	}

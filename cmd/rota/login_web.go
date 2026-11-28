@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/signal"
 	"os/user"
 	"strconv"
 	"strings"
@@ -228,6 +229,20 @@ func pageAddr(addr string) string {
 	return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(addr, "["), "]"), strconv.Itoa(pagePort))
 }
 
+// webInterrupted is the context the --web address prompt and its page wait
+// under: cancelled by the first of the signals a look takes (interrupts),
+// which it holds until stop, so that ^C closes the page and the command
+// exits 130 instead of the signal's default ending it with the port open.
+// A signal this process was started ignoring stays ignored.
+func webInterrupted() (ctx context.Context, stop context.CancelFunc) {
+	sigs := interrupts()
+	if len(sigs) == 0 {
+		// NotifyContext with no signals would take every one.
+		return context.WithCancel(context.Background())
+	}
+	return signal.NotifyContext(context.Background(), sigs...)
+}
+
 // pickAddr is where the page listens: the address given, or, with a person at
 // the terminal, the one they choose from this machine's, loopback first and
 // every interface last. Off a terminal, where nobody can be asked, it is
@@ -250,7 +265,7 @@ func (c *cli) pickAddr(w *webAsk) (string, error) {
 		warn(c.err, "this machine lists no address to offer, so the one-time page listens on %s", loopback)
 		return loopback, nil
 	}
-	ctx, stop := interrupted()
+	ctx, stop := webInterrupted()
 	defer stop()
 	done := make(chan struct{})
 	defer close(done)
@@ -302,9 +317,11 @@ func (c *cli) webWait(s *store.Store, l *rota.Login, account int) error {
 			o.Approve = labelOf(a)
 		}
 	}
-	w := &waitFor{l: l, account: account, before: signedIn(s, l.Provider, account),
+	w := &waitFor{l: l, account: account, before: grantsOf(s, l.Provider, account),
 		ends: time.UnixMilli(l.CreatedAt).Add(loginTTL), looked: make(chan lookedResult, 1)}
-	w.dir, _ = store.DefaultDir()
+	if fb, ok := s.Backend().(*store.FileBackend); ok {
+		w.dir = fb.Dir // where the store is, from the store itself, as the terminal's wait takes it
+	}
 	_ = s.Release()
 	// A login just begun had its address settled before it began, and this
 	// does nothing; one named by its id is settled now, with the lock let go.
@@ -349,7 +366,7 @@ func (c *cli) webWait(s *store.Store, l *rota.Login, account int) error {
 // ends the page in the same words. A value being checked on the page is let
 // finish first: what it did is what is said.
 func (c *cli) awaitWeb(w *waitFor, o loginpage.Options) error {
-	ctx, stop := interrupted()
+	ctx, stop := webInterrupted()
 	defer stop()
 
 	// One value is checked at a time, and none once the page is being closed

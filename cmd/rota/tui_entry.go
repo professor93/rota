@@ -70,7 +70,7 @@ var quitSayAfter = time.Second
 // socket is opened for it, and no daemon is started or claimed; the daemon,
 // when one runs, is asked only for the sessions it holds.
 //
-// The signals a command's look at its accounts takes (interrupted) are this
+// The signals a command's look at its accounts takes (interrupts) are this
 // process's from the start until the server has stopped: the TUI refreshes
 // accounts in this process, and a signal's default would end it between a
 // provider's answer and the save, with the token it replaced already spent.
@@ -88,7 +88,7 @@ func (c *cli) openTUI() error {
 	ctx, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
 	sigs := make(chan os.Signal, 4)
-	release := tuiSignals(sigs, interruptSignals()...)
+	release := tuiSignals(sigs, interrupts()...)
 	defer release()
 	cut := make(chan struct{})
 	ended := make(chan struct{})

@@ -5,10 +5,14 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/proc"
 )
 
 // Registry is what Claude Code says about one of its sessions: which
@@ -23,16 +27,32 @@ type Registry = holdwire.Registry
 type registryFile struct {
 	Registry
 	PID int
-	// ProcStart is the writer's own start, zero when the file gave none in
-	// the layout Claude Code writes it in.
+	// ProcStart and ProcTicks are the writer's own start, as Claude Code's
+	// macOS build writes it, a time, and as its Linux build does, clock
+	// ticks since boot. Each is zero when the file gave none in its form.
 	ProcStart time.Time
+	ProcTicks int64
+	// PidDomain is the pid space the writer says it ran in, and NamesDomain
+	// whether the file has a pidDomain at all: one that is there but not a
+	// string, or longer than maxField, is named and empty.
+	PidDomain   string
+	NamesDomain bool
 }
 
-// registrySlack is how far a file's procStart may be from the child's start
-// and still be the child's. procStart holds whole seconds and the child's
-// start may not, so a second either way is the reading's own error; a pid
-// reused by another claude later is minutes or hours off.
+// registrySlack is how far a macOS file's procStart may be from the
+// child's start and still be the child's. procStart holds whole seconds and
+// the child's start may not, so a second either way is the reading's own
+// error; a pid reused by another claude later is minutes or hours off.
 const registrySlack = time.Second
+
+var (
+	// startsInTicks says whether a file written here gives its writer's
+	// start in clock ticks since boot, as Claude Code's Linux build writes
+	// it, rather than as a time, as its macOS build does.
+	startsInTicks = runtime.GOOS == "linux"
+	// ourPidDomain is this machine's pid space as Claude Code names it.
+	ourPidDomain = sync.OnceValue(proc.PidDomain)
+)
 
 // waitingUnknown is what a waitingFor nobody can name reads as. The file
 // says the session waits, so it waits: Enter is never typed at a prompt rota
@@ -56,13 +76,8 @@ func registryPath(home string, pid int) string {
 // 2.1.318 writes there, leaves only its own field empty, as does a string
 // longer than maxField. Only a file that is
 // not one JSON object — one caught half written — is an error, so the caller
-// keeps what it last knew. loc is the zone the writer's procStart is in:
-// Claude Code writes it in its own local time, so the caller passes the zone
-// of the child's TZ, or time.Local when that names none.
-func parseRegistry(b []byte, loc *time.Location) (registryFile, error) {
-	if loc == nil {
-		loc = time.Local
-	}
+// keeps what it last knew.
+func parseRegistry(b []byte) (registryFile, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(b, &m); err != nil {
 		return registryFile{}, err
@@ -82,33 +97,52 @@ func parseRegistry(b []byte, loc *time.Location) (registryFile, error) {
 		},
 		PID: int(number(m["pid"])),
 	}
-	// procStart is a wall clock with no zone. belongsTo compares wall clocks,
-	// so the hour a clock goes back cannot shift the reading.
-	if t, err := time.ParseInLocation(time.ANSIC, str(m["procStart"]), loc); err == nil {
+	// procStart is the writer's start as Claude Code's build for its system
+	// writes it. On macOS (2.1.317 to 2.1.322) it is what `ps -o lstart= -p
+	// <pid>` prints under LC_ALL=C TZ=UTC: the start in UTC, whatever zone
+	// it runs in. On Linux (as 2.1.319 writes it) it is field 22 of
+	// /proc/<pid>/stat: the start in clock ticks since boot, as digits.
+	start := str(m["procStart"])
+	if strings.Trim(start, "0123456789") == "" {
+		if n, err := strconv.ParseInt(start, 10, 64); err == nil && n > 0 {
+			f.ProcTicks = n
+		}
+	} else if t, err := time.Parse(time.ANSIC, start); err == nil {
 		f.ProcStart = t
 	}
+	domain, named := m["pidDomain"]
+	f.PidDomain, f.NamesDomain = str(domain), named
 	return f, nil
 }
 
 // belongsTo says whether the file is the one written by the child that is
-// pid and started at start: its procStart is within registrySlack of that
-// start, and it names no other pid. The two starts are compared as wall
-// clocks in the file's zone, as the file wrote them, so a start in the
-// repeated hour of a clock going back matches in either of its two offsets.
-func (f registryFile) belongsTo(pid int, start time.Time) bool {
-	if f.ProcStart.IsZero() || start.IsZero() || (f.PID != 0 && f.PID != pid) {
+// pid and started at start, or at tick ticks: it names no other pid and no
+// other pid space, and its procStart is the child's start in the form
+// Claude Code writes on this system, on Linux the very tick and on macOS a
+// time within registrySlack. A start in the other system's form, or none,
+// is never the child's: a session that cannot tell its file for its own
+// learns nothing from it, never another session's conversation. As in
+// Claude Code's own rule, any pidDomain the file gives that is not this
+// machine's, one that cannot be read included, is another pid space's, and
+// only a file with no pidDomain at all, as from a build older than the
+// field, is judged by its start alone. A known limit, Claude Code's too: on
+// Linux a file left behind before a reboot whose pid and tick happen to be
+// the child's matches, until the child writes its own as it starts.
+func (f registryFile) belongsTo(pid int, start time.Time, ticks int64) bool {
+	if f.PID != 0 && f.PID != pid {
 		return false
 	}
-	d := wall(f.ProcStart).Sub(wall(start.In(f.ProcStart.Location())))
+	if f.NamesDomain && (f.PidDomain == "" || f.PidDomain != ourPidDomain()) {
+		return false
+	}
+	if startsInTicks {
+		return f.ProcTicks > 0 && f.ProcTicks == ticks
+	}
+	if f.ProcStart.IsZero() || start.IsZero() {
+		return false
+	}
+	d := f.ProcStart.Sub(start)
 	return d >= -registrySlack && d <= registrySlack
-}
-
-// wall is t's clock reading in its own zone, as a time in UTC, so that two
-// readings differ by what the clocks say whatever the zone did between them.
-func wall(t time.Time) time.Time {
-	y, mo, d := t.Date()
-	h, mi, sec := t.Clock()
-	return time.Date(y, mo, d, h, mi, sec, t.Nanosecond(), time.UTC)
 }
 
 // str is a JSON string's value, and empty for anything else and for a

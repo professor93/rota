@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/professor93/rota/internal/nofigure"
 )
 
 // Claude (Anthropic) — OAuth2 with PKCE. Constants come from the production
@@ -384,18 +386,17 @@ func (claudeProvider) Identify(ctx context.Context, access string) (*Identity, e
 // claudeUsage mirrors the usage endpoint. Only scope.model is decoded from
 // `limits`: every other field is left alone so an unexpected shape there
 // cannot fail the whole reading.
+//
+// A figure is a pointer because Claude Code's own schema for this reply lets
+// utilization be null, and a null decoded into a float64 is 0%: a window
+// reported with no figure is left out (see Quota), not read as one with all
+// its room left.
 type claudeUsage struct {
-	FiveHour *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    When    `json:"resets_at"`
-	} `json:"five_hour"`
-	SevenDay *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    When    `json:"resets_at"`
-	} `json:"seven_day"`
-	Limits []struct {
-		Percent  float64 `json:"percent"`
-		ResetsAt When    `json:"resets_at"`
+	FiveHour *claudeWindow `json:"five_hour"`
+	SevenDay *claudeWindow `json:"seven_day"`
+	Limits   []struct {
+		Percent  *float64 `json:"percent"`
+		ResetsAt When     `json:"resets_at"`
 		Scope    *struct {
 			Model *struct {
 				DisplayName string `json:"display_name"`
@@ -410,6 +411,18 @@ type claudeUsage struct {
 	} `json:"extra_usage"`
 }
 
+// claudeWindow is one of the usage endpoint's own windows.
+type claudeWindow struct {
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    When     `json:"resets_at"`
+}
+
+// noFigure is the reading that failed because the endpoint reported windows
+// and gave none of them a figure; the store backs off on it (nofigure.Err).
+func noFigure(what []string) error {
+	return fmt.Errorf("%w (%s), so no reading was taken", nofigure.Err, strings.Join(what, ", "))
+}
+
 func (claudeProvider) Quota(ctx context.Context, access string) (*Quota, error) {
 	// Without a token the endpoint can only refuse, and asking at all tells
 	// whoever watches the wire that rota runs here.
@@ -420,18 +433,44 @@ func (claudeProvider) Quota(ctx context.Context, access string) (*Quota, error) 
 	if err := getJSON(ctx, ClaudeEndpoints.Usage, access, &u, map[string]string{"anthropic-beta": claudeBeta}); err != nil {
 		return nil, err
 	}
+	// A window that is null or absent is a limit the account does not have:
+	// an Ultra account has no five-hour window, a Team seat no seven-day one.
+	// A window that is there with no figure is left out too, as Claude Code
+	// leaves it out, and never read as 0%, which would make a spent window
+	// look unspent: the windows that have a figure are the reading, so a
+	// spent one still counts. A reply that leaves none with a figure is a
+	// reading that failed, and the account keeps the last one it had; so is
+	// one that reported the account's own windows and gave none of them a
+	// figure, since a model's row alone reads the account as 0%.
 	q := &Quota{}
-	if u.FiveHour != nil {
-		q.Windows = append(q.Windows, Window{Name: "5h", Percent: u.FiveHour.Utilization, ResetsAt: u.FiveHour.ResetsAt, Primary: true})
-	}
-	if u.SevenDay != nil {
-		q.Windows = append(q.Windows, Window{Name: "7d", Percent: u.SevenDay.Utilization, ResetsAt: u.SevenDay.ResetsAt})
+	var without []string
+	own, ownWithout := 0, 0
+	for _, w := range []struct {
+		key, name string
+		w         *claudeWindow
+	}{{"five_hour", "5h", u.FiveHour}, {"seven_day", "7d", u.SevenDay}} {
+		switch {
+		case w.w == nil:
+		case w.w.Utilization == nil:
+			without = append(without, w.key)
+			ownWithout++
+		default:
+			q.Windows = append(q.Windows, Window{Name: w.name, Percent: *w.w.Utilization, ResetsAt: w.w.ResetsAt, Primary: w.name == "5h"})
+			own++
+		}
 	}
 	for _, l := range u.Limits {
 		if l.Scope == nil || l.Scope.Model == nil || l.Scope.Model.DisplayName == "" {
 			continue // unscoped limits already appear as 5h / 7d
 		}
-		q.Windows = append(q.Windows, Window{Name: l.Scope.Model.DisplayName, Percent: l.Percent, ResetsAt: l.ResetsAt, Scoped: true})
+		if l.Percent == nil {
+			without = append(without, "the "+l.Scope.Model.DisplayName+" window")
+			continue
+		}
+		q.Windows = append(q.Windows, Window{Name: l.Scope.Model.DisplayName, Percent: *l.Percent, ResetsAt: l.ResetsAt, Scoped: true})
+	}
+	if len(q.Windows) == 0 && len(without) > 0 || own == 0 && ownWithout > 0 {
+		return nil, noFigure(without)
 	}
 	if e := u.Extra; e != nil && e.Enabled && e.UsedCredits != nil && e.MonthlyLimit != nil {
 		q.Note = fmt.Sprintf("extra usage %.2f / %.2f %s", *e.UsedCredits/100, *e.MonthlyLimit/100, e.Currency)
@@ -489,11 +528,22 @@ func (claudeProvider) Models() []Model { return copyModels(claudeModels) }
 // claudeModels is built once. Models is called several times per run — by the
 // command line, by the request check, by the form description — and
 // rebuilding the table each time is pure waste; callers get a copy.
+//
+// The ids, labels and aliases are Claude Code 2.1.322's own, from the model
+// catalog baked into it: each alias sits on the model that catalog resolves
+// it to for a first-party login, and each line is listed newest first. The
+// older ids stay because this list is strict, so a run that names one is
+// still let through; Haiku 4.5 is among them because the table carried it.
 var claudeModels = []Model{
-	{ID: "claude-opus-5", Aliases: []string{"opus"}, Label: "Opus 5"},
-	{ID: "claude-fable-5", Aliases: []string{"fable"}, Label: "Fable 5"},
-	{ID: "claude-sonnet-5", Aliases: []string{"sonnet"}, Label: "Sonnet 5"},
-	{ID: "claude-haiku-4-5-20251001", Aliases: []string{"haiku"}, Label: "Haiku 4.5"},
+	{ID: "claude-opus-5-5", Aliases: []string{"opus"}, Label: "Opus 5.5"},
+	{ID: "claude-opus-5", Label: "Opus 5"},
+	{ID: "claude-fable-5-2", Aliases: []string{"fable"}, Label: "Fable 5.2"},
+	{ID: "claude-fable-5-1", Label: "Fable 5.1"},
+	{ID: "claude-fable-5", Label: "Fable 5"},
+	{ID: "claude-sonnet-5-5", Aliases: []string{"sonnet"}, Label: "Sonnet 5.5"},
+	{ID: "claude-sonnet-5", Label: "Sonnet 5"},
+	{ID: "claude-haiku-5-5", Aliases: []string{"haiku"}, Label: "Haiku 5.5"},
+	{ID: "claude-haiku-4-5-20251001", Label: "Haiku 4.5"},
 }
 
 // Efforts are Claude Code's --effort levels.
@@ -503,4 +553,4 @@ func (claudeProvider) Efforts() []string {
 
 // Defaults are deliberately mid-range: capable enough for real work,
 // predictable in cost, and unaffected by the CLI changing its own default.
-func (claudeProvider) Defaults() (string, string) { return "claude-opus-5", "high" }
+func (claudeProvider) Defaults() (string, string) { return "claude-opus-5-5", "high" }
