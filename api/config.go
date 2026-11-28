@@ -262,21 +262,15 @@ func DefaultConfig() *Config {
 // hold the bearer token, and a token that authorizes running every account
 // on the machine is not a thing to leave world-readable. Windows has neither
 // those bits nor that convention, so the rule is unix's.
+//
+// It must be a plain file of at most configMax bytes: a FIFO or a device
+// at path is refused at once rather than waited on.
 func LoadConfig(path string) (*Config, error) {
-	f, err := os.Open(path)
+	data, mode, err := owner.ReadPlain(path, configMax)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if err := owner.Only(path, fi.Mode()); err != nil {
-		return nil, err
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
+	if err := owner.Only(path, mode); err != nil {
 		return nil, err
 	}
 	c := DefaultConfig()
@@ -705,11 +699,23 @@ func parseSum(s string) ([32]byte, error) {
 	return out, nil
 }
 
+// configMax bounds server.toml: a file of users, tokens and sinks written
+// by hand is a few kilobytes, and four mebibytes is room for thousands.
+const configMax = 4 << 20
+
+// tokenFileMax bounds auth.token_file: a token is 64 characters, and one
+// kept in a file has no reason to be more than a line.
+const tokenFileMax = 64 << 10
+
 // Token is the bearer token this configuration describes, and where it came
 // from. The environment beats the file, as everywhere else here: the
 // variable auth.token_env names, then auth.token, then the file
 // auth.token_file points at. The command line beats all three, and the
 // command applies that itself.
+//
+// The file must be a plain file of at most tokenFileMax bytes: a FIFO or a
+// device there is refused at once rather than waited on, and a larger file
+// is refused rather than cut short.
 //
 // An empty token is not an error here. Refusing to serve without one is the
 // command's to say, in the words it has always said it in.
@@ -723,20 +729,11 @@ func (c *Config) Token() (token, from string, err error) {
 		return c.Auth.Token, "file", nil
 	}
 	if path := c.Auth.TokenFile; path != "" {
-		f, err := os.Open(path)
+		raw, mode, err := owner.ReadPlain(path, tokenFileMax)
 		if err != nil {
 			return "", "", fmt.Errorf("auth.token_file: %w", err)
 		}
-		defer f.Close()
-		fi, err := f.Stat()
-		if err != nil {
-			return "", "", fmt.Errorf("auth.token_file: %w", err)
-		}
-		if err := owner.Only(path, fi.Mode()); err != nil {
-			return "", "", fmt.Errorf("auth.token_file: %w", err)
-		}
-		raw, err := io.ReadAll(io.LimitReader(f, 4096))
-		if err != nil {
+		if err := owner.Only(path, mode); err != nil {
 			return "", "", fmt.Errorf("auth.token_file: %w", err)
 		}
 		tok := strings.TrimSpace(string(raw))

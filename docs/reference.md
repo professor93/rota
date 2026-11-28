@@ -1304,6 +1304,17 @@ check there:
 /home/me/.rota/server.toml
 ```
 
+`auth.token_file` is held to the same rule. Both, and the certificate pair
+`tls.cert` and `tls.key`, are read once as the server or the daemon starts,
+before it says it is serving, and each must be a plain file; a link to one
+is followed. A FIFO or a device at the path is refused at once rather than
+waited on, *auth.token_file: /home/me/.rota/token is not a plain file* or
+*tls: /etc/rota/cert.pem is not a plain file*, and so is a file larger than
+it has any reason to be: 4 MiB for `server.toml`, 64 KiB for the token
+file and 1 MiB for each half of the pair, *auth.token_file:
+/home/me/.rota/token holds more than 65536 bytes*. A token file holds the
+token alone; space around it is trimmed.
+
 **A flag beats the environment, the environment beats the file, and the file
 beats the default.** A flag counts only when it was actually typed: its own
 default is just another way of spelling the default. `ROTA_TOKEN` beats a

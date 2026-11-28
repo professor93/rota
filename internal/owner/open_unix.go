@@ -18,6 +18,11 @@ import (
 // the caller's check that what it opened is a plain file.
 const OpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
+// noWait is O_NONBLOCK alone, for ReadPlain, which follows a link: a FIFO
+// opens at once instead of waiting for a writer, and is then refused by the
+// check of what was opened.
+const noWait = syscall.O_NONBLOCK
+
 // Blocking clears O_NONBLOCK on a file opened with OpenFlags, once the
 // caller knows it is a plain file. A regular file ignores the flag anyway,
 // and Go writes one through in full; clearing it makes that not a thing
