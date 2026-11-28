@@ -113,36 +113,67 @@ func ResumeArgs(stored []string, conversation string) (args []string, dropped in
 	}
 	args = make([]string, 0, len(stored)+2)
 	args = append(args, "--resume", conversation)
+	dropped = resumeWalk(stored, func(_ string, words []string, keep bool) {
+		if keep {
+			args = append(args, words...)
+		}
+	})
+	return args, dropped
+}
+
+// resumeElsewhere are the flags whose session's conversation runs or lives
+// somewhere other than this machine: --cloud and its alias --remote (a cloud
+// session), and --teleport (a teleport session). A session started with one
+// is not Resumable.
+var resumeElsewhere = setOf("--cloud", "--remote", "--teleport")
+
+// elsewhere reports whether stored arguments hold, in a flag's position as
+// ResumeArgs reads them, a flag of resumeElsewhere.
+func elsewhere(stored []string) (found bool) {
+	resumeWalk(stored, func(name string, _ []string, _ bool) {
+		found = found || resumeElsewhere[name]
+	})
+	return found
+}
+
+// resumeWalk reads stored as ResumeArgs does. It calls flag for each flag
+// rota knows that stands in a flag's position, with its name (a bundle of
+// short flags is named whole), its words (the flag and its value) and
+// whether Resume keeps them. It answers how many of the person's words it
+// leaves out, as ResumeArgs counts them.
+func resumeWalk(stored []string, flag func(name string, words []string, keep bool)) (dropped int) {
 	for i := 0; i < len(stored); i++ {
 		a := stored[i]
 		switch {
 		case a == "--":
-			return args, dropped + len(stored) - i - 1
+			return dropped + len(stored) - i - 1
 		case len(a) < 2 || a[0] != '-':
 			dropped++
 			continue
 		}
 		known, keep, take := resumeFlag(stored, i)
-		if take > 0 && stored[i+1] == "--" {
-			keep, take = false, 0
-		}
 		if !known {
 			// Unknown: it goes, and so does a word after it that could be
 			// its value, so that nothing is left for a value flag Claude Code
 			// knows and rota does not to take.
-			keep, take = false, 0
 			dropped++
 			if i+1 < len(stored) && !strings.HasPrefix(stored[i+1], "-") {
-				take = 1
+				i++
 				dropped++
 			}
+			continue
 		}
-		if keep {
-			args = append(args, stored[i:i+1+take]...)
+		if take > 0 && stored[i+1] == "--" {
+			keep, take = false, 0
 		}
+		name := a
+		if strings.HasPrefix(a, "--") {
+			name, _, _ = strings.Cut(a, "=")
+		}
+		flag(name, stored[i:i+1+take], keep)
 		i += take
 	}
-	return args, dropped
+	return dropped
 }
 
 // resumeFlag reads the flag at stored[i]: whether rota knows it, whether

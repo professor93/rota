@@ -311,6 +311,15 @@ func TestResumableMeansStoppedOnAKnownConversation(t *testing.T) {
 		{"codex with a conversation", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Provider = "codex" })}, false},
 		{"a shell", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Kind = KindShell })}, false},
 		{"claude with none", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Conversation = "" })}, false},
+		// A session whose conversation ran or lives elsewhere.
+		{"a cloud session", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--model", "m", "--cloud", "migrate"} })}, false},
+		{"a bare --cloud", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--cloud"} })}, false},
+		{"--remote", Record{State: StateInterrupted, Meta: meta(func(m *Meta) { m.Args = []string{"--remote=x"} })}, false},
+		{"a teleport session", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--teleport", "s1"} })}, false},
+		// The same words where they are not flags, and flags that stay.
+		{"--cloud as a value", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--append-system-prompt", "--cloud"} })}, true},
+		{"--teleport after --", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--", "--teleport", "s1"} })}, true},
+		{"--environment and --pool", Record{State: StateEnded, Meta: meta(func(m *Meta) { m.Args = []string{"--environment", "e1", "--pool", "p1"} })}, true},
 	} {
 		if got := c.r.Resumable(); got != c.want {
 			t.Errorf("%s: resumable %v; want %v", c.what, got, c.want)
