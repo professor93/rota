@@ -138,8 +138,8 @@ const (
 	guardUnread = "--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; " +
 		"name a settings file rota can read, or give the settings inline"
 	// resumeTwice is resume beside arguments that pick a conversation
-	// themselves.
-	resumeTwice = "resume picks the conversation, so args may not pick one too (--resume, --continue, --session-id, --fork-session or --from-pr)"
+	// themselves, naming the flag that does (%s).
+	resumeTwice = "resume picks the conversation; its arguments may not pick another (%s)"
 )
 
 // localPrincipal reports whether a request is this machine's own user's:
@@ -951,8 +951,8 @@ func terminalsResumeCheck(kind string, req *termRequest) error {
 		return refuse(http.StatusBadRequest, fmt.Sprintf(
 			"resume is a Claude Code session id, and %q is not one", req.Resume))
 	}
-	if holdwire.PicksConversation(req.Args) {
-		return refuse(http.StatusBadRequest, resumeTwice)
+	if flag := holdwire.PicksConversation(req.Args); flag != "" {
+		return refuse(http.StatusBadRequest, fmt.Sprintf(resumeTwice, flag))
 	}
 	return nil
 }
@@ -1110,7 +1110,7 @@ func terminalsCanTake(ctx context.Context, st *store.Store, a *rota.Account) boo
 // conversation. As chooseTerminal and rotation.Choose do, a store written
 // before the rotation is put into it, the queue's usage is read first, and
 // the first account in it that is available and not running already is
-// taken; none is the rotation's own refusal, saying why.
+// taken; with none it is refused, 409, saying why.
 func terminalsRotation(ctx context.Context, st *store.Store, conv string) (int, error) {
 	rotation.Backfill(st)
 	var claude []*rota.Account
@@ -1127,9 +1127,8 @@ func terminalsRotation(ctx context.Context, st *store.Store, conv string) (int, 
 			return a.ID, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: no claude account in the rotation can resume conversation %s now; "+
-		"each is spent, out of credit, running already or needs signing in again, or none is in the rotation: name one with account",
-		rotation.ErrNone, conv[:min(len(conv), 8)])
+	return 0, refuse(http.StatusConflict, fmt.Sprintf("no claude account can resume conversation %s now: "+
+		"each is spent, out of credit, running already or needs signing in again; name one with account", conv[:min(len(conv), 8)]))
 }
 
 // terminalsTranscript is the newest copy of the claude conversation conv a

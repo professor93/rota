@@ -340,41 +340,47 @@ func TestResumableMeansStoppedOnAKnownConversation(t *testing.T) {
 }
 
 // Arguments that pick a conversation are found wherever Claude Code would
-// read one as a flag: alone, as --flag=value, inside a bundle of short
-// flags, and the flags that start a session elsewhere; never in another
-// flag's value or after "--".
+// read one as a flag, and named: alone, as --flag=value, inside a bundle of
+// short flags, and the flags that start a session elsewhere; never in
+// another flag's value or after "--". A bundle with a letter rota does not
+// know is taken to pick one when it holds a c or an r.
 func TestPicksConversationReadsFlagsAsClaudeCodeDoes(t *testing.T) {
 	for _, c := range []struct {
 		args []string
-		want bool
+		want string
 	}{
-		{[]string{"-c"}, true},
-		{[]string{"--continue"}, true},
-		{[]string{"-r"}, true},
-		{[]string{"--resume", "x"}, true},
-		{[]string{"--resume=x"}, true},
-		{[]string{"-rx"}, true},
-		{[]string{"--session-id", "x"}, true},
-		{[]string{"--fork-session"}, true},
-		{[]string{"--from-pr", "7"}, true},
-		{[]string{"-pc"}, true},
-		{[]string{"-pr", "other"}, true},
-		{[]string{"-prother"}, true},
-		{[]string{"--teleport"}, true},
-		{[]string{"--teleport", "x"}, true},
-		{[]string{"--cloud", "task"}, true},
-		{[]string{"--remote", "task"}, true},
-		{[]string{"--model", "opus", "-c"}, true},
-		{nil, false},
-		{[]string{"--model", "opus"}, false},
-		{[]string{"--append-system-prompt", "-c is a flag"}, false},
-		{[]string{"--model", "-rfoo"}, false},
-		{[]string{"--", "-c"}, false},
-		{[]string{"-p", "fix it"}, false},
-		{[]string{"-c is cool"}, false},
+		{[]string{"-c"}, "-c"},
+		{[]string{"--continue"}, "--continue"},
+		{[]string{"-r"}, "-r"},
+		{[]string{"--resume", "x"}, "--resume"},
+		{[]string{"--resume=x"}, "--resume"},
+		{[]string{"-rx"}, "-r"},
+		{[]string{"--session-id", "x"}, "--session-id"},
+		{[]string{"--fork-session"}, "--fork-session"},
+		{[]string{"--from-pr", "7"}, "--from-pr"},
+		{[]string{"-pc"}, "-c"},
+		{[]string{"-pr", "other"}, "-r"},
+		{[]string{"-prother"}, "-r"},
+		{[]string{"--teleport"}, "--teleport"},
+		{[]string{"--teleport", "x"}, "--teleport"},
+		{[]string{"--cloud", "task"}, "--cloud"},
+		{[]string{"--remote", "task"}, "--remote"},
+		{[]string{"--model", "opus", "-c"}, "-c"},
+		{[]string{"-xc"}, "-xc"},
+		{[]string{"-pxc"}, "-pxc"},
+		{[]string{"-yc"}, "-yc"},
+		{[]string{"-xr", "id"}, "-xr"},
+		{nil, ""},
+		{[]string{"--model", "opus"}, ""},
+		{[]string{"--append-system-prompt", "-c is a flag"}, ""},
+		{[]string{"--model", "-rfoo"}, ""},
+		{[]string{"--", "-c"}, ""},
+		{[]string{"-p", "fix it"}, ""},
+		{[]string{"-c is cool"}, ""},
+		{[]string{"-xy"}, ""},
 	} {
 		if got := PicksConversation(c.args); got != c.want {
-			t.Errorf("%q: picks a conversation %v, want %v", c.args, got, c.want)
+			t.Errorf("%q: picks a conversation with %q, want %q", c.args, got, c.want)
 		}
 	}
 }

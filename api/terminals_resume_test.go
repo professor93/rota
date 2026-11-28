@@ -360,9 +360,9 @@ func TestAResumeNeverFallsToAnotherProvider(t *testing.T) {
 	}
 	terminalsResumeSpend(p.harness, 1)
 	status, doc = terminalsResumePost(p.harness, map[string]any{"resume": "c8"})
-	if want := "no claude account in the rotation can resume conversation c8 now"; status != http.StatusConflict ||
-		!strings.Contains(fmt.Sprint(doc["error"]), want) {
-		t.Fatalf("with every claude account spent: %d %v, want 409 saying %q", status, doc, want)
+	if want := "no claude account can resume conversation c8 now: each is spent, out of credit, running already or needs signing in again; name one with account"; status != http.StatusConflict ||
+		doc["error"] != want {
+		t.Fatalf("with every claude account spent: %d %v, want 409 %q", status, doc, want)
 	}
 }
 
@@ -441,17 +441,27 @@ func TestResumeIsClaudeOnlyAndNotForAShell(t *testing.T) {
 
 // Arguments that pick a conversation themselves, or a session elsewhere, are
 // refused beside resume, in every spelling Claude Code reads, bundles of
-// short flags included; a word that is only another flag's value, or comes
-// after "--", is taken.
+// short flags included, and one with a letter rota does not know; each
+// refusal names the flag. A word that is only another flag's value, or
+// comes after "--", is taken.
 func TestResumeBesideAConversationFlagIsRefused(t *testing.T) {
 	p := withHeld(t, nil)
-	for _, args := range [][]string{
-		{"-c"}, {"--continue"}, {"--resume", "x"}, {"--resume=x"}, {"-r"}, {"-rx"},
-		{"--session-id", "x"}, {"--fork-session"}, {"--from-pr", "7"}, {"--model", "opus", "-c"},
-		{"-pc"}, {"-pr", "other"}, {"-prother"}, {"--teleport"}, {"--cloud", "a task"}, {"--remote", "a task"},
+	for _, c := range []struct {
+		args []string
+		flag string
+	}{
+		{[]string{"-c"}, "-c"}, {[]string{"--continue"}, "--continue"}, {[]string{"--resume", "x"}, "--resume"},
+		{[]string{"--resume=x"}, "--resume"}, {[]string{"-r"}, "-r"}, {[]string{"-rx"}, "-r"},
+		{[]string{"--session-id", "x"}, "--session-id"}, {[]string{"--fork-session"}, "--fork-session"},
+		{[]string{"--from-pr", "7"}, "--from-pr"}, {[]string{"--model", "opus", "-c"}, "-c"},
+		{[]string{"-pc"}, "-c"}, {[]string{"-pr", "other"}, "-r"}, {[]string{"-prother"}, "-r"},
+		{[]string{"--teleport"}, "--teleport"}, {[]string{"--cloud", "a task"}, "--cloud"},
+		{[]string{"--remote", "a task"}, "--remote"}, {[]string{"-xc"}, "-xc"}, {[]string{"-pxc"}, "-pxc"},
+		{[]string{"-yc"}, "-yc"},
 	} {
-		if status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv, "args": args}); status != http.StatusBadRequest || doc["error"] != resumeTwice {
-			t.Errorf("args %q: %d %v, want 400 %q", args, status, doc, resumeTwice)
+		want := "resume picks the conversation; its arguments may not pick another (" + c.flag + ")"
+		if status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv, "args": c.args}); status != http.StatusBadRequest || doc["error"] != want {
+			t.Errorf("args %q: %d %v, want 400 %q", c.args, status, doc, want)
 		}
 	}
 	for _, args := range [][]string{
@@ -866,6 +876,11 @@ func TestAResumeReadsItsSessionAgainOnceClaimed(t *testing.T) {
 		{"another account", func(t *testing.T, p *terms, id string) {
 			terminalsResumeMeta(t, p, id, func(m *holdwire.Meta) { m.Account = 3 })
 		}, http.StatusConflict, "moving", "session old moved to account 3 while the resume was asked for; ask again"},
+		{"unreadable", func(t *testing.T, p *terms, id string) {
+			if err := os.WriteFile(holdwire.MetaPath(holdwire.Dir(p.terminals(), id)), []byte("not a record"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, http.StatusConflict, "foreign", "session old's record cannot be read any more, so the resume is not made"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var holders atomic.Int32
