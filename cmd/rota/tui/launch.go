@@ -144,12 +144,13 @@ func heldEnded(x Attached, err error) tea.Msg {
 // which is nil where this process's terminal is not the person's. It is a
 // foreground run at this machine's own terminal, natural by default: rota
 // adds no argument, setting or guard of its own to it. The command is made
-// in the command launch returns, not in Update. Where there is no Exec the
-// toast says so, whole within 80 columns, the toasts' room there.
+// in the command launch returns, not in Update. Where there is no Exec,
+// nor an Attach, ⏎ is not offered (arm); one that reaches here anyway does
+// nothing.
 func (a *accountsTab) launchHere(acct wire.Account) tea.Cmd {
 	start := a.e.o.Exec
 	if start == nil {
-		return toast(levelWarn, "no terminal here to hand over; Sessions (a later beta) attaches over SSH")
+		return nil // never offered (arm), and never a nil call
 	}
 	id := acct.ID
 	a.launching, a.launchID = true, id

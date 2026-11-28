@@ -465,11 +465,6 @@ func TestSSHEnterAttachesAndComesBack(t *testing.T) {
 	a := tsshBare(t, r.srv, 120, 40)
 	a.typ("\r")
 	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(a.out.String(), "ready 120x40"); time.Sleep(10 * time.Millisecond) {
-		if strings.Contains(a.out.String(), "no terminal here to hand over") {
-			// ⏎ into a held session is Task 19's; until it is merged the
-			// TUI says it has nothing to hand over.
-			t.Skip("⏎ does not open a held session yet")
-		}
 		if time.Now().After(deadline) {
 			t.Fatalf("⏎ never attached; the TUI showed:\n%s", strings.Join(tsshScreen(a.out.String(), 120, 40), "\n"))
 		}

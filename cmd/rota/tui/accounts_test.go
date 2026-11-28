@@ -62,6 +62,12 @@ func accountsModel(t *testing.T, rows []wire.Account, with ...func(*Options)) (*
 	return shellModel(t, b, &fakeTicks{clock: accountsNow}, with...), b
 }
 
+// accountsCanRun gives the TUI a terminal to hand over, as bare rota's
+// has, so ⏎ is offered; nothing in these tests runs it.
+func accountsCanRun(o *Options) {
+	o.Exec = func(args ...string) *exec.Cmd { return nil }
+}
+
 // accountsWatch makes Who answer a watch principal.
 func accountsWatch(b *fakeBackend) {
 	b.WhoFn = func(context.Context) (Principal, error) {
@@ -573,7 +579,7 @@ func accountsHooks(m *Model) func() []string {
 }
 
 func TestKeysReachTheirActions(t *testing.T) {
-	m, b := accountsModel(t, accountsThree())
+	m, b := accountsModel(t, accountsThree(), accountsCanRun)
 	got := accountsHooks(m)
 	run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
 	a := accountsOf(m)
@@ -637,7 +643,7 @@ func TestKeysReachTheirActions(t *testing.T) {
 }
 
 func TestWatchSeesNoChangeKeys(t *testing.T) {
-	m, b := accountsModel(t, accountsThree())
+	m, b := accountsModel(t, accountsThree(), accountsCanRun)
 	got := accountsHooks(m)
 	accountsWatch(b)
 	run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
@@ -665,7 +671,7 @@ func TestWatchSeesNoChangeKeys(t *testing.T) {
 		t.Errorf("watch cannot move the selection: %d", a.sel)
 	}
 	// A control principal is offered every key.
-	m, _ = accountsModel(t, accountsThree())
+	m, _ = accountsModel(t, accountsThree(), accountsCanRun)
 	run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
 	a = accountsOf(m)
 	if n := len(a.Keys()); n != 15 {

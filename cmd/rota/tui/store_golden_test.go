@@ -77,7 +77,9 @@ func storeGoldenModel(t *testing.T, now time.Time, w, h int, with ...func(*Optio
 	// Registered first, so it runs last: after the API has stopped.
 	t.Cleanup(func() { rota.Now = saved })
 	r := backendHTTPServe(t, api.RoleControl, seedStore(t, storeGoldenDoc(t, now)))
-	m := shellModel(t, r.b, &fakeTicks{clock: now}, with...)
+	// A terminal to hand over, as bare rota has, so the footer offers ⏎;
+	// nothing here runs it.
+	m := shellModel(t, r.b, &fakeTicks{clock: now}, append([]func(*Options){accountsCanRun}, with...)...)
 	loginSettle(t, m, tea.BatchMsg{m.Init()}, size(w, h))
 	return m, r
 }
@@ -229,7 +231,7 @@ func TestStoreGoldenStyledAccounts(t *testing.T) {
 				if m.e.th.Profile != colorprofile.Ascii {
 					t.Errorf("NO_COLOR drew at %v", m.e.th.Profile)
 				}
-				if strings.Contains(got, "38;") || strings.Contains(got, "48;") {
+				if strings.Contains(got, "38;") || strings.Contains(got, "48;") || storeGoldenColour.MatchString(got) {
 					t.Errorf("NO_COLOR set a colour:\n%q", got)
 				}
 			}
@@ -243,6 +245,10 @@ func TestStoreGoldenStyledAccounts(t *testing.T) {
 		})
 	}
 }
+
+// storeGoldenColour finds a 16-colour code, foreground or background, among
+// the parameters of a style sequence.
+var storeGoldenColour = regexp.MustCompile(`\x1b\[(?:[0-9]+;)*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7])(?:;[0-9]+)*m`)
 
 // storeGoldenDepth draws at p.
 func storeGoldenDepth(p colorprofile.Profile) func(*Options) {

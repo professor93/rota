@@ -76,7 +76,8 @@ Bare `rota` on a terminal, on Linux or macOS, opens a TUI: every account's
 usage against its own threshold, the queue and every `rota set` setting,
 adding an account or signing a dead one in again without another terminal,
 Enter to open an account's CLI, and an Ask tab. It is answered by rota's own
-API inside the same process, so it opens no port, and `ssh` to the daemon
+API inside the same process, which opens no port: only a one-time login
+page, when asked for, listens on the address you pick. `ssh` to the daemon
 opens the same TUI, allowed what the key's user may do. Anywhere else, bare
 `rota` prints the usage, as it always has.
 

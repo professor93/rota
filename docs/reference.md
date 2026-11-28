@@ -427,7 +427,10 @@ work@example.com  claude  id 1
   credential      login
   login until     2026-11-30 20:17 (20d left)
   checked         2m ago
-  …
+  folder          not set
+  config          not set
+  sessions        shared
+  remote control  off
  ⏎ run  ⇧↑/K move up  ⇧↓/J move down  +/= max usage +5  ? help  q quit
 ```
 
@@ -439,17 +442,19 @@ standard output are both a terminal, on Linux or macOS, and `TERM` is not
 and as `rota --json`, bare `rota` prints the short usage and exits 0, as it
 always has. There is no `tui` command.
 
-**Nothing opens a port.** The TUI is answered by rota's own HTTP API,
+**Its API opens no port.** The TUI is answered by rota's own HTTP API,
 served inside the same process to this machine's user as the principal
 `local`, with the control role (*[Who is asking, and what they may
 do](#who-is-asking-and-what-they-may-do)*), so one table decides what it may
-do, here and over SSH. No port and no socket is opened for it and no daemon
-is started: it reads, changes, signs in and runs accounts in this process,
-as `rota list`, `rota set`, `rota login` and `rota run` do. A daemon, when
-one runs, is asked which held sessions it has, for the header, and holds
-the session `⏎` opens; nothing else goes through it. A run the TUI
-starts, an Ask kept open included, is cut only after 24 hours, rather than
-at the API's ten minutes, or an hour for one kept open.
+do, here and over SSH. The TUI's own API opens no port and no socket, and
+no daemon is started: it reads, changes, signs in and runs accounts in this
+process, as `rota list`, `rota set`, `rota login` and `rota run` do. Only
+the one-time page (`w`), when asked, listens, on the address the person
+picks, until it ends. A daemon, when one runs, is asked which held sessions
+it has, for the header, and holds the session `⏎` opens; nothing else goes
+through it. An Ask the TUI starts here, one kept open included, is cut only
+after 24 hours, rather than at the API's ten minutes, or an hour for one
+kept open; `rota run <id>`, which `⏎` runs, is never cut.
 
 **The screen.** The header names the tabs, the one shown underlined, and on
 the right `● daemon  2 live` while this store's daemon runs, with the
@@ -471,7 +476,7 @@ Quitting closes a run kept open and a one-time page, and waits for a refresh
 under way to be saved; a wait of more than a second is said, *rota: waiting
 for what the TUI started to finish, such as a refresh being saved*. Closing
 the window, or SIGTERM, ends the TUI as quitting does, and rota then exits
-130, as an interrupted command does. A login put aside and not finished
+130, as an interrupted command does. A login begun and not finished
 stays parked, and the last line says how to finish it: *The login stays
 open for 12m: rota login <login-id> <code>*.
 
@@ -651,10 +656,11 @@ code](#a-one-time-page-for-the-code)*). It lists this machine's addresses,
 `127.0.0.1` selected, each saying who can reach it; `↑/k` and `↓/j` choose,
 `⏎` serves the page and shows its link, with the certificate's SHA-256
 fingerprint off the loopback, or on it the `ssh -L` that reaches it from
-another machine, and `c` copies the link. The page ends after one login,
-five wrong tries, ten minutes or the login's own end, and `esc` closes it;
-whichever it is, the TUI goes back to the field, saying why. A value the
-page took finishes the login there. While it is up, quitting names it, and
+another machine, and `c` copies the link. Five wrong tries, ten minutes
+or the login's own end take the TUI back to the field, saying which, and
+`esc` closes the page and goes back. A value the page took finishes the
+login there, and one the provider can no longer take ends the flow. While
+it is up, quitting names it, and
 a paste into the TUI is not taken, *the page takes it: paste it there, or
 esc closes the page and goes back*. Over SSH the page is served on the
 daemon's machine.
@@ -716,9 +722,10 @@ chord, the way back saying `attach <session>`. The Remote Control row of
 `rota set <id> --remote-control` to run on the machine itself, and `clear`
 leaves Remote Control as it is. There is no `o`, since no browser of
 yours is on that machine; `c` copies to your own terminal. The colours
-come from `TERM`, the one variable the server takes. A login put aside
-ends with where to finish it, *The login stays open for 12m: rota login
-<login-id> <code>; run it on desk*.
+come from `TERM`, the one variable the server takes, and an Ask runs under
+the daemon's own limits. A login begun and not finished ends with where to
+finish it, *The login stays open for 12m: rota login <login-id> <code>; run
+it on desk*.
 
 ### The rotation
 
@@ -5511,7 +5518,7 @@ needless unmarshal costs microseconds, a lost result costs the run.
 | `cmd/rota/sshwire.go` | The SSH server in the daemon and in foreground `rota serve`, and what `serve start` and `status` say of it |
 | `cmd/rota/tui/` | The TUI, on Bubble Tea, Lip Gloss and Bubbles: the shell, its header, footer, help and toasts, the theme, the width ladder, the Accounts and Ask tabs, editing, the add and re-login flow, `⏎`, and the one Backend, over the HTTP API |
 | `cmd/rota/tui_entry.go`, `cmd/rota/tui_ssh.go` | Bare `rota` opening the TUI over the API served inside its own process, and a bare `ssh` opening it over the daemon's, as the key's person |
-| `cmd/rota/loginpage/` | The one-time page, for `rota login --web` and the TUI's `w`, on the standard library alone: the addresses it may listen on, the certificate made for one run, and the page |
+| `cmd/rota/loginpage/` | The one-time page, for `rota login --web` and the TUI's `w`, on the standard library and rota's `wire`: the addresses it may listen on, the certificate made for one run, and the page |
 | `cmd/rota/login_web.go` | `rota login --web` |
 | `cmd/rota/held.go`, `cmd/rota/held_list.go` | `rota serve hold`, and the held sessions as read from their records alone, for `rota list --sessions`, a `rota send` with no daemon, and a busy account's error |
 | `cmd/rota/hold/` | The holder: the pseudo-terminal, the screen it keeps with x/vt, the answers to the CLI's queries, Claude Code's record of the session, the link to the daemon and sending |

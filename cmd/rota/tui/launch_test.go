@@ -397,17 +397,23 @@ func TestADeadAccountIsNotRun(t *testing.T) {
 	}
 }
 
-func TestWithoutATerminalItSaysSo(t *testing.T) {
-	const want = "no terminal here to hand over; Sessions (a later beta) attaches over SSH"
-	// A toast has the width less two columns: at 80 it is said whole.
-	if w := textWidth(want); w > 78 {
-		t.Fatalf("the toast is %d columns, more than 80 gives it", w)
-	}
+// With neither a terminal to hand over nor a held session to open, ⏎ is
+// not offered: the footer and the help leave it out, and pressing it does
+// nothing, here or with Remote set.
+func TestWithoutATerminalEnterIsNotOffered(t *testing.T) {
 	for _, remote := range []bool{true, false} {
-		t.Run(map[bool]string{true: "over SSH", false: "no Exec"}[remote], func(t *testing.T) {
+		t.Run(map[bool]string{true: "remote", false: "local"}[remote], func(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 			m, b := accountsModel(t, accountsThree(), func(o *Options) { o.Remote = remote })
 			run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
+			for _, k := range accountsOf(m).Keys() {
+				if k.Help().Key == "⏎" {
+					t.Errorf("⏎ is offered with nothing to run it")
+				}
+			}
+			if p := plain(m); strings.Contains(p, "⏎ run") {
+				t.Errorf("the footer offers ⏎:\n%s", p)
+			}
 			stale := launchStale(b)
 			_, seen := run(t, m, press("enter")...)
 			for _, msg := range seen {
@@ -415,14 +421,15 @@ func TestWithoutATerminalItSaysSo(t *testing.T) {
 					t.Errorf("the terminal was handed over with none to hand")
 				}
 			}
-			if got := launchToasts(seen); len(got) != 1 || got[0] != (toastMsg{Text: want, Level: levelWarn}) {
-				t.Errorf("the toasts are %+v, want a warning %q", got, want)
-			}
-			if p := plain(m); !strings.Contains(p, want) {
-				t.Errorf("the screen does not say it:\n%s", p)
+			if got := launchToasts(seen); len(got) != 0 {
+				t.Errorf("⏎ said %+v", got)
 			}
 			if n := launchStale(b); n != stale {
 				t.Errorf("the listing was read again though nothing ran")
+			}
+			// A launch reached all the same calls nothing that is not there.
+			if cmd := accountsOf(m).launchHere(accountsThree()[0]); cmd != nil {
+				t.Errorf("launchHere with no Exec made a command")
 			}
 		})
 	}

@@ -233,6 +233,11 @@ func (a *accountsTab) arm() {
 			b.SetEnabled(false)
 		}
 	}
+	// With no terminal to hand over and no held session to open, ⏎ has
+	// nothing to do, and is not offered.
+	if a.e.o.Exec == nil && a.e.o.Attach == nil {
+		k.Run.SetEnabled(false)
+	}
 }
 
 // Keys are the keys the tab takes now, the actions first.

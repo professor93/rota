@@ -509,8 +509,8 @@ func TestAPanicInTheTUIStillStopsItsServer(t *testing.T) {
 	}
 }
 
-// Quitting waits for what the in-process server still has under way, a
-// refresh being saved among it. A quick quit says nothing; one that waits
+// Quitting waits for what the in-process server still has under way, such
+// as a refresh being saved. A quick quit says nothing; one that waits
 // past quitSayAfter says so once, while it is still waiting.
 func TestQuittingSaysOnceWhatItWaitsFor(t *testing.T) {
 	var quick bytes.Buffer

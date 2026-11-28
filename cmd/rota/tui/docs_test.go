@@ -81,6 +81,8 @@ func TestReferenceDocumentsEveryKey(t *testing.T) {
 	for _, tb := range m.tabs {
 		keys = append(keys, docsHelp(tb.Keys())...)
 	}
+	// Every function of the package whose name ends in Keys makes bindings
+	// (TestKeysComeOnlyFromBindings), and belongs in this list.
 	for _, bs := range []any{
 		newGlobalKeys(), modelKeys(), chromeKeys(),
 		accountsKeys(), accountsActKeys(), askBaseKeys(),
