@@ -130,6 +130,45 @@ func TestAKeySentAsATokenNeverLeaves(t *testing.T) {
 	}
 }
 
+// A refresh token, a session cookie or an Admin API key sent as a key or as a
+// setup token is refused here, for what it is, and goes nowhere.
+func TestWhatIsNotAKeySentToLoginNeverLeaves(t *testing.T) {
+	var asked atomic.Int64
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(200)
+	}))
+	defer api.Close()
+	old := rota.ClaudeModelsEndpoint
+	rota.ClaudeModelsEndpoint = api.URL
+	defer func() { rota.ClaudeModelsEndpoint = old }()
+
+	h := newHarness(t, Options{})
+	seedUUID(t, h.dir, 1, "u1")
+	for in, says := range map[string]string{
+		"sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555":  "this is a refresh token, not a key or a setup token",
+		"sk-ant-sid01-TESTONLY-not-a-real-session-cookie-6666": "this is a claude.ai session cookie, not a key or a setup token",
+		"sk-ant-admin01-TESTONLY-not-a-real-admin-key-7777":    "this is an Admin API key, which cannot run Claude Code; use a Console API key",
+		// Whatever the case of the kind, and two run together.
+		"sk-ant-ORT01-TESTONLY-not-a-real-refresh-token-5555": "this is a refresh token, not a key or a setup token",
+		testKey + "-" + testSetup:                             "that holds two keys; paste one",
+	} {
+		for _, body := range []map[string]any{{"provider": "claude", "key": in}, {"account": 1, "token": in}} {
+			resp, raw := h.do("POST", "/v1/login", body)
+			var got struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || resp.StatusCode != 400 || got.Error != says ||
+				strings.Contains(string(raw), "TESTONLY") {
+				t.Fatalf("%d %s", resp.StatusCode, strings.ReplaceAll(string(raw), in, "<credential>"))
+			}
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("none of them may go anywhere: %d requests reached the API", n)
+	}
+}
+
 // A run over HTTP that the API refused for want of credit answers as any
 // failed run does, and leaves its key paused: the listing says limited and
 // until when, and the rotation names another account.

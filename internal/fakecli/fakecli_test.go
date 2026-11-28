@@ -6,11 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/professor93/rota/internal/proc"
 )
 
 // testHome and testClaudeDir are the home and the Claude Code directory
@@ -171,21 +174,131 @@ func TestTheTtyFakeSaysWhatItsEnvironmentHolds(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if want := []string{"cwd", "kind", "name", "pid", "procStart", "sessionId", "startedAt", "status", "updatedAt", "version", "waitingFor"}; !slices.Equal(keys, want) {
-		t.Fatalf("a registry file has the keys %v, want %v", keys, want)
+	wantKeys := []string{"cwd", "kind", "name", "pid", "procStart", "sessionId", "startedAt", "status", "updatedAt", "version", "waitingFor"}
+	if proc.PidDomain() != "" {
+		wantKeys = append(wantKeys, "pidDomain")
+		slices.Sort(wantKeys)
+	}
+	if !slices.Equal(keys, wantKeys) {
+		t.Fatalf("a registry file has the keys %v, want %v", keys, wantKeys)
 	}
 	if reg["sessionId"] != "fake-"+strconv.Itoa(os.Getpid()) || reg["status"] != "waiting" ||
 		reg["waitingFor"] != "permission" || reg["kind"] != "interactive" || reg["version"] != "2.1.318" ||
 		reg["name"] != "fake" || reg["pid"] != float64(os.Getpid()) {
 		t.Fatalf("the last line wrote %s", raw)
 	}
-	start, err := time.ParseInLocation(time.ANSIC, reg["procStart"].(string), time.Local)
+	if start, _ := reg["procStart"].(string); start == "" {
+		t.Fatalf("no procStart: %s", raw)
+	}
+}
+
+// The fake writes procStart and pidDomain as Claude Code's build for this
+// system does, whatever zone it runs in: on Linux the tick since boot it
+// started at, field 22 of /proc/<pid>/stat, and "linux:<machine-id>:<pid
+// namespace>"; on macOS the output of `ps -o lstart= -p <pid>` under
+// LC_ALL=C TZ=UTC, its own start in UTC laid out as ANSIC, and "darwin".
+// startedAt is when it first made the file, and stays so as it is
+// rewritten.
+func TestTheFakeWritesItsStartAsClaudeCodeDoesHere(t *testing.T) {
+	if !inZones(t) {
+		return
+	}
+	started, err := proc.StartTime(os.Getpid())
 	if err != nil {
-		t.Fatalf("procStart is not ANSIC: %v", err)
+		t.Skipf("no start time here: %v", err)
 	}
-	if d := time.Since(start); d < -time.Second || d > time.Hour {
-		t.Fatalf("procStart %v is not this process's own start", start)
+	var want, domain string
+	switch runtime.GOOS {
+	case "linux":
+		ticks, err := proc.StartTicks(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, domain = strconv.FormatInt(ticks, 10), proc.PidDomain()
+		if !strings.HasPrefix(domain, "linux:") {
+			t.Fatalf("this machine's pid space is %q", domain)
+		}
+	case "darwin":
+		want, domain = started.UTC().Format(time.ANSIC), "darwin"
+	default:
+		t.Skipf("Claude Code's start is not written on %s", runtime.GOOS)
 	}
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	type file struct {
+		ProcStart, PidDomain string
+		StartedAt            int64
+	}
+	write := func(line string) file {
+		t.Helper()
+		var out bytes.Buffer
+		atty(Spec{Tty: true}, strings.NewReader(line+"\nbye\n"), &out)
+		raw, err := os.ReadFile(filepath.Join(home, "sessions", strconv.Itoa(os.Getpid())+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f file
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	// This run is a test binary of its own (inZones), so the first file the
+	// fake makes in it is this one.
+	before := time.Now().Truncate(time.Millisecond)
+	first := write("registry idle")
+	if first.ProcStart != want || first.PidDomain != domain {
+		t.Fatalf("procStart %q and pidDomain %q, want %q and %q, as Claude Code writes them here", first.ProcStart, first.PidDomain, want, domain)
+	}
+	if made := time.UnixMilli(first.StartedAt); made.Before(before) || made.After(time.Now()) {
+		t.Fatalf("startedAt %v is not the moment the file was first made, after %v", made, before)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if again := write("registry waiting permission"); again != first {
+		t.Fatalf("rewritten, the file says %+v; it said %+v", again, first)
+	}
+}
+
+// zones are local zones the fake is also tested in, neither of them UTC, so
+// that a time written as local time cannot pass for one in UTC.
+var zones = []string{"Asia/Tashkent", "America/New_York"}
+
+// zoneRun names the zone a test binary started by inZones runs in.
+const zoneRun = "ROTA_TEST_ZONE"
+
+// inZones runs the calling test again in a test binary of its own under each
+// of zones, as TZ names them, and says whether this run is one of those, the
+// only kind that goes on to test. A zone the machine has no data for is
+// skipped, and so is the test on Windows, where no zone can be set.
+func inZones(t *testing.T) bool {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Go reads TZ only on Unix, so a run on Windows cannot be put in another zone")
+	}
+	if z := os.Getenv(zoneRun); z != "" {
+		if _, off := time.Date(2026, time.November, 10, 12, 0, 0, 0, time.UTC).In(time.Local).Zone(); off == 0 {
+			t.Fatalf("TZ=%s gave a local zone at UTC's offset", z)
+		}
+		return true
+	}
+	name := t.Name()
+	for _, z := range zones {
+		t.Run(z, func(t *testing.T) {
+			if _, err := time.LoadLocation(z); err != nil {
+				t.Skipf("no zone data for %s: %v", z, err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^"+name+"$", "-test.count=1", "-test.v")
+			cmd.Env = append(os.Environ(), "TZ="+z, zoneRun+"="+z)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("under TZ=%s: %v\n%s", z, err, out)
+			}
+			if !strings.Contains(string(out), "--- PASS: "+name) {
+				t.Fatalf("under TZ=%s the test did not run:\n%s", z, out)
+			}
+		})
+	}
+	return false
 }
 
 // TestTheTtyFakeWritesANullWaitingForWhenNotWaiting: a registry line with no

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/internal/signals"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/lend"
 	"github.com/professor93/rota/internal/proc"
@@ -104,11 +105,11 @@ type holder struct {
 	unsignal   func()
 	tokenUntil time.Time
 
-	// The CLI's own registry, for claude: where it is, the zone its
-	// procStart is written in, and when the CLI started.
+	// The CLI's own registry, for claude: where it is, and when the CLI
+	// started, by the clock and, on Linux, in clock ticks since boot.
 	registry   string
-	zone       *time.Location
 	childStart time.Time
+	childTicks int64
 }
 
 // plan is what to run: the executable, its arguments and environment, and
@@ -179,7 +180,10 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 	started := time.Now()
 	h.log("the CLI started", "pid", h.child.Pid(), "path", p.path, "cols", cols, "rows", rows)
 	if h.childStart, err = proc.StartTime(h.child.Pid()); err != nil {
-		h.log("the CLI's start time could not be read: its registry will not be believed, and the daemon cannot tell it from another process with its pid", "err", err)
+		h.log("the CLI's start time could not be read: the daemon cannot tell it from another process with its pid, and on macOS its registry will not be believed", "err", err)
+	}
+	if h.childTicks, err = proc.StartTicks(h.child.Pid()); err != nil {
+		h.log("the CLI's start in ticks could not be read: on Linux its registry will not be believed", "err", err)
 	}
 
 	if err := h.listen(); err != nil {
@@ -217,7 +221,7 @@ func (h *holder) start(in io.Reader, open func() (*store.Store, error)) error {
 		m.Args = holdwire.StoredArgs(a.Provider, kept)
 		h.tokenUntil = holdwire.LoginUntil(a, p.env)
 		if rota.Flavor(a.Provider) == "claude" {
-			h.registry, h.zone = registryOf(env, h.child.Pid())
+			h.registry = registryOf(env, h.child.Pid())
 		}
 	} else {
 		m.Args = append([]string{}, h.req.Args...)
@@ -361,7 +365,9 @@ func (h *holder) plan(st *store.Store) (*plan, error) {
 // spent; taken, the store finishes the refresh under way, the save and the
 // write into the home included, and starts nothing else, and no CLI is started.
 // A signal this process was started ignoring stays ignored. Once the launch is
-// made both go back to what they were, before the CLI starts.
+// made both go back to what they were, before the CLI starts, and only then is
+// it asked whether one came, so that none is taken and then lost (see
+// signals.During).
 func finishingOnSignal(prepare func(context.Context)) (cut bool) {
 	var sigs []os.Signal
 	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM} {
@@ -369,17 +375,12 @@ func finishingOnSignal(prepare func(context.Context)) (cut bool) {
 			sigs = append(sigs, sig)
 		}
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	if len(sigs) > 0 { // with none, NotifyContext would take every signal
-		stop()
-		ctx, stop = signal.NotifyContext(context.Background(), sigs...)
-	}
-	defer stop()
-	if prepareBegun != nil {
-		prepareBegun(ctx)
-	}
-	prepare(ctx)
-	return ctx.Err() != nil
+	return signals.During(sigs, func(ctx context.Context) {
+		if prepareBegun != nil {
+			prepareBegun(ctx)
+		}
+		prepare(ctx)
+	})
 }
 
 // prepareBegun, when set, is told of a launch's context: how a test waits for a

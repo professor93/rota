@@ -430,7 +430,7 @@ func logTail(path string, from int64, n int) []string {
 
 // statusDoc is `rota serve status --json`. Started and HTTP are null when
 // there is no daemon, or no port. SSH is left out altogether where no SSH
-// server runs, so that a store with no [ssh] says what it always said.
+// server runs, so that a store with no [ssh] says what it always said, and
 // Sinks is absent when the daemon sends events to none.
 type statusDoc struct {
 	Running  bool       `json:"running"`

@@ -103,6 +103,12 @@ type Options struct {
 	// terminals instead of ending them. Nil runs every terminal in this
 	// process, as a server always has.
 	HoldCommand func() *exec.Cmd
+
+	// keepEnded is how long a finished run or terminal stays addressable
+	// (default keepEndedDefault). It is a field of the server's own, set
+	// before the server exists, so a test that shortens it shares it with
+	// no other server.
+	keepEnded time.Duration
 }
 
 // Terminal configures the terminals a server may hold: how many, how much of
@@ -280,6 +286,10 @@ type Server struct {
 	heldDone chan struct{}
 	// killHolderAfter is holdKillAfter, read once as the server starts.
 	killHolderAfter time.Duration
+	// beat is holdBeat, read once as the server starts: what its links to
+	// holders go by, so a test may shorten the beat for its own server while
+	// an earlier test's sessions still go by theirs.
+	beat time.Duration
 	// sweeps is what the background refresher sweeps under. It ends when the
 	// server stops, or earlier, when its shutdown begins (StopRefreshing).
 	sweeps     context.Context
@@ -409,6 +419,7 @@ func New(opts Options) (*Server, error) {
 	s.sweeps, s.stopSweeps = context.WithCancel(ctx)
 	s.events = newEventRing(eventRing, s.now)
 	s.killHolderAfter = holdKillAfter()
+	s.beat = holdBeat
 	// Before anything else starts: a server that may not be this store's
 	// daemon must leave nothing running behind its refusal.
 	if opts.HoldCommand != nil {

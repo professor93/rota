@@ -434,15 +434,9 @@ func (f *fake) unlink(conn *share.Conn) {
 	}
 }
 
-// state is the State to report now: what the typed title, status and bell
-// lines last reported, else the environment's, saying what it does of the
-// screen either way. The caller holds f.mu.
-func (f *fake) state() holdwire.StateMsg {
-	if f.attnState != nil {
-		st := *f.attnState
-		st.Screen = f.kept
-		return st
-	}
+// stateLocked is the State the environment asks for, with the screen as
+// kept says, for a caller that holds f.mu.
+func (f *fake) stateLocked() holdwire.StateMsg {
 	st := holdwire.StateMsg{Title: os.Getenv("FAKE_HOLDER_TITLE"), Screen: f.kept}
 	conv, wait, name := os.Getenv("FAKE_HOLDER_CONVERSATION"), os.Getenv("FAKE_HOLDER_WAITING"), os.Getenv("FAKE_HOLDER_CONVERSATION_NAME")
 	if conv != "" || wait != "" || name != "" {
@@ -626,7 +620,7 @@ func (f *fake) command(line string) {
 	case "kept":
 		f.mu.Lock()
 		f.kept = arg == "yes"
-		link, st := f.link, f.state()
+		link, st := f.link, f.reportedLocked()
 		f.mu.Unlock()
 		if link != nil {
 			_ = link.SendJSON(holdwire.State, st)
@@ -719,6 +713,18 @@ func (f *fake) relink(kept bool) {
 	}()
 }
 
+// reportedLocked is the State to send now, for a caller that holds f.mu:
+// what the typed lines last reported, else the environment's, with the
+// screen as kept says.
+func (f *fake) reportedLocked() holdwire.StateMsg {
+	if f.attnState != nil {
+		st := *f.attnState
+		st.Screen = f.kept
+		return st
+	}
+	return f.stateLocked()
+}
+
 // attnSay reports the State a typed title, status or bell line asks for:
 // the one reported last, or the environment's at first, with that one
 // thing changed. A registry is made for a status if there was none.
@@ -726,7 +732,7 @@ func (f *fake) attnSay(word, arg string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.attnState == nil {
-		st := f.state()
+		st := f.stateLocked()
 		f.attnState = &st
 	}
 	st := f.attnState
@@ -744,20 +750,19 @@ func (f *fake) attnSay(word, arg string) {
 		st.Bells++
 	}
 	if f.link != nil {
-		_ = f.link.SendJSON(holdwire.State, f.state())
+		_ = f.link.SendJSON(holdwire.State, f.reportedLocked())
 	}
 }
 
 // attnLinkState sends the State a link opens with, as the real holder does
 // right after the Welcome: what the typed lines last reported, else the
-// environment's, with what it says of the screen. With
-// FAKE_HOLDER_STATE_AFTER it is sent only once that path exists, and the
-// link goes on meanwhile.
+// environment's. With FAKE_HOLDER_STATE_AFTER it is sent only once that
+// path exists, and the link goes on meanwhile.
 func (f *fake) attnLinkState(conn *share.Conn) error {
 	now := func() holdwire.StateMsg {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return f.state()
+		return f.reportedLocked()
 	}
 	gate := os.Getenv("FAKE_HOLDER_STATE_AFTER")
 	if _, err := os.Stat(gate); gate == "" || err == nil {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +95,141 @@ func TestEveryEndGivesTheTerminalBack(t *testing.T) {
 			}
 			if out := term.output(); !strings.HasSuffix(out, runReset(24)) {
 				t.Errorf("output does not end with the reset: %q", out)
+			}
+		})
+	}
+}
+
+// TestALostAttachSaysWhyItsContextEnded: what ends an attach's context
+// gives the reason, and ending it cuts what it ran on: a stopping SSH server
+// closes the link it lent and the connection, whose input ends and whose
+// writes fail. A loop busy writing when all of that lands sees each of them
+// ready at once, and the attach is still lost for the reason, never for the
+// cut it made.
+func TestALostAttachSaysWhyItsContextEnded(t *testing.T) {
+	stopping := errors.New("the SSH server is stopping")
+	for _, c := range []struct {
+		name string
+		cut  func(t *testing.T, term *runTerm, l *runLink)
+	}{
+		{"link cut", func(t *testing.T, _ *runTerm, l *runLink) {
+			l.fail(io.ErrUnexpectedEOF)
+			runWait(t, "the cut read", func() bool { return len(l.frames) == 0 })
+		}},
+		{"input ends", func(_ *testing.T, term *runTerm, _ *runLink) { close(term.in) }},
+		{"write fails", func(_ *testing.T, term *runTerm, _ *runLink) {
+			term.mu.Lock()
+			term.fail = errors.New("broken pipe")
+			term.mu.Unlock()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Each round is the same: which of the ready ends the loop
+			// takes first is the runtime's pick.
+			for i := 0; i < 20; i++ {
+				runKnobs(t)
+				term := runNewTerm(80, 24)
+				src := runNewSrc(runSession("a", 0))
+				l := src.add(runNewLink("a", 80, 24))
+				l.out("hi")
+				ctx, cancel := context.WithCancelCause(context.Background())
+				done := runAttach(ctx, term, src, "a", Options{})
+				runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+				open := term.hold()
+				l.out("more")
+				runWait(t, "a write held", func() bool { return term.waiting.Load() > 0 })
+				cancel(stopping)
+				c.cut(t, term, l)
+				open()
+				r := runResult(t, done)
+				cancel(nil)
+				if r.Why != Lost || !errors.Is(r.Err, stopping) {
+					t.Fatalf("round %d: Result = %v (%v), want Lost with %q", i, r.Why, r.Err, stopping)
+				}
+			}
+		})
+	}
+}
+
+// TestALinkCutAsTheContextEndsIsNotRedialled: an attach that would redial
+// a lost link does not redial one cut as its context ends. The attach is
+// over: nothing dials the daemon again or says it went away.
+func TestALinkCutAsTheContextEndsIsNotRedialled(t *testing.T) {
+	stopping := errors.New("the SSH server is stopping")
+	// Each round is the same: which of the ready ends the loop takes first
+	// is the runtime's pick.
+	for i := 0; i < 20; i++ {
+		runKnobs(t)
+		var dialled atomic.Int32
+		o := Options{Redial: func() (*client.Client, error) {
+			dialled.Add(1)
+			return nil, errors.New("no daemon here")
+		}}
+		term := runNewTerm(80, 24)
+		src := runNewSrc(runSession("a", 0))
+		l := src.add(runNewLink("a", 80, 24))
+		l.out("hi")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		done := runAttach(ctx, term, src, "a", o)
+		runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+		open := term.hold()
+		l.out("more")
+		runWait(t, "a write held", func() bool { return term.waiting.Load() > 0 })
+		cancel(stopping)
+		l.fail(io.ErrUnexpectedEOF)
+		runWait(t, "the cut read", func() bool { return len(l.frames) == 0 })
+		open()
+		r := runResult(t, done)
+		cancel(nil)
+		if r.Why != Lost || !errors.Is(r.Err, stopping) {
+			t.Fatalf("round %d: Result = %v (%v), want Lost with %q", i, r.Why, r.Err, stopping)
+		}
+		if out := term.output(); strings.Contains(out, "went away") {
+			t.Fatalf("round %d: the attach said the daemon went away: %q", i, out)
+		}
+		if n := dialled.Load(); n != 0 {
+			t.Fatalf("round %d: the daemon was dialled again %d times", i, n)
+		}
+	}
+}
+
+// TestASettleEndedByItsContextSaysWhy: Settle, the first thing an attach
+// with it does, is lost for its context's reason too: ended while it waits
+// for the terminal's answer, or with the input closing or the query's write
+// failing as it ends.
+func TestASettleEndedByItsContextSaysWhy(t *testing.T) {
+	stopping := errors.New("the SSH server is stopping")
+	for _, c := range []struct {
+		name string
+		cut  func(term *runTerm)
+	}{
+		{"ended", func(*runTerm) {}},
+		{"input ends", func(term *runTerm) { close(term.in) }},
+		{"write fails", func(term *runTerm) {
+			term.mu.Lock()
+			term.fail = errors.New("broken pipe")
+			term.mu.Unlock()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for i := 0; i < 20; i++ {
+				runKnobs(t)
+				runSet(t, &settleFor, 5*time.Second)
+				term := runNewTerm(80, 24)
+				src := runNewSrc(runSession("a", 0))
+				src.add(runNewLink("a", 80, 24))
+				open := term.hold()
+				ctx, cancel := context.WithCancelCause(context.Background())
+				done := runAttach(ctx, term, src, "a", Options{Settle: true})
+				runWait(t, "the query held", func() bool { return term.waiting.Load() > 0 })
+				cancel(stopping)
+				c.cut(term)
+				open()
+				r := runResult(t, done)
+				cancel(nil)
+				if r.Why != Lost || !errors.Is(r.Err, stopping) {
+					t.Fatalf("round %d: Result = %v (%v), want Lost with %q", i, r.Why, r.Err, stopping)
+				}
 			}
 		})
 	}

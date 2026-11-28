@@ -540,7 +540,7 @@ func (s *Server) heldChangeDone(id string) {
 	delete(s.cancelled, id)
 	delete(s.resumingRecords, id)
 	ts := s.terms[id]
-	keep := keepEnded
+	keep := s.keepEnded()
 	s.termsMu.Unlock()
 	h, ok := heldChangeBack(ts)
 	if !ok {

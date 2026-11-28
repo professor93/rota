@@ -405,8 +405,9 @@ func loginPageClose(p *loginpage.Page, stop context.CancelFunc) tea.Cmd {
 // keeps the Backend's answer to the one accepted. A check under way is let
 // finish however the page ends, as rota login --web lets it, since the
 // provider may have taken a code that works once: it runs under the page's
-// values, not its end, for envFinishTimeout at most (R29). A 404 or the
-// reason "unfinishable" ends the page; any other refusal, and a login not
+// values, not its end, for envFinishTimeout at most (R29). A 404, "unfinishable"
+// or a 409 for an unreadable pending-for.json ends the page in the server's
+// words; any other refusal (a busy account's 409 too), and a login not
 // approved yet, counts a try. A panic is an error, never the daemon's end.
 func loginPageSubmit(b Backend, a pageAsk, got *loginPageResult) func(ctx context.Context, value string) (string, error) {
 	return func(ctx context.Context, value string) (done string, err error) {
@@ -430,7 +431,8 @@ func loginPageSubmit(b Backend, a pageAsk, got *loginPageResult) func(ctx contex
 		}
 		var no *client.Refusal
 		switch {
-		case errors.As(err, &no) && (no.Status == http.StatusNotFound || no.Reason == "unfinishable"):
+		case errors.As(err, &no) && (no.Status == http.StatusNotFound || no.Reason == "unfinishable" ||
+			no.Status == http.StatusConflict && strings.Contains(no.Message, logins.ErrDamagedBindings.Error())):
 			return "", loginpage.Final(err)
 		case err != nil:
 			return "", err

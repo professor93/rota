@@ -63,8 +63,8 @@ type stepDone struct {
 	Err error
 }
 
-// overlayClosed is an overlay that is closed as soon as it is opened: what a
-// stub returns until its task fills it in. The shell drops it unseen.
+// overlayClosed is an overlay that is closed as soon as it is opened: a
+// closed overlay for a key with nothing to open. The shell drops it unseen.
 func overlayClosed() overlay { return overlayShut{} }
 
 type overlayShut struct{}
@@ -74,15 +74,3 @@ func (overlayShut) View(int, int) string                { return "" }
 func (overlayShut) Keys() []key.Binding                 { return nil }
 func (overlayShut) Typing() bool                        { return false }
 func (overlayShut) Closed() bool                        { return true }
-
-// overlayNotYet is a step that says "not yet" and does nothing else: what a
-// stub returns where a step is due, never a nil one.
-func overlayNotYet() step { return overlayStub{} }
-
-type overlayStub struct{}
-
-func (overlayStub) Init() tea.Cmd                    { return nil }
-func (s overlayStub) Update(tea.Msg) (step, tea.Cmd) { return s, nil }
-func (overlayStub) View(int) string                  { return "not yet" }
-func (overlayStub) Keys() []key.Binding              { return nil }
-func (overlayStub) Typing() bool                     { return false }

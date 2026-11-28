@@ -15,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/professor93/rota/internal/askmodel"
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/internal/logins"
 	rota "github.com/professor93/rota/lib"
 	"github.com/professor93/rota/message"
 	"github.com/professor93/rota/rotation"
@@ -257,7 +259,9 @@ func (s *Server) prepare(r *http.Request, req *request, hold *held) (*prepared, 
 	// joined in: a start that arrives once Stop was called refreshes nothing.
 	ctx, cancel := joinContexts(r.Context(), s.ctx)
 	defer cancel()
-	a, err := rotation.Choose(ctx, st, id)
+	// A run that names its model is not handed an account that has spent
+	// that model's own window.
+	a, err := rotation.Choose(askmodel.With(ctx, req.Model), st, id)
 	if err != nil {
 		return nil, err
 	}
@@ -446,9 +450,7 @@ func (s *Server) beginInput(p *prepared, hold *held) (*liveRun, error) {
 			// What the readings are read from, beyond the result: the stream's
 			// tally, the account, and a fresh quota reading when one was asked for.
 			src := message.Sources{Tally: tally, Account: a, Threshold: rotation.Cutoff(a)}
-			// Read before anybody can see the run has ended, so whoever
-			// waited for that and then changed keepEnded changed it after.
-			keep := keepEnded
+			keep := s.keepEnded()
 			if with.Quota {
 				for _, e := range st.Refresh(s.ctx, true, a) {
 					s.log.Warn("quota reading failed", "account", a.ID, "err", e)
@@ -793,6 +795,11 @@ func statusFor(err error) int {
 		// Conflict rather than 503: the account is in a state this request
 		// cannot have, and waiting for the server will not change it. Naming
 		// another account, or the same one later, will.
+		return http.StatusConflict
+	case errors.Is(err, logins.ErrDamagedBindings):
+		// The same, for the server's own record of which logins were begun
+		// for an account: nothing finishes until the operator puts it right,
+		// and the answer says how.
 		return http.StatusConflict
 	case errors.Is(err, rota.ErrNoAccount), errors.Is(err, rota.ErrNoLogin):
 		return http.StatusNotFound

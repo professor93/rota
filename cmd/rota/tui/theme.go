@@ -109,12 +109,11 @@ func Profile(out io.Writer, env []string, remote bool) colorprofile.Profile {
 
 // themeCursor is the cursor's colour, the accent's at this depth.
 func themeCursor(th Theme) color.Color {
-	if c := th.Accent.GetForeground(); c != nil {
-		if _, none := c.(lipgloss.NoColor); !none {
-			return c
-		}
+	c := th.Accent.GetForeground()
+	if _, none := c.(lipgloss.NoColor); none {
+		return lipgloss.NoColor{}
 	}
-	return lipgloss.NoColor{}
+	return c
 }
 
 // newInput is the one-line text field every task uses. Its cursor does not

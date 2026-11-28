@@ -1,0 +1,24 @@
+ [1;94mrota[m   [4;94;4mA[m[4;94;4mc[m[4;94;4mc[m[4;94;4mo[m[4;94;4mu[m[4;94;4mn[m[4;94;4mt[m[4;94;4ms[m  [37mAsk[m                                               [37m○ no daemon[m
+[37m#   account         5h               7d               reset     state[m
+[7m1   work@example.…[m  ▕[93m█████[m[2m░[m[37m│[m[2m░[m▏ [93m 62%[m  ▕[92m██[m[2m░░░░[m[37m│[m[2m░[m▏ [92m 21%[m  1h 3m     [92mok[m
+2   home@example.…  ▕[92m█[m[2m░░░░░░░[m▏ [92m 12%[m  ▕[92m█[m[2m░░░░░░░[m▏ [92m  7%[m  4h 10m    [92mok[m
+3   cdx@example.c…  [37mn/a[m              [37mn/a[m                        [95mdead: l signs in[m
+[90m────────────────────────────────────────────────────────────────────────────────[m
+[1;94mwork@example.com  claude  id 1[m
+  [37m5h            [m  ▕[93m██████████[m[2m░░[m[37m│[m[2m░░░[m▏ [93m 62%[m  1h 3m (21:20)
+  [37m7d            [m  ▕[92m███[m[2m░░░░░░░░░[m[37m│[m[2m░░░[m▏ [92m 21%[m  4d 2h (Sat 22:17)
+  [37mstatus        [m  [92mok[m
+  [37mthreshold     [m  75%
+  [37mplace         [m  1
+  [37mcredential    [m  login
+  [37mlogin until   [m  2026-11-30 20:17 (20d left)
+  [37mchecked       [m  2m ago
+  [37mfolder        [m  not set
+  [37mconfig        [m  not set
+  [37msessions      [m  shared
+  [37mremote control[m  off
+
+
+
+
+ [1;96m⏎[m[37m run[m  [1;96m⇧↑/K[m[37m move up[m  [1;96m⇧↓/J[m[37m move down[m  [1;96m+/=[m[37m max usage +5[m  [1;96m?[m[37m help[m  [1;96mq[m[37m quit[m

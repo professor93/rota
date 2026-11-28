@@ -530,10 +530,7 @@ func TestAResumeAfterARestartGoesOnFromTheEnd(t *testing.T) {
 // A session resumed while its last life is still listed as ended replaces
 // it once: the old life's leaving the listing later never unlists the new.
 func TestAnEndedSessionInMemoryIsReplacedOnce(t *testing.T) {
-	was := keepEnded
-	keepEnded = 100 * time.Millisecond
-	t.Cleanup(func() { keepEnded = was })
-	p, _ := heldChangeRig(t, nil)
+	p, _ := heldChangeRig(t, nil, func(o *Options) { o.keepEnded = 100 * time.Millisecond })
 	id := p.start(nil)["id"].(string)
 	old := p.api.findTerminal(id)
 	heldChangeStop(t, p, id)
@@ -1042,11 +1039,8 @@ func TestARecordOnlySessionStaysListedWhileItResumes(t *testing.T) {
 // listed as it was, for keepEnded from then, after which it is described
 // from its record.
 func TestKeepEndedWaitsForAResume(t *testing.T) {
-	was := keepEnded
-	keepEnded = time.Second
-	t.Cleanup(func() { keepEnded = was })
 	flag := filepath.Join(t.TempDir(), "fail")
-	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=2500ms", "FAKE_HOLDER_FAIL_IF=" + flag})
+	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=2500ms", "FAKE_HOLDER_FAIL_IF=" + flag}, func(o *Options) { o.keepEnded = time.Second })
 	id := p.start(nil)["id"].(string)
 	old := p.api.findTerminal(id)
 	heldChangeStop(t, p, id)

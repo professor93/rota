@@ -41,7 +41,7 @@ func writeUnit(exe, store string, env []string, _ bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, []byte(launchdPlist(label, exe, store, env)), 0o644); err != nil {
+	if err := writeUnitFile(path, []byte(launchdPlist(label, exe, store, env)), env); err != nil {
 		return "", err
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
@@ -92,12 +92,24 @@ func deleteUnit(store string, _ bool) error {
 	return nil
 }
 
-// keptWhy is why an agent whose daemon is still running keeps its file, and
-// keptFrom where uninstall can reach launchd instead.
-const (
-	keptWhy  = "launchd still has the agent loaded"
-	keptFrom = "a login in the Mac's GUI session"
-)
+// keptWhy is why an agent whose daemon is still running keeps its file.
+const keptWhy = "launchd still has the agent loaded"
+
+// againFrom is what to do after an agent was kept: uninstall again from
+// where launchctl reaches the agent's domain.
+func againFrom(error) string {
+	return "run rota serve uninstall again from a login in the Mac's GUI session"
+}
+
+// daemonUnderUnit is true here: launchd keeps what it loaded whatever
+// becomes of the plist, so whose daemon was stopped changes nothing.
+var daemonUnderUnit = func(string, int) bool { return true }
+
+// restartMayCome is "" here: launchd reads a plist only to load the agent,
+// and one it starts again goes on as it was loaded, AbandonProcessGroup and
+// all, so deleting the file never costs a session. A variable, as on Linux,
+// so a test can say otherwise.
+var restartMayCome = func() string { return "" }
 
 // lingerHint is nothing here: a launchd agent starts at login on its own.
 func lingerHint() string { return "" }

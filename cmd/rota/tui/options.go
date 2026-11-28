@@ -40,8 +40,10 @@ type Options struct {
 	Cols, Rows int
 	Resize     <-chan [2]int
 
-	// Remote says the TUI runs over SSH: on Host, for someone whose home on
-	// it is Cwd. The colour depth then comes from TERM, and no signal of
+	// Remote says the TUI runs over SSH: on Host, where Cwd is the folder an
+	// Ask with none of its own runs in, the home of the daemon's user, or
+	// empty when the daemon confines runs to roots, so that the API picks
+	// the first. The colour depth then comes from TERM, and no signal of
 	// this process is the TUI's.
 	Remote    bool
 	Host, Cwd string
@@ -62,7 +64,12 @@ type Options struct {
 
 	// Attach opens a held session on account and attaches it to the
 	// terminal: the command to hand the terminal to. Nil: an account's CLI
-	// runs directly through Exec.
+	// runs directly through Exec. ⏎ calls it when a daemon runs, or over
+	// SSH, off the Update; ctx is the program's, and a session made once it
+	// has ended is to be stopped, not handed back. Its error is said as it
+	// is, in a toast, so a refusal is the daemon's own sentence; one that
+	// is ErrNoDaemon has the CLI run through Exec instead, as with no
+	// daemon.
 	//
 	// size and resized come from the shell (env.window) and follow
 	// Options.Resize: over SSH, size answers the latest size and resized has
@@ -128,8 +135,9 @@ type Attached interface {
 }
 
 // AttachEnd is how an attach ended: the person left the session, which
-// keeps running (Detached), or the session ended with Code. Session is the
-// session last shown, by name, and Err why the attach failed, if it did.
+// keeps running (Detached), or the session ended with Code, -1 for none.
+// Session is the session last shown, by name, and Err why the attach
+// failed, if it did, in a sentence the TUI shows as it is.
 type AttachEnd struct {
 	Detached bool
 	Session  string

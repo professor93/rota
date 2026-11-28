@@ -742,6 +742,31 @@ func TestThePageGoesBackToTheFieldOfTheFlow(t *testing.T) {
 	back("its time ran out")
 }
 
+// A resize while the page shows reaches the field it goes back to: back at
+// 60 columns, the field fits them, and its countdown is not cut off.
+func TestThePageGivesItsFieldTheWidthItReturnsTo(t *testing.T) {
+	loginPageOffer(t, nil, loginPageLo)
+	m, _, _ := loginModel(t, nil)
+	loginPress(t, m, "n", "enter", "enter")
+	f := loginFlowOf(t, m)
+	code := loginCodeOf(t, f)
+	loginPress(t, m, "w")
+	if _, ok := f.step.(*loginPageStep); !ok {
+		t.Fatalf("w shows %T, not the page", f.step)
+	}
+	run(t, m, size(60, 24))
+	loginPress(t, m, "esc")
+	if f.step != step(code) {
+		t.Fatalf("esc shows %T, not the field", f.step)
+	}
+	if w := code.in.Width(); w != loginInputWidth(60) {
+		t.Errorf("the field is %d wide at 60 columns, want %d", w, loginInputWidth(60))
+	}
+	if !strings.Contains(plain(m), "15m left") {
+		t.Errorf("the countdown is cut off at 60 columns:\n%s", plain(m))
+	}
+}
+
 // What is typed straight after w reaches the field before the page comes,
 // since w asks for it by a command. A paste the field sends is answered
 // there: the page never replaces a step awaiting its answer, so the login
@@ -980,6 +1005,9 @@ func TestARefusalNoApprovalCanMendEndsTheFlow(t *testing.T) {
 	for _, no := range []*client.Refusal{
 		{Status: http.StatusBadRequest, Reason: "unfinishable", Message: "account 12 is gone"},
 		{Status: http.StatusNotFound, Message: "no login abc123"},
+		{Status: http.StatusConflict, Message: logins.ErrDamagedBindings.Error() + ": /srv/rota/pending-for.json cannot be read, " +
+			"so whether a login was begun for an account cannot be told (unexpected end of JSON input); " +
+			"remove it and pending.json beside it, then begin the login again"},
 	} {
 		t.Run(strconv.Itoa(no.Status), func(t *testing.T) { loginPageRefused(t, no) })
 	}
@@ -1065,6 +1093,13 @@ func TestTheValueGoesWhereTheAskSays(t *testing.T) {
 	b.FinishLoginFn = func(ctx context.Context, id, code string) (LoginEnd, error) { panic("boom") }
 	if _, err := loginPageSubmit(b, loginPageCode(nil), &loginPageResult{})(context.Background(), "V"); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("a panicking check gives %v", err)
+	}
+
+	// Another 409, an account busy for a moment, counts a try.
+	busy := &client.Refusal{Status: http.StatusConflict, Message: "claude account 1 is busy; try again in a moment"}
+	b.FinishLoginFn = func(ctx context.Context, id, code string) (LoginEnd, error) { return LoginEnd{}, busy }
+	if _, err := loginPageSubmit(b, loginPageCode(nil), &loginPageResult{})(context.Background(), "V"); err != busy {
+		t.Errorf("a busy account's 409 gives %v, want it as it came (a try)", err)
 	}
 
 	// A code with no login to finish goes nowhere: the page ends.

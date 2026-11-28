@@ -24,13 +24,18 @@ import (
 // it is (the profile endpoint refuses it), so it never makes an account: the
 // caller puts it on one already logged in, as that account's long-lived token.
 //
-// The two are told apart by their prefix, which is how Claude Code itself
-// tells them apart: it reads the three characters after "sk-ant-" as "api"
-// for a key and "oat" for an OAuth token. The prefix says which of the two
-// was pasted, and refuses anything else with a sentence; the provider is what
-// says a key is good.
+// Every Anthropic credential starts "sk-ant-", and the characters after it
+// say what kind it is: "oat" an OAuth access token, which is what `claude
+// setup-token` prints, and three kinds that are neither of the two and are
+// refused (claudeRefused). Every other kind is a Console key: "api" for the
+// first of them, and other letters for personal and service-account keys.
+// Claude Code takes any of them in ANTHROPIC_API_KEY and checks only its
+// characters, so rota lists no kinds of key either: the prefix says which of
+// the two was pasted, and refuses the rest, and anything that is not an
+// Anthropic credential, with a sentence; the provider is what says a key is
+// good.
 const (
-	claudeKeyPrefix   = "sk-ant-api"
+	claudeKeyPrefix   = "sk-ant-"
 	claudeSetupPrefix = "sk-ant-oat"
 	// claudeAPIVersion is the API version a key is checked with.
 	claudeAPIVersion = "2023-06-01"
@@ -39,6 +44,17 @@ const (
 	// check fails open, so a short one costs only the check.
 	claudeKeyCheckTime = 5 * time.Second
 )
+
+// claudeRefused are the Anthropic credentials refused by their prefix, each
+// with what is said of it, before they go anywhere: none is a key Claude Code
+// can run on, the API would only refuse it, and a refresh token or a session
+// cookie is a whole claude.ai login, which a check that fails open would
+// otherwise store as a key and hand to every run.
+var claudeRefused = []struct{ prefix, why string }{
+	{"sk-ant-ort", "this is a refresh token, not a key or a setup token"},
+	{"sk-ant-sid", "this is a claude.ai session cookie, not a key or a setup token"},
+	{"sk-ant-admin", "this is an Admin API key, which cannot run Claude Code; use a Console API key"},
+}
 
 // paste takes either credential. A Console API key is checked with one
 // question to the API, which only a 401 or a 403 answers with a refusal. A
@@ -63,9 +79,10 @@ func (claudeProvider) paste(ctx context.Context, s string) (*Token, error, error
 	}, unverified, nil
 }
 
-// pasteLong takes a token from `claude setup-token` alone. A Console API key
-// pasted where one belongs is refused by its prefix, before it goes anywhere:
-// a key is asked about only when somebody meant it as a key.
+// pasteLong takes a token from `claude setup-token` alone: anything that does
+// not start sk-ant-oat is refused, each kind with a sentence that names it. A
+// Console API key pasted where one belongs is refused by its prefix, before
+// it goes anywhere: a key is asked about only when somebody meant it as a key.
 func (claudeProvider) pasteLong(s string) (*Token, error) {
 	key, err := claudeKeyShaped(s)
 	if err != nil {
@@ -79,9 +96,13 @@ func (claudeProvider) pasteLong(s string) (*Token, error) {
 }
 
 // claudeKeyShaped reads the prefix alone: true for a Console API key, false
-// for a token from `claude setup-token`, and a refusal in a sentence for
-// anything that is neither.
+// for a token from `claude setup-token`, and a refusal in a sentence for each
+// of claudeRefused, whatever the case of its kind, for anything that is
+// neither, and for a paste that holds "sk-ant-" twice: two credentials run
+// together, which would go out as one key, or as a setup token carrying the
+// other.
 func claudeKeyShaped(s string) (bool, error) {
+	lower := strings.ToLower(s)
 	switch {
 	case s == "":
 		return false, failf(ErrInvalidRequest, "nothing was pasted; a Claude Console API key starts with %s, "+
@@ -89,11 +110,18 @@ func claudeKeyShaped(s string) (bool, error) {
 	case strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "":
 		return false, failf(ErrInvalidRequest,
 			"a key or a token is letters, digits, - and _ only, and what was pasted has something else in it")
+	case strings.Count(lower, claudeKeyPrefix) > 1:
+		return false, failf(ErrInvalidRequest, "that holds two keys; paste one")
 	case strings.HasPrefix(s, claudeSetupPrefix):
 		return false, nil
 	case !strings.HasPrefix(s, claudeKeyPrefix):
 		return false, failf(ErrInvalidRequest, "a Claude Console API key starts with %s, and a token from "+
 			"`claude setup-token` with %s; what was pasted is neither", claudeKeyPrefix, claudeSetupPrefix)
+	}
+	for _, r := range claudeRefused {
+		if strings.HasPrefix(lower, r.prefix) {
+			return false, failf(ErrInvalidRequest, "%s", r.why)
+		}
 	}
 	return true, nil
 }

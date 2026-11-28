@@ -45,6 +45,7 @@ func openURL(e *env, url string) tea.Cmd {
 	open := e.o.OpenURL
 	return func() tea.Msg {
 		if open == nil {
+			// Defensive: every o is disabled without OpenURL.
 			return toastMsg{Text: "no browser on this machine; copy the link instead", Level: levelWarn}
 		}
 		if err := open(url); err != nil {
@@ -70,7 +71,13 @@ func (m *Model) effect(msg tea.Msg) (tea.Cmd, bool) {
 			done := msg.Done
 			return func() tea.Msg { return done(errors.New("there was nothing to hand the terminal to")) }, true
 		}
-		return tea.Exec(msg.Cmd, msg.Done), true
+		c := msg.Cmd
+		if _, ok := c.(Attached); ok {
+			// An attach shares the input with the TUI over SSH: held here,
+			// in Update, and resumed as the attach's own Run ends.
+			c = heldInput(m.e.o.In, c)
+		}
+		return tea.Exec(c, msg.Done), true
 	case clipboardMsg:
 		return tea.SetClipboard(msg.Text), true
 	case bellMsg:
@@ -197,10 +204,4 @@ func (r *effectsRing) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return string(bytes.Clone(r.buf))
-}
-
-func (r *effectsRing) len() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.buf)
 }

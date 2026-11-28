@@ -29,7 +29,7 @@ var ErrStreamClosed = fmt.Errorf("the event stream was closed: %w", net.ErrClose
 // one at a time with Next. One goroutine reads it; Close and Last may be
 // called from any.
 type EventStream struct {
-	said   string // what the client talks to, for an error
+	said   string // what an error calls the daemon, as the Client does
 	body   io.ReadCloser
 	r      *events.Reader
 	cancel context.CancelFunc

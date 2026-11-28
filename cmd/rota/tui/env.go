@@ -81,22 +81,14 @@ func (e *env) gate(bs ...*key.Binding) {
 	}
 }
 
-// call is a command that runs f under a deadline of d from now, and under
+// callOr is a command that runs f under a deadline of d from now, and under
 // the program's life, and returns what f returns. A d of zero or less sets
-// no deadline but the program's. A failure f cannot answer for itself, a
-// panic or a deadline it ignored, is a levelErr toast and nothing else: a
-// caller that keeps the call marked in flight until its own message comes
-// uses callOr, or that mark never clears.
-func (e *env) call(d time.Duration, f func(ctx context.Context) tea.Msg) tea.Cmd {
-	return e.callOr(d, f, func(err error) tea.Msg {
-		return toastMsg{Text: err.Error(), Level: levelErr}
-	}, nil)
-}
-
-// callOr is call, with failed making the message for a call that panicked,
-// or that had not returned envCallGrace after its context ended. Such a
-// callee is left to finish by itself and what it returns goes nowhere, so
-// a kind of call kept in flight until its answer comes is never stuck there.
+// no deadline but the program's. failed makes the message for a call that
+// panicked, or that had not returned envCallGrace after its context ended,
+// so a caller that keeps the call marked in flight until its own message
+// comes always hears of it. Such a callee is left to finish by itself and
+// what it returns goes nowhere, so a kind of call kept in flight until its
+// answer comes is never stuck there.
 //
 // parked, when not nil, counts the callees of one kind answered for and
 // still running: one more when callOr answers for it, one fewer when it

@@ -182,6 +182,9 @@ func reads(token string) int {
 // ?refresh=stale reads what a listing would, and leaves the rest alone.
 func TestStaleRefreshReadsOnlyWhatIsStale(t *testing.T) {
 	rota.Register(staleMeter{})
+	staleReads.Lock()
+	staleReads.n = map[string]int{}
+	staleReads.Unlock()
 	h := newHarness(t, Options{})
 	st, err := store.Open(h.dir)
 	if err != nil {

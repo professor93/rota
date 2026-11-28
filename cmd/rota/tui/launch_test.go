@@ -129,11 +129,12 @@ func TestEnterRunsTheCLIOnTheTerminal(t *testing.T) {
 	})
 	run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
 	// Update starts nothing: the run is made by the command it returns.
-	if _, cmd := m.Update(press("enter")[0]); cmd == nil || len(x.runs()) != 0 {
+	_, cmd := m.Update(press("enter")[0])
+	if cmd == nil || len(x.runs()) != 0 {
 		t.Fatalf("Update gave %v and made %q", cmd, x.runs())
 	}
 	stale := launchStale(b)
-	_, seen := run(t, m, press("enter")...)
+	_, seen := run(t, m, tea.BatchMsg{cmd})
 	h := launchHandedOff(t, seen)
 	// Natural by default: the run is rota run N and nothing more, made as
 	// Exec made it.
@@ -176,17 +177,21 @@ func TestEnterRunsTheCLIOnTheTerminal(t *testing.T) {
 		t.Errorf("after moving down Exec was asked for %q", got)
 	}
 	// With a daemon running and Attach set, a live account takes the held
-	// path. Until Task 19 that path runs the CLI here, and it does run: a
-	// held path that did nothing would leave ⏎ dead wherever a daemon runs.
+	// path: it is opened in a held session and attached, and nothing runs
+	// here.
 	t.Run("held", func(t *testing.T) {
 		x := launchFake(t, fakecli.Spec{})
-		var attached atomic.Bool
+		var attached atomic.Int32
+		f := &heldFake{end: AttachEnd{Detached: true, Session: "api"}}
 		m, b := accountsModel(t, accountsThree(), func(o *Options) {
 			o.Exec = x.exec
 			o.Daemon = func(context.Context) Daemon { return Daemon{Running: true} }
-			o.Attach = func(context.Context, int, func() (int, int), <-chan struct{}) (Attached, error) {
-				attached.Store(true)
-				return nil, errors.New("not until Task 19")
+			o.Attach = func(_ context.Context, account int, _ func() (int, int), _ <-chan struct{}) (Attached, error) {
+				attached.Add(1)
+				if account != 1 {
+					t.Errorf("Attach was asked for account %d, want 1", account)
+				}
+				return f, nil
 			}
 		})
 		run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
@@ -195,19 +200,19 @@ func TestEnterRunsTheCLIOnTheTerminal(t *testing.T) {
 		}
 		_, seen := run(t, m, press("enter")...)
 		h := launchHandedOff(t, seen)
-		if got := x.runs(); len(got) != 1 || !slices.Equal(got[0], []string{"run", "1"}) {
-			t.Fatalf("Exec was asked for %q, want one run 1", got)
+		if got := x.runs(); len(got) != 0 {
+			t.Fatalf("Exec was asked for %q with a daemon running", got)
 		}
-		if attached.Load() {
-			t.Error("an attach was asked for before Task 19 makes one")
+		if n := attached.Load(); n != 1 || h.Cmd != Attached(f) {
+			t.Fatalf("Attach was asked %d times and %T handed over, want the attach once", n, h.Cmd)
 		}
-		if _, _, err := launchPlay(h); err != nil {
-			t.Fatalf("the run ended %v", err)
+		if err := h.Cmd.Run(); err != nil {
+			t.Fatalf("the attach ended %v", err)
 		}
 		stale := launchStale(b)
 		run(t, m, h.Done(nil))
 		if n := launchStale(b); n != stale+1 {
-			t.Errorf("after the run the stale reads went from %d to %d, want one more", stale, n)
+			t.Errorf("after the attach the stale reads went from %d to %d, want one more", stale, n)
 		}
 	})
 }
@@ -392,17 +397,23 @@ func TestADeadAccountIsNotRun(t *testing.T) {
 	}
 }
 
-func TestWithoutATerminalItSaysSo(t *testing.T) {
-	const want = "no terminal here to hand over; Sessions (a later beta) attaches over SSH"
-	// A toast has the width less two columns: at 80 it is said whole.
-	if w := textWidth(want); w > 78 {
-		t.Fatalf("the toast is %d columns, more than 80 gives it", w)
-	}
+// With neither a terminal to hand over nor a held session to open, ⏎ is
+// not offered: the footer and the help leave it out, and pressing it does
+// nothing, here or with Remote set.
+func TestWithoutATerminalEnterIsNotOffered(t *testing.T) {
 	for _, remote := range []bool{true, false} {
-		t.Run(map[bool]string{true: "over SSH", false: "no Exec"}[remote], func(t *testing.T) {
+		t.Run(map[bool]string{true: "remote", false: "local"}[remote], func(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 			m, b := accountsModel(t, accountsThree(), func(o *Options) { o.Remote = remote })
 			run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
+			for _, k := range accountsOf(m).Keys() {
+				if k.Help().Key == "⏎" {
+					t.Errorf("⏎ is offered with nothing to run it")
+				}
+			}
+			if p := plain(m); strings.Contains(p, "⏎ run") {
+				t.Errorf("the footer offers ⏎:\n%s", p)
+			}
 			stale := launchStale(b)
 			_, seen := run(t, m, press("enter")...)
 			for _, msg := range seen {
@@ -410,14 +421,15 @@ func TestWithoutATerminalItSaysSo(t *testing.T) {
 					t.Errorf("the terminal was handed over with none to hand")
 				}
 			}
-			if got := launchToasts(seen); len(got) != 1 || got[0] != (toastMsg{Text: want, Level: levelWarn}) {
-				t.Errorf("the toasts are %+v, want a warning %q", got, want)
-			}
-			if p := plain(m); !strings.Contains(p, want) {
-				t.Errorf("the screen does not say it:\n%s", p)
+			if got := launchToasts(seen); len(got) != 0 {
+				t.Errorf("⏎ said %+v", got)
 			}
 			if n := launchStale(b); n != stale {
 				t.Errorf("the listing was read again though nothing ran")
+			}
+			// A launch reached all the same calls nothing that is not there.
+			if cmd := accountsOf(m).launchHere(accountsThree()[0]); cmd != nil {
+				t.Errorf("launchHere with no Exec made a command")
 			}
 		})
 	}

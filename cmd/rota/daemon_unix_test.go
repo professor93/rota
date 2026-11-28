@@ -43,6 +43,19 @@ type daemonRig struct {
 	env []string
 	// ssh is where the last start said its daemon serves SSH, if it did.
 	ssh string
+	// own are the processes started for the test that it has seen: each
+	// daemon a start said, each session's holder and CLI. reap kills them by
+	// the identity they had then, whatever the store says by the end.
+	own []rigProc
+}
+
+// rigProc is one process by its pid and its start, as holdwire.Signal
+// checks it.
+type rigProc struct {
+	pid   int
+	start time.Time
+	ticks int64
+	boot  string
 }
 
 func newDaemonRig(t *testing.T) *daemonRig {
@@ -120,7 +133,11 @@ func (r *daemonRig) startWith(cmd *exec.Cmd) (pid int, http string) {
 		r.t.Fatalf("serve start: exit %d\nstdout %q\nstderr %q\nlog:\n%s", code, out, errb, r.log())
 	}
 	pid, _ = strconv.Atoi(m[2])
-	if d, ok := holdwire.RunningDaemon(r.terminals); !ok || d.PID != pid {
+	d, ok := holdwire.RunningDaemon(r.terminals)
+	if ok {
+		r.own = append(r.own, rigProc{d.PID, d.ProcStart, d.ProcStartTicks, d.BootID})
+	}
+	if !ok || d.PID != pid {
 		r.t.Fatalf("serve start said pid %d, and daemon.pid says %+v", pid, d)
 	}
 	r.ssh = m[5]
@@ -147,6 +164,10 @@ func (r *daemonRig) newSession(label string) string {
 	id, _ := doc["id"].(string)
 	if resp.StatusCode != nethttp.StatusCreated || !holdwire.IsID(id) {
 		r.t.Fatalf("POST /v1/terminals over ctl.sock answered %d %v\nlog:\n%s", resp.StatusCode, doc, r.log())
+	}
+	if m := holdwire.Judge(r.terminals, id).Meta; m != nil {
+		r.own = append(r.own, rigProc{m.HolderPID, m.HolderStart, m.HolderStartTicks, m.BootID},
+			rigProc{m.ChildPID, m.ChildStart, 0, m.BootID})
 	}
 	return id
 }
@@ -185,6 +206,9 @@ func (r *daemonRig) session(id string) *rotaclient.Session {
 // each only while it is still the process recorded, and waits for their
 // locks to go: nothing this test started may outlive it.
 func (r *daemonRig) reap() {
+	for _, p := range r.own {
+		_ = holdwire.Signal(p.pid, p.start, p.ticks, p.boot, syscall.SIGKILL)
+	}
 	if d, ok := holdwire.RunningDaemon(r.terminals); ok {
 		_ = holdwire.Signal(d.PID, d.ProcStart, d.ProcStartTicks, d.BootID, syscall.SIGKILL)
 	}
@@ -517,9 +541,12 @@ func TestStopAllAsksFirst(t *testing.T) {
 	}
 	mu.Unlock()
 	rec = holdwire.Judge(r.terminals, id)
-	if rec.State != holdwire.StateEnded || rec.Locked || rec.Meta.Exit == nil || !gone(child) || !gone(holder) {
+	if rec.State != holdwire.StateEnded || rec.Locked || rec.Meta == nil || rec.Meta.Exit == nil || !gone(child) {
 		t.Fatalf("after stop --all the record reads ended: %+v %+v", rec, rec.Meta)
 	}
+	// Letting go of its lock is the last thing the holder does, and its
+	// process ends a moment after: a moment a loaded machine stretches.
+	within(t, "the holder's process goes", 10*time.Second, func() bool { return gone(holder) })
 	if _, ok := holdwire.RunningDaemon(r.terminals); ok {
 		t.Fatal("a daemon still runs after stop --all")
 	}

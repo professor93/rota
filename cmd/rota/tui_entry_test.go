@@ -99,8 +99,8 @@ func TestBareRotaOnATerminalOpensTheTUI(t *testing.T) {
 	if *started != 1 {
 		t.Fatalf("the TUI started %d times; want once", *started)
 	}
-	if got.Backend == nil || got.Exec == nil || got.Daemon == nil {
-		t.Fatalf("the TUI was started without its Backend, Exec or Daemon: %+v", got)
+	if got.Backend == nil || got.Exec == nil || got.Daemon == nil || got.Attach == nil {
+		t.Fatalf("the TUI was started without its Backend, Exec, Daemon or Attach: %+v", got)
 	}
 	if got.Remote || got.Resize != nil || got.Cols != 0 || got.Rows != 0 {
 		t.Fatalf("a local TUI was started as one over SSH: %+v", got)
@@ -365,14 +365,14 @@ func TestAHangUpEndsTheTUIAsQuittingDoes(t *testing.T) {
 			if code != 130 || out != "" || errs != "" {
 				t.Fatalf("%v: %d %q %q", sig, code, out, errs)
 			}
-			if !slices.Equal(f.sigs, interruptSignals()) || f.released.Load() != 1 {
-				t.Fatalf("asked for %v, let go %d times; want %v once", f.sigs, f.released.Load(), interruptSignals())
+			if !slices.Equal(f.sigs, interrupts()) || f.released.Load() != 1 {
+				t.Fatalf("asked for %v, let go %d times; want %v once", f.sigs, f.released.Load(), interrupts())
 			}
 		})
 	}
 	if runtime.GOOS != "windows" {
 		for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM, os.Interrupt} {
-			if !slices.Contains(interruptSignals(), sig) && !signal.Ignored(sig) {
+			if !slices.Contains(interrupts(), sig) && !signal.Ignored(sig) {
 				t.Fatalf("%v is not taken", sig)
 			}
 		}
@@ -469,7 +469,7 @@ func TestQuittingWaitsForARefreshToBeSaved(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		t.Fatal("quitting never ended")
 	}
-	if got := said.String(); got != "rota: waiting for what the TUI started to finish, a refresh being saved among it\n" {
+	if got := said.String(); got != "rota: waiting for what the TUI started to finish, such as a refresh being saved\n" {
 		t.Fatalf("quitting said %q", got)
 	}
 	if got := readAccounts(t, home).Accounts[0].Token.Access; got != "NEW-1" {
@@ -509,8 +509,8 @@ func TestAPanicInTheTUIStillStopsItsServer(t *testing.T) {
 	}
 }
 
-// Quitting waits for what the in-process server still has under way, a
-// refresh being saved among it. A quick quit says nothing; one that waits
+// Quitting waits for what the in-process server still has under way, such
+// as a refresh being saved. A quick quit says nothing; one that waits
 // past quitSayAfter says so once, while it is still waiting.
 func TestQuittingSaysOnceWhatItWaitsFor(t *testing.T) {
 	var quick bytes.Buffer
@@ -535,13 +535,13 @@ func TestQuittingSaysOnceWhatItWaitsFor(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond) // past a second quitSayAfter
 	q.done()
-	if got := said.String(); got != "rota: waiting for what the TUI started to finish, a refresh being saved among it\n" {
+	if got := said.String(); got != "rota: waiting for what the TUI started to finish, such as a refresh being saved\n" {
 		t.Fatalf("a slow quit said %q", got)
 	}
 	// Once done, nothing more is said, nor is a count begun.
 	q.begin()
 	time.Sleep(50 * time.Millisecond)
-	if got := said.String(); got != "rota: waiting for what the TUI started to finish, a refresh being saved among it\n" {
+	if got := said.String(); got != "rota: waiting for what the TUI started to finish, such as a refresh being saved\n" {
 		t.Fatalf("after done it said %q", got)
 	}
 }
@@ -582,7 +582,7 @@ func TestQuittingCountsTheWaitFromTheProgramsEnd(t *testing.T) {
 	if err := (&cli{out: io.Discard, err: said, in: strings.NewReader("")}).openTUI(); err != nil {
 		t.Fatalf("openTUI: %v", err)
 	}
-	if got := said.String(); got != "rota: waiting for what the TUI started to finish, a refresh being saved among it\n" {
+	if got := said.String(); got != "rota: waiting for what the TUI started to finish, such as a refresh being saved\n" {
 		t.Fatalf("a slow leave said %q", got)
 	}
 }

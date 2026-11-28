@@ -98,12 +98,12 @@ func TestADeadAccountAtStartSendsNothing(t *testing.T) {
 func TestAHostileFolderIsDrawnCleanAndSentAsTyped(t *testing.T) {
 	f := &fakeSessions{Def: Defaults{Cwd: "/home/me"}, CreateFn: sessionsNewStarts}
 	list := sessionsNewListing()
-	list.Accounts[0].Cwd = "/home/‮evil\x1b]0;pwn\x07\x1b[2J/x\tz"
+	list.Accounts[0].Cwd = "/home/\u202eevil\x1b]0;pwn\x07\x1b[2J/x\tz"
 	h := sessionsNewOpen(t, f, list, nil)
 	clean := func(when string) {
 		t.Helper()
 		v := h.o.View(200, 60)
-		for _, bad := range []string{"‮", "\x1b]", "\x1b[2J", "\x07", "\t"} {
+		for _, bad := range []string{"\u202e", "\x1b]", "\x1b[2J", "\x07", "\t"} {
 			if strings.Contains(v, bad) {
 				t.Errorf("%s the view holds %q", when, bad)
 			}

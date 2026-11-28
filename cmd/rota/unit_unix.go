@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/professor93/rota/internal/holdwire"
@@ -15,7 +16,8 @@ import (
 // installDaemon is `rota serve install`: the store, by absolute path, gets a
 // unit that runs `rota serve start --foreground` from the path this rota was
 // started by — links kept, so an upgrade that moves one on is followed —
-// with this environment's PATH and CLAUDE_CONFIG_DIR. A daemon running with
+// with this environment's PATH, CLAUDE_CONFIG_DIR and proxy and CA
+// variables (carriedVars), the unit then readable by its owner alone. A daemon running with
 // no unit of this store's installed was started by hand, and is not taken
 // over. With one installed, it is rewritten and restarted, which is how an
 // install takes up a new binary or PATH; a daemon running then, the unit's
@@ -62,7 +64,8 @@ func (c *cli) installDaemon() error {
 		}
 		stopped = true
 	}
-	if written, err := writeUnit(exe, home, unitEnv(), again); err != nil {
+	env := unitEnv()
+	if written, err := writeUnit(exe, home, env, again); err != nil {
 		if written != "" {
 			err = fmt.Errorf("%s is written, but %w; rota serve uninstall takes it away", oneLine(written), err)
 		}
@@ -75,6 +78,9 @@ func (c *cli) installDaemon() error {
 		fmt.Fprintf(c.out, "rota daemon reinstalled for %s and restarted: %s\n", oneLine(home), oneLine(path))
 	} else {
 		fmt.Fprintf(c.out, "rota daemon installed for %s: %s\n", oneLine(home), oneLine(path))
+	}
+	if names := carriedNames(env); len(names) > 0 {
+		fmt.Fprintf(c.out, "carried from this environment into the unit, which only you can read: %s\n", strings.Join(names, ", "))
 	}
 	if hint := lingerHint(); hint != "" {
 		fmt.Fprintln(c.err, hint)
@@ -89,7 +95,8 @@ func (c *cli) installDaemon() error {
 //
 // When the supervisor cannot be asked, removeUnit decides what is safe; what
 // it says names the supervisor's complaint, and whether the daemon was
-// stopped or is running still, and never says it is gone when it is not.
+// stopped, is running still or may be started again, and never says the
+// unit is gone when it is not.
 func (c *cli) uninstallDaemon() error {
 	home, terminals, err := daemonStore()
 	if err != nil {
@@ -114,13 +121,23 @@ func (c *cli) uninstallDaemon() error {
 	}
 	var kept unitKept
 	switch {
+	case errors.As(err, &kept) && kept.restart != "":
+		who := "no rota daemon is running"
+		switch {
+		case kept.stopped:
+			who = fmt.Sprintf("the rota daemon%s was stopped as rota serve stop stops one, and %s %s running", pidOf(kept.daemon), sessionsN(n), verb)
+		case kept.daemon != nil:
+			who = "the rota daemon" + pidOf(kept.daemon) + " is no longer running"
+		}
+		return fmt.Errorf("%w; %s, but %s, so %s is kept: %s; %s",
+			kept.supervisor, who, kept.restart, oneLine(path), keptWhy, againFrom(kept.supervisor))
 	case errors.As(err, &kept):
 		who := "a rota daemon"
 		if kept.daemon != nil {
 			who = "the rota daemon" + pidOf(kept.daemon)
 		}
-		return fmt.Errorf("%w; %s is still running and could not be stopped (%s), so %s is kept: %s; run rota serve uninstall again from %s",
-			kept.supervisor, who, oneLine(kept.why.Error()), oneLine(path), keptWhy, keptFrom)
+		return fmt.Errorf("%w; %s is still running and could not be stopped (%s), so %s is kept: %s; %s",
+			kept.supervisor, who, oneLine(kept.why.Error()), oneLine(path), keptWhy, againFrom(kept.supervisor))
 	case err != nil:
 		_, lerr := os.Lstat(path)
 		removed := errors.Is(lerr, fs.ErrNotExist)
@@ -205,15 +222,24 @@ type daemonFate struct {
 // it is gone, while the unit is still loaded as it was written: it lets go
 // of the store before it has finished serving, and a reload by anybody in
 // between would catch it on its way out. One started by hand is stopped
-// too: without the supervisor the two cannot be told apart. The supervisor
-// is then not asked to reload; it forgets the stopped unit at its next
-// reload. With no daemon running there is nothing to end and nothing to
-// wait for.
+// too, as one the unit started is. The supervisor is then not asked to
+// reload; it forgets the stopped unit at its next reload.
+//
+// With no daemon of the unit's running — none to begin with, one that went
+// on its own before it was signalled, or one started by hand, which
+// daemonUnderUnit tells apart — there may be one to come: systemd starts
+// the unit again a few seconds after its daemon fails, from the unit as it
+// has it loaded, and only systemd can say whether it is about to; stopping
+// a daemon started by hand cancels no such restart. So the file goes only
+// when restartMayCome says no supervisor could; nobody is asked to reload,
+// since nobody would hear. While the unit's own daemon runs, no restart is
+// pending.
 //
 // A daemon that cannot be stopped, or whose process outlives
-// daemonExitWait, keeps the unit's file, and its link, where they are: the
-// error is a unitKept. Otherwise what became of a daemon that was running
-// is returned, with whatever went wrong.
+// daemonExitWait, or one the supervisor may yet start, keeps the unit's
+// file, and its link, where they are: the error is a unitKept. Otherwise
+// what became of a daemon that was running is returned, with whatever went
+// wrong.
 func removeUnit(home, terminals string) (*daemonFate, error) {
 	serr := stopUnit(home)
 	if serr == nil {
@@ -221,8 +247,13 @@ func removeUnit(home, terminals string) (*daemonFate, error) {
 	}
 	seen, ok := daemonOf(terminals)
 	if !ok {
-		return nil, errors.Join(serr, deleteUnit(home, true))
+		if why := restartMayCome(); why != "" {
+			return nil, unitKept{supervisor: serr, restart: why}
+		}
+		return nil, errors.Join(serr, deleteUnit(home, false))
 	}
+	// Asked before the signal: once the daemon has gone, so has its cgroup.
+	under := daemonUnderUnit(home, seen.PID)
 	signalled, err := signalTheDaemon(terminals)
 	var unnamed unnamedDaemon
 	switch {
@@ -234,24 +265,45 @@ func removeUnit(home, terminals string) (*daemonFate, error) {
 	d := seen
 	if signalled != nil {
 		d = signalled
+	} else if why := restartMayCome(); why != "" {
+		return nil, unitKept{supervisor: serr, daemon: seen, restart: why}
 	}
 	if !daemonExited(d, daemonExitWait) {
 		return nil, unitKept{supervisor: serr, daemon: d,
 			why: fmt.Errorf("it let go of the store but has not exited within %s", daemonExitWait)}
 	}
+	if signalled != nil && (!under || signalled.PID != seen.PID) {
+		if why := restartMayCome(); why != "" {
+			return nil, unitKept{supervisor: serr, daemon: d, stopped: true, restart: why}
+		}
+	}
 	return &daemonFate{daemon: d, signalled: signalled != nil}, errors.Join(serr, deleteUnit(home, false))
 }
 
 // unitKept is a unit whose file uninstall kept, because the supervisor
-// could not be asked to stop it and its daemon could not be stopped either.
-// daemon is nil for one daemon.pid names no process for.
+// could not be asked to stop it and either its daemon could not be stopped,
+// for why, or none of the unit's is running and the supervisor may start
+// one again, for restart. daemon is nil for one daemon.pid names no process
+// for, and, with restart, for none running to begin with; with restart it
+// is one that went on its own, or, stopped, one uninstall stopped that was
+// not the unit's.
 type unitKept struct {
 	supervisor, why error
 	daemon          *holdwire.Daemon
+	restart         string
+	stopped         bool
 }
 
 func (k unitKept) Error() string {
+	if k.restart != "" {
+		return fmt.Sprintf("%v; no daemon of the unit's is running, but %s", k.supervisor, k.restart)
+	}
 	return fmt.Sprintf("%v; the rota daemon could not be stopped: %v", k.supervisor, k.why)
 }
 
-func (k unitKept) Unwrap() []error { return []error{k.supervisor, k.why} }
+func (k unitKept) Unwrap() []error {
+	if k.why == nil {
+		return []error{k.supervisor}
+	}
+	return []error{k.supervisor, k.why}
+}
