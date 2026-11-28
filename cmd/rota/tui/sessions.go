@@ -131,6 +131,8 @@ type sessionsTab struct {
 	top       int
 	listWidth int
 	drawn     []string
+	// act is what the actions keep between messages (sessions_act.go).
+	act sessionsAct
 }
 
 func newSessions(e *env) tab {

@@ -87,7 +87,7 @@ func (t *sessionsTab) arm() {
 	k.Watch.SetEnabled(live)
 	k.Resume.SetEnabled(ctl && (stopped && r.S.Resumable || conv))
 	k.Stop.SetEnabled(ctl && live)
-	k.Forget.SetEnabled(ctl && stopped)
+	k.Forget.SetEnabled(ctl && stopped && r.S.State != "resuming")
 	k.Move.SetEnabled(ctl && ok && sessionsMoves(r))
 	k.Copy.SetEnabled(ok && r.S != nil && sessionsFolder(*r.S) != "")
 	if t.e.o.Sessions == nil {

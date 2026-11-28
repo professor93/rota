@@ -294,7 +294,7 @@ func sessionsWords(th Theme, r sessRow) ([]string, lipgloss.Style) {
 	switch {
 	case !sessionsLive(s):
 		switch s.State {
-		case "interrupted", "broken":
+		case "interrupted", "broken", "resuming":
 			return []string{s.State}, th.Faint
 		}
 		if s.Exit != nil {
@@ -408,13 +408,15 @@ func (t *sessionsTab) details(r sessRow, width int) []string {
 			end = "interrupted: its holder went away"
 		case s.State == "broken":
 			end = "broken: its record cannot be read"
+		case s.State == "resuming":
+			end = "resuming"
 		case s.Exit != nil:
 			end = "ended, exit " + strconv.Itoa(*s.Exit)
 		}
 		switch {
 		case s.Resumable && t.e.control():
 			end += " · r resumes it"
-		case !s.Resumable:
+		case !s.Resumable && s.State != "resuming":
 			end += " · " + sessionsWhyNot(s)
 		}
 		add(th.Faint, end)
