@@ -41,6 +41,11 @@ func takeRemoteControl(args []string) ([]string, remoteAsk, error) {
 				if value = strings.TrimSpace(value); value == "" {
 					return nil, ask, usageErr("--remote-control= needs a name after the equals sign, or none at all")
 				}
+				// The daemon's rule for a name, refused here in its words
+				// before anything is readied or asked of the daemon.
+				if err := holdwire.CheckRemoteName(value); err != nil {
+					return nil, ask, usageErr("%v", err)
+				}
 				ask.name = value
 			}
 			continue
@@ -128,9 +133,8 @@ func (c *cli) remoteControl(s *store.Store, a *rota.Account, ask remoteAsk) ([]s
 	if err != nil {
 		return nil, err
 	}
-	// Last, so nothing in the arguments before it can be read as its name.
-	if ask.name != "" {
-		return []string{"--remote-control", ask.name}, nil
-	}
-	return []string{"--remote-control"}, nil
+	// Last, and with a name in the flag's own word, as the daemon hands it
+	// over: nothing before it can be read as its name, and its name is
+	// never read as a flag.
+	return []string{holdwire.RemoteControlArg(ask.name)}, nil
 }

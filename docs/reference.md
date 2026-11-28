@@ -329,7 +329,7 @@ login, and anything after the id is passed to it (`--region mainland-cn`, say).
 | `--detach` | hand the CLI to a session this store's daemon holds instead of to this terminal, and return; the CLI's arguments after `--` or `-i`, and no prompt. The daemon reads those arguments for Remote Control, which `--` alone does not: one that asks for it turns the account's setting on for good first — see *[The daemon](#the-daemon)* and *[Remote Control](#remote-control)* |
 | `--attach <session>` | this terminal on a held session, by its name, label, folder or id, as `rota send` finds one: what it shows, and what you type goes to it; `Ctrl-\` then `d` leaves it running. The line it ends with is text, `--json` or not. Linux and macOS |
 | `--label <name>` | what to call that shared terminal, or that held session, in the listing |
-| `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first — see *Remote Control* |
+| `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control character or a line break, or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break* — see *Remote Control* |
 | `--` | everything after it belongs to the vendor CLI, untouched |
 
 **`rota send <run-or-session> [text]`** — into a run started with `--input`, or, with no run of that id, into a held session named by its id, the start of one, or its name (see *Sending into a held session* in *[The daemon](#the-daemon)*).

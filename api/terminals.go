@@ -17,8 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/internal/proc"
@@ -111,29 +109,14 @@ func (rc *remoteControl) UnmarshalJSON(raw []byte) error {
 		return nil
 	case string:
 		if name := strings.TrimSpace(v); name != "" {
-			if !remoteNameOK(name) {
-				return errors.New(remoteName)
+			if err := holdwire.CheckRemoteName(name); err != nil {
+				return err
 			}
 			*rc = remoteControl{on: true, name: name}
 			return nil
 		}
 	}
 	return errors.New("remote_control is true, false, or the name to give the session")
-}
-
-// remoteNameMax is the longest name remote_control takes, in characters.
-const remoteNameMax = 64
-
-// remoteNameOK says whether name may be the session's name in Remote
-// Control, from anybody: a name Claude Code could read as a flag of its own,
-// or one holding a line break or another control character, is no name. It
-// is handed over as one word as well (argsFor), but is refused here first,
-// so what reaches the CLI is never a flag in a name's place.
-func remoteNameOK(name string) bool {
-	if strings.HasPrefix(name, "-") || utf8.RuneCountInString(name) > remoteNameMax || !utf8.ValidString(name) {
-		return false
-	}
-	return !strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // The refusals this file answers with, as constants because they are part of
@@ -146,9 +129,6 @@ const (
 	envEmpty     = "env is empty, which would start the session with no PATH; leave it out for the daemon's own"
 	remoteLocal  = "remote_control is taken only over the control socket"
 	remoteShell  = "remote_control is Claude Code's, and a shell runs no account"
-	// remoteName is a remote_control name that could be read as something
-	// else than a name.
-	remoteName = "remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break"
 	// remoteArgsLocal and settingsLocal are for a claude account's
 	// arguments, a terminal's or a run's: ones that ask for Remote Control
 	// themselves, and a --settings rota cannot read, which might.
@@ -859,15 +839,9 @@ func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req 
 		}
 	}
 	if rc.on {
-		// A name goes in the flag's own word, --remote-control=<name>, which
-		// Claude Code reads as the flag's value whatever it is; as a word of
-		// its own it would be read as a flag of its own when it starts with
-		// "-" (remoteNameOK refuses that too).
-		if rc.name != "" {
-			args = append(args, "--remote-control="+rc.name)
-		} else {
-			args = append(args, "--remote-control")
-		}
+		// A name goes in the flag's own word (holdwire.RemoteControlArg),
+		// having passed holdwire.CheckRemoteName as it was read.
+		args = append(args, holdwire.RemoteControlArg(rc.name))
 	}
 	if rota.Flavor(a.Provider) != "claude" || a.RemoteControl {
 		return args, args, nil, s.terminalsBring(st, a, req)
