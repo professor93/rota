@@ -55,7 +55,8 @@ type Options struct {
 	// Attach opens a held session on account and attaches it to the
 	// terminal: the command to hand the terminal to. Nil: an account's CLI
 	// runs directly through Exec. ⏎ calls it when a daemon runs, or over
-	// SSH, off the Update; ctx is the program's. Its error is said as it
+	// SSH, off the Update; ctx is the program's, and a session made once it
+	// has ended is to be stopped, not handed back. Its error is said as it
 	// is, in a toast, so a refusal is the daemon's own sentence; one that
 	// is ErrNoDaemon has the CLI run through Exec instead, as with no
 	// daemon.

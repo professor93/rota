@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"charm.land/bubbles/v2/key"
@@ -82,8 +83,11 @@ type accountsTab struct {
 	// launching says a ⏎ is out (launch.go): its CLI or its attach has not
 	// yet given the terminal back, or said why there is none. Another ⏎,
 	// on any account, is not taken until then, so two read together open
-	// one session or run one CLI.
-	launching bool
+	// one session or run one CLI; the first such ⏎ is told so (waitSaid).
+	// opening is the account a held session is being opened on, 0 for a
+	// run here, which quitting meanwhile ends (Busy).
+	launching, waitSaid bool
+	opening, launchID   int
 }
 
 func newAccounts(e *env) tab {
@@ -100,9 +104,17 @@ func newAccounts(e *env) tab {
 	}}
 }
 
-func (a *accountsTab) Title() string             { return "Accounts" }
-func (a *accountsTab) Typing() bool              { return false }
-func (a *accountsTab) Busy() string              { return "" }
+func (a *accountsTab) Title() string { return "Accounts" }
+func (a *accountsTab) Typing() bool  { return false }
+
+// Busy names the held session ⏎ is opening, which quitting meanwhile stops
+// as soon as it is made, so nobody is left a session they never saw.
+func (a *accountsTab) Busy() string {
+	if a.opening != 0 {
+		return fmt.Sprintf("the session being opened on account %d", a.opening)
+	}
+	return ""
+}
 func (a *accountsTab) Leave(ctx context.Context) {}
 
 func (a *accountsTab) Update(msg tea.Msg) (tab, tea.Cmd) {
@@ -110,7 +122,7 @@ func (a *accountsTab) Update(msg tea.Msg) (tab, tea.Cmd) {
 	case accountsActAnswer:
 		return a, a.answered(msg)
 	case launchedMsg:
-		a.launching = false
+		a.launching, a.waitSaid, a.opening, a.launchID = false, false, 0, 0
 	case listingMsg:
 		if msg.Err == nil {
 			return a, a.listed(msg.Listing.Accounts)
@@ -261,7 +273,7 @@ func (a *accountsTab) key(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, k.Run):
 		if a.launching {
-			return nil
+			return a.launchWaits()
 		}
 		return a.do.launch(a, acct)
 	case key.Matches(msg, k.MoveUp):

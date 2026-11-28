@@ -346,6 +346,14 @@ func localAttach(terminals string) func(ctx context.Context, account int, size f
 		if err != nil {
 			return nil, err
 		}
+		// Create takes no context and can wait on a holder for a minute: a
+		// TUI quit meanwhile would leave a session nobody saw, so it is
+		// stopped. A process that has gone by then cannot, and leaves it
+		// held and listed, as --detach does.
+		if err := ctx.Err(); err != nil {
+			_ = cl.Stop(s.ID)
+			return nil, err
+		}
 		inside, err := heldSessionOf(os.Getpid(), terminals)
 		if err != nil {
 			inside = ""
@@ -377,8 +385,10 @@ func heldSize(size func() (cols, rows int)) (cols, rows uint16) {
 // last line, which names the session and how to come back.
 type tuiAttach struct{ *attach.Cmd }
 
-func (x tuiAttach) Ended() tui.AttachEnd {
-	r := x.Result()
+func (x tuiAttach) Ended() tui.AttachEnd { return attachEnd(x.Result()) }
+
+// attachEnd is r in the TUI's words.
+func attachEnd(r attach.Result) tui.AttachEnd {
 	end := tui.AttachEnd{Session: attach.OneLine(r.Session.Name)}
 	if end.Session == "" {
 		end.Session = attach.OneLine(r.Session.ID)

@@ -59,8 +59,11 @@ func (a *accountsTab) launch(acct wire.Account) tea.Cmd {
 func (a *accountsTab) launchHeld(acct wire.Account) tea.Cmd {
 	open, ctx, start, id := a.e.o.Attach, a.e.ctx, a.e.o.Exec, acct.ID
 	size, resized, release := a.e.window()
-	a.launching = true
-	return func() tea.Msg {
+	a.launching, a.opening, a.launchID = true, id, id
+	// The daemon may take a while to start the session: say it is under
+	// way, since ⏎ is not taken again meanwhile.
+	said := toast(levelInfo, "opening a session on account %d…", id)
+	return tea.Batch(said, func() tea.Msg {
 		x, err, failed := launchOpen(func() (Attached, error) { return open(ctx, id, size, resized) })
 		switch {
 		case failed != nil:
@@ -80,7 +83,20 @@ func (a *accountsTab) launchHeld(acct wire.Account) tea.Cmd {
 			release()
 			return heldEnded(x, err)
 		}}
+	})
+}
+
+// launchWaits is a ⏎ while one is out: not taken, and said once, so a
+// person pressing it again knows why nothing happens.
+func (a *accountsTab) launchWaits() tea.Cmd {
+	if a.waitSaid {
+		return nil
 	}
+	a.waitSaid = true
+	if a.opening != 0 {
+		return toast(levelInfo, "the session on account %d is still opening; ⏎ waits until it is back", a.opening)
+	}
+	return toast(levelInfo, "rota run %d is starting; ⏎ waits until it is back", a.launchID)
 }
 
 // launchOpen calls open, and says in failed what it panicked with, if it
@@ -136,7 +152,7 @@ func (a *accountsTab) launchHere(acct wire.Account) tea.Cmd {
 		return toast(levelWarn, "no terminal here to hand over; Sessions (a later beta) attaches over SSH")
 	}
 	id := acct.ID
-	a.launching = true
+	a.launching, a.launchID = true, id
 	return func() tea.Msg { return runHere(start, id) }
 }
 

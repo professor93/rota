@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"unsafe"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/professor93/rota/internal/fakecli"
@@ -143,6 +145,9 @@ func TestEnterOpensAHeldSessionWhenADaemonRuns(t *testing.T) {
 			}
 			_, seen := run(t, m, tea.BatchMsg{cmd})
 			hand := launchHandedOff(t, seen)
+			if got, want := launchToasts(seen), (toastMsg{Text: "opening a session on account 2…", Level: levelInfo}); len(got) != 1 || got[0] != want {
+				t.Errorf("as it opened the toasts were %+v, want %+v", got, want)
+			}
 			if got := h.calls(); len(got) != 1 || got[0] != (heldAsk{account: 2, cols: 100, rows: 30, resized: true}) {
 				t.Fatalf("Attach was asked %+v, want account 2 at 100x30 once", got)
 			}
@@ -198,8 +203,8 @@ func TestABusyAccountNamesItsSession(t *testing.T) {
 			t.Errorf("a refused attach was handed the terminal")
 		}
 	}
-	want := toastMsg{Text: busy, Level: levelErr}
-	if got := launchToasts(seen); len(got) != 1 || got[0] != want {
+	want := []toastMsg{{Text: "opening a session on account 1…", Level: levelInfo}, {Text: busy, Level: levelErr}}
+	if got := heldSorted(launchToasts(seen)); !slices.Equal(got, want) {
 		t.Errorf("the toasts are %+v, want %+v", got, want)
 	}
 	if p := plain(m); !strings.Contains(p, "held by session api") {
@@ -233,8 +238,8 @@ func TestADaemonGoneRunsTheCLIHere(t *testing.T) {
 	if got := x.runs(); len(got) != 1 || !slices.Equal(got[0], []string{"run", "1"}) {
 		t.Fatalf("Exec was asked for %q, want one run 1", got)
 	}
-	if got := launchToasts(seen); len(got) != 0 {
-		t.Errorf("the toasts are %+v", got)
+	if got := launchToasts(seen); len(got) != 1 || got[0].Text != "opening a session on account 1…" {
+		t.Errorf("the toasts are %+v, want only the opening", got)
 	}
 	if heldWatchers(m) != 0 {
 		t.Errorf("the window is still watched for an attach that never began")
@@ -270,8 +275,8 @@ func TestAnAttachThatGivesNothingSaysSo(t *testing.T) {
 					t.Errorf("nothing was handed the terminal")
 				}
 			}
-			if got := launchToasts(seen); len(got) != 1 || got[0] != (toastMsg{Text: c.want, Level: levelErr}) {
-				t.Errorf("the toasts are %+v, want an error %q", got, c.want)
+			if got := heldSorted(launchToasts(seen)); len(got) != 2 || got[1] != (toastMsg{Text: c.want, Level: levelErr}) {
+				t.Errorf("the toasts are %+v, want the opening and an error %q", got, c.want)
 			}
 			if len(x.runs()) != 0 {
 				t.Errorf("the CLI ran here")
@@ -358,9 +363,46 @@ func (p *heldPump) calls() []string {
 	return slices.Clone(p.said)
 }
 
+// heldExecOf is the command a Bubble Tea program would run for cmd, as
+// Update returned it: the ExecCommand inside the tea.Exec message it gives,
+// which Bubble Tea keeps in an unexported field, read here as it is.
+func heldExecOf(t *testing.T, cmd tea.Cmd) tea.ExecCommand {
+	t.Helper()
+	var found []tea.ExecCommand
+	var walk func(msg tea.Msg)
+	walk = func(msg tea.Msg) {
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				if c != nil {
+					walk(c())
+				}
+			}
+			return
+		}
+		v := reflect.ValueOf(msg)
+		if !v.IsValid() || v.Kind() != reflect.Struct || v.Type().String() != "tea.execMsg" {
+			return
+		}
+		cp := reflect.New(v.Type()).Elem()
+		cp.Set(v)
+		f := cp.FieldByName("cmd")
+		found = append(found, reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface().(tea.ExecCommand))
+	}
+	walk(cmd())
+	if len(found) != 1 {
+		t.Fatalf("the command gave %d tea.Exec, want 1", len(found))
+	}
+	return found[0]
+}
+
+// heldWriter is a screen an attach is handed, told apart by its name.
+type heldWriter struct{ io.Writer }
+
 // Over SSH the TUI and an attach take turns at one pump: it is held in
 // Update as the attach is handed the terminal, and resumed at the end of
-// the attach's own Run, never before.
+// the attach's own Run, never before. What Bubble Tea is given to run is
+// what Update returned, so one handed the attach unwrapped, whose pump is
+// then never resumed and leaves the TUI deaf, fails here.
 func TestAnAttachHoldsTheInputItShares(t *testing.T) {
 	pump := &heldPump{Reader: strings.NewReader("")}
 	f := &heldFake{end: AttachEnd{Detached: true, Session: "api"}}
@@ -374,26 +416,151 @@ func TestAnAttachHoldsTheInputItShares(t *testing.T) {
 	if got := pump.calls(); !slices.Equal(got, []string{"hold"}) {
 		t.Fatalf("Update left the pump %q, want held", got)
 	}
-	c := heldInput(pump, f)
+	c := heldExecOf(t, cmd)
+	// As Bubble Tea's exec does: its input, its screen, then Run.
+	screen := &heldWriter{io.Discard}
 	c.SetStdin(pump)
+	c.SetStdout(screen)
 	if err := c.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if got := pump.calls(); !slices.Equal(got, []string{"hold", "hold", "run", "resume"}) {
+	if got := pump.calls(); !slices.Equal(got, []string{"hold", "run", "resume"}) {
 		t.Errorf("the pump was %q, want held, run, then resumed", got)
 	}
 	if f.in != io.Reader(pump) {
 		t.Errorf("the attach was given %T as its input, not the pump", f.in)
 	}
+	// A panic in the attach still resumes the pump.
+	pump.said = nil
+	g := &heldFake{onRun: func() { panic("boom") }}
+	_, cmd = m.Update(handOffMsg{Cmd: g, Done: done})
+	func() {
+		defer func() { _ = recover() }()
+		_ = heldExecOf(t, cmd).Run()
+	}()
+	if got := pump.calls(); !slices.Equal(got, []string{"hold", "resume"}) {
+		t.Errorf("an attach that panicked left the pump %q, want held then resumed", got)
+	}
 	// Nothing but an attach holds it: a command that reads stdin would
 	// read an input held from it.
 	pump.said = nil
-	m.Update(handOffMsg{Cmd: &tailed{}, Done: done})
+	tl := &tailed{}
+	_, cmd = m.Update(handOffMsg{Cmd: tl, Done: done})
 	if got := pump.calls(); len(got) != 0 {
 		t.Errorf("a command not an attach did %q to the pump", got)
 	}
-	// And an In that cannot be held is handed over as it is.
-	if c := heldInput(strings.NewReader(""), f); c != tea.ExecCommand(f) {
-		t.Errorf("an attach over a plain reader was wrapped: %T", c)
+	if c := heldExecOf(t, cmd); c != tea.ExecCommand(tl) {
+		t.Errorf("a command not an attach was handed over as %T", c)
 	}
+	// And over an In that cannot be held the attach is handed over as it is.
+	m2, _ := accountsModel(t, accountsThree(), func(o *Options) { o.In = strings.NewReader("") })
+	_, cmd = m2.Update(handOffMsg{Cmd: f, Done: done})
+	if c := heldExecOf(t, cmd); c != tea.ExecCommand(f) {
+		t.Errorf("an attach over a plain reader was handed over as %T", c)
+	}
+}
+
+// heldScreen records the screen an attach is handed.
+type heldScreen struct {
+	heldFake
+	out io.Writer
+}
+
+func (s *heldScreen) SetStdout(w io.Writer) { s.out = w }
+
+// The wrapper that resumes the pump hands the attach its screen exactly as
+// Bubble Tea gives it: over SSH the attach takes its own channel back from
+// what the TUI writes through.
+func TestAHeldAttachGetsItsScreenAsGiven(t *testing.T) {
+	pump := &heldPump{Reader: strings.NewReader("")}
+	s := &heldScreen{}
+	m, _ := accountsModel(t, accountsThree(), func(o *Options) { o.In = pump })
+	_, cmd := m.Update(handOffMsg{Cmd: s, Done: func(error) tea.Msg { return nil }})
+	c := heldExecOf(t, cmd)
+	w := &heldWriter{io.Discard}
+	c.SetStdout(w)
+	if s.out != io.Writer(w) {
+		t.Errorf("the attach was handed %T as its screen, not what was given", s.out)
+	}
+	_ = c.Run()
+}
+
+// heldSorted is toasts with "opening…" first, then the rest as they came.
+func heldSorted(toasts []toastMsg) []toastMsg {
+	out := slices.Clone(toasts)
+	slices.SortStableFunc(out, func(a, b toastMsg) int {
+		ao, bo := strings.HasPrefix(a.Text, "opening "), strings.HasPrefix(b.Text, "opening ")
+		switch {
+		case ao && !bo:
+			return -1
+		case bo && !ao:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// While a held session is being opened, a further ⏎ waits and is told so
+// once, and quitting names the session it would stop.
+func TestOpeningASessionSaysSo(t *testing.T) {
+	gate := make(chan struct{})
+	f := &heldFake{end: AttachEnd{Detached: true, Session: "api"}}
+	h := &heldAttach{answer: func(int) (Attached, error) { <-gate; return f, nil }}
+	m, _, _ := heldModel(t, h)
+	_, seen := run(t, m, press("enter", "enter", "enter")...)
+	wait := toastMsg{Text: "the session on account 1 is still opening; ⏎ waits until it is back", Level: levelInfo}
+	// The opening toast and the wait come from commands running side by
+	// side: in either order, each once.
+	want := []toastMsg{{Text: "opening a session on account 1…", Level: levelInfo}, wait}
+	if got := heldSorted(launchToasts(seen)); !slices.Equal(got, want) {
+		t.Errorf("⏎⏎⏎ said %+v, want %+v", got, want)
+	}
+	if p := plain(m); !strings.Contains(p, wait.Text) {
+		t.Errorf("the screen does not say it waits:\n%s", p)
+	}
+	run(t, m, press("q")...)
+	if p := plain(m); !strings.Contains(p, "the session being opened on account 1 ends too") {
+		t.Errorf("the quit ask does not name the session being opened:\n%s", p)
+	}
+	close(gate)
+	_, seen = await(t, m)
+	hand := launchHandedOff(t, seen)
+	if got := h.calls(); len(got) != 1 {
+		t.Fatalf("Attach was asked %d times, want once", len(got))
+	}
+	run(t, m, hand.Done(nil))
+	if b := accountsOf(m).Busy(); b != "" {
+		t.Errorf("after the attach came back the tab is busy with %q", b)
+	}
+	// The next ⏎ that waits is told again.
+	gate2 := make(chan struct{})
+	h.answer = func(int) (Attached, error) { <-gate2; return f, nil }
+	_, seen = run(t, m, press("enter", "enter")...)
+	if got := heldSorted(launchToasts(seen)); !slices.Equal(got, want) {
+		t.Errorf("a second launch's ⏎⏎ said %+v", got)
+	}
+	close(gate2)
+	await(t, m)
+}
+
+// A ⏎ while `rota run` is being started is told so too.
+func TestRunStartingSaysSo(t *testing.T) {
+	gate := make(chan struct{})
+	x := launchFake(t, fakecli.Spec{})
+	inner := x.exec
+	m, _ := accountsModel(t, accountsThree(), func(o *Options) {
+		o.Exec = func(args ...string) *exec.Cmd { <-gate; return inner(args...) }
+	})
+	run(t, m, tea.BatchMsg{m.Init()}, size(80, 24))
+	_, seen := run(t, m, press("enter", "enter")...)
+	want := toastMsg{Text: "rota run 1 is starting; ⏎ waits until it is back", Level: levelInfo}
+	if got := launchToasts(seen); len(got) != 1 || got[0] != want {
+		t.Errorf("⏎⏎ said %+v, want %+v", got, want)
+	}
+	if b := accountsOf(m).Busy(); b != "" {
+		t.Errorf("a run here starting makes the tab busy with %q", b)
+	}
+	close(gate)
+	await(t, m)
 }
