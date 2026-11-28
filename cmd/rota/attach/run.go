@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
-	"sync"
 	"time"
 
 	"github.com/professor93/rota/cmd/rota/client"
@@ -63,30 +61,6 @@ const (
 	runLeaving          // d: draining the output, typing nothing
 )
 
-// What an overlay draws.
-const (
-	runNote = iota // a row of words over the window's last row
-	runHint        // the chord's hint row, as wide as the window is
-	runCard        // a card in the middle of the window
-)
-
-// runOverlay is what the attach draws over the session: one at a time,
-// drawn only where the view's copy of the screen can repair it, and
-// repaired by a redraw from that copy once it goes.
-type runOverlay struct {
-	on    bool
-	kind  int
-	text  string    // a note's
-	lines []string  // a card's
-	until time.Time // when it goes; zero is when something else takes it down
-	key   bool      // a key read once it is drawn takes it down
-	eat   bool      // and is dropped rather than typed, unless it is the chord
-	teach bool      // the first-attach card: Teach is asked as it is drawn
-	shown bool      // it is on the screen
-	stale bool      // what was drawn since may have covered it
-	at    time.Time // when it was last drawn
-}
-
 // runFrame is one Next of the link of generation gen.
 type runFrame struct {
 	gen int
@@ -113,24 +87,6 @@ type runListed struct {
 	dir int
 	all []client.Session
 	err error
-}
-
-// runWriter is the person's screen, remembering its first failure: a write
-// that fails ends the attach, and nothing more is written but the reset.
-type runWriter struct {
-	w   io.Writer
-	err error
-}
-
-func (w *runWriter) Write(p []byte) (int, error) {
-	if w.err != nil {
-		return 0, w.err
-	}
-	n, err := w.w.Write(p)
-	if err != nil {
-		w.err = err
-	}
-	return n, err
 }
 
 // runner is one attach. Everything in it belongs to the goroutine in run,
@@ -263,43 +219,6 @@ func (r *runner) start(id string) {
 	}()
 }
 
-// guardOpen is guard for a goroutine that opens a link: a link it opened
-// and had not yet handed to the loop, which so would close it nowhere, is
-// closed before the panic ends the attach, so the daemon lets go of it.
-func (r *runner) guardOpen(op *runOpened) {
-	if p := recover(); p != nil {
-		if op.ln != nil {
-			func() {
-				defer func() { _ = recover() }()
-				_ = op.ln.Close()
-			}()
-		}
-		r.fail(p)
-	}
-}
-
-// guard is deferred by every goroutine an attach starts but its loop: a
-// panic there ends the attach Lost, with the panic as its error, so the
-// loop still runs finish and the terminal is put back. Unrecovered, a panic
-// off the loop's goroutine would end the process with the terminal as the
-// session left it, raw and on the session's screen. A panic on the loop's
-// own goroutine is run's: it runs finish, then lets the panic go on to
-// Run's caller, whose defers give back the terminal's settings.
-func (r *runner) guard() {
-	if p := recover(); p != nil {
-		r.fail(p)
-	}
-}
-
-// fail hands the loop the panic p to end the attach with, or drops it when
-// the attach is already over.
-func (r *runner) fail(p any) {
-	select {
-	case r.failed <- fmt.Errorf("attach: panic: %v", p):
-	case <-r.done:
-	}
-}
-
 // runInputEnd is why t's Input was closed: what went wrong reading it, when
 // t is one of this package's own and knows (its pump panicked), and
 // otherwise io.EOF.
@@ -430,13 +349,6 @@ func (r *runner) deadline(now time.Time) (time.Time, bool) {
 	return at, ok
 }
 
-// painting says whether paint has something waiting to draw.
-func (r *runner) painting() bool {
-	v := r.view
-	return r.wantRedraw || r.wantWindow || v.crop && v.dirty ||
-		r.ov.on && (!r.ov.shown || r.ov.stale) && v.screenOK()
-}
-
 // tick acts on what has come due.
 func (r *runner) tick(now time.Time) {
 	if r.phase != runOpening && r.phase != runLeaving {
@@ -457,67 +369,6 @@ func (r *runner) tick(now time.Time) {
 		if !r.dialling && !now.Before(r.redialNext) {
 			r.dial()
 		}
-	}
-}
-
-// paint draws what is waiting: the window's new size, a repaint, the crop
-// and the overlay, in that order. Passing through, it waits for the
-// session's output to be between sequences, so nothing of the attach's own
-// lands inside one of the CLI's; a sequence that never ends is waited for
-// only drainFor.
-func (r *runner) paint(now time.Time) {
-	v := r.view
-	if v == nil || !r.painting() {
-		r.unground = time.Time{}
-		return
-	}
-	if !v.crop && len(v.pend) > 0 {
-		if r.unground.IsZero() {
-			r.unground = now
-		}
-		if now.Sub(r.unground) < drainFor {
-			return
-		}
-	}
-	r.unground = time.Time{}
-	if r.wantWindow {
-		r.wantWindow = false
-		cols, rows := r.t.Size()
-		if r.ov.shown {
-			// The overlay is where the old window had its last row.
-			r.wantRedraw = true
-		}
-		v.window(cols, rows)
-		r.lastFlush = now
-	}
-	if r.wantRedraw {
-		r.wantRedraw = false
-		v.redraw()
-		r.lastFlush = now
-		r.ov.stale = true
-	}
-	if v.crop && v.dirty && now.Sub(r.lastFlush) >= cropEvery {
-		if v.flush() {
-			r.ov.stale = true
-		}
-		r.lastFlush = now
-	}
-	// An overlay the session drew over is drawn again, at most every
-	// cropEvery, so a CLI that redraws all the time cannot hide it.
-	if r.ov.on && (!r.ov.shown || r.ov.stale && now.Sub(r.ov.at) >= cropEvery) && v.screenOK() && !(v.crop && v.dirty) {
-		b := r.overlay()
-		if r.ov.teach && !r.ov.shown {
-			// Asked now, as it is drawn, so a person is recorded as
-			// taught only by a card that reaches their screen; a window
-			// too small for it is not asked at all.
-			if b == nil || !r.o.Teach(r.hello.You.Name) {
-				r.ov = runOverlay{}
-				return
-			}
-			r.ov.until = now.Add(teachFor)
-		}
-		r.write(b)
-		r.ov.shown, r.ov.stale, r.ov.at = true, false, now
 	}
 }
 
@@ -556,108 +407,4 @@ func (r *runner) onInput(p []byte, err error, now time.Time) {
 // than ended.
 func (r *runner) watchLeaves(err error) bool {
 	return r.o.Watch && errors.Is(err, io.EOF) && r.ctx.Err() == nil
-}
-
-// runPutBack is what a window is given between one session and the next,
-// and, with the cursor put on its last row, at the end: every mode the last
-// one set off and the main screen, then the attributes and scroll region
-// reset. Leaving the alternate screen restores the cursor as ESC 8 does,
-// the pen saved with it among it, so the reset comes after.
-func runPutBack() []byte {
-	return append(vtscan.ResetAll(), "\x1b[0m\x1b[r\x1b[H\x1b[2J"...)
-}
-
-// lostBy is why an attach lost to err was lost: err, unless the context
-// has ended, when it is the reason whoever ended it gave. Ending it cuts
-// what the attach runs on — a stopping SSH server closes the link it lent
-// and the connection, so the input ends and a write fails — and a loop busy
-// when that lands sees the cut and the end ready at once.
-func (r *runner) lostBy(err error) error {
-	if r.ctx.Err() != nil {
-		return context.Cause(r.ctx)
-	}
-	return err
-}
-
-// end ends the attach, the first time it is called.
-func (r *runner) end(why Why, code int, err error) {
-	if r.result != nil {
-		return
-	}
-	r.result = &Result{Why: why, Code: code, Err: err}
-}
-
-// finish puts the terminal back, lets go of the view and every link, and
-// says how the attach ended. What the links still had queued is abandoned:
-// the person has gone, and nothing more is sent for them. A close, or a call
-// under way, may go on for up to the client's own close wait, a second,
-// after Run returns; it touches nothing but its socket.
-func (r *runner) finish() Result {
-	res := *r.result
-	res.Session = r.sess
-	for _, h := range r.held {
-		h.work.stop()
-	}
-	if v := r.view; v != nil {
-		// Let go of it first: if this close panics, the second finish that
-		// run's recover makes does not try it again, and goes on to the
-		// reset.
-		r.view = nil
-		v.close()
-	}
-	// Written past a failed write too: a terminal that failed once may yet
-	// take the reset.
-	_, rows := r.t.Size()
-	_, _ = r.t.Write(PutBack(rows))
-	// Every link not yet closed says goodbye, for a moment at most.
-	var wg sync.WaitGroup
-	for _, h := range r.held {
-		if !h.closed.Load() {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				// The attach has its end already; a close that panics
-				// changes nothing of it, and must not end the process.
-				defer func() { _ = recover() }()
-				h.close()
-			}()
-		}
-	}
-	closed := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(linkCloseWait):
-	}
-	return res
-}
-
-// PutBack is the bytes that give a window rows high back from a session,
-// which every end of an attach writes last and every rescue from a panic
-// too: every mode the session set off and the main screen, then the pen and
-// the scroll region reset, which leaving the alternate screen would
-// otherwise undo, and the cursor on the window's last row, where the line
-// saying how it ended goes. Each call returns a slice of its own.
-func PutBack(rows int) []byte {
-	return append(vtscan.ResetAll(), "\x1b[0m\x1b[r\x1b["+strconv.Itoa(max(rows, 1))+";1H"...)
-}
-
-// write writes p to the person's screen.
-func (r *runner) write(p []byte) {
-	if len(p) > 0 {
-		_, _ = r.out.Write(p)
-	}
-}
-
-// runRefusal is err as the daemon's no, or nil when it is something else:
-// a transport that failed, which a redial may mend.
-func runRefusal(err error) *client.Refusal {
-	var refused *client.Refusal
-	if errors.As(err, &refused) {
-		return refused
-	}
-	return nil
 }
