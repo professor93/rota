@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,7 +217,8 @@ type Limits struct {
 	// defaultSettingsDenyKeys: the keys that set the run's environment, run
 	// a program of the caller's, or load plugins and MCP servers. An
 	// operator that sets the field owns the whole policy, replacement rather
-	// than extension.
+	// than extension. A claude agent definition in agents may carry none of
+	// them either, nor its own hooks or mcpServers, whatever the field says.
 	SettingsDenyKeys []string
 	// MaxBufferedOutput, MaxEventLine, MaxStderr (bytes) and MaxEvents
 	// (count) override the output bounds; zero keeps the defaults (64MB,
@@ -671,12 +673,8 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 	if !mediated {
 		return nil
 	}
-	deny := lim.SettingsDenyKeys
-	if deny == nil {
-		deny = defaultSettingsDenyKeys
-	}
 	vet := func(doc map[string]json.RawMessage) error {
-		for _, key := range deny {
+		for _, key := range lim.settingsDeny() {
 			if _, found := doc[key]; found {
 				return failf(ErrInvalidRequest,
 					"settings may not carry %q here: it would give the agent an environment rota did not choose", key)
@@ -792,6 +790,41 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 var defaultSettingsDenyKeys = []string{"env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "hooks",
 	"permissions", "otelHeadersHelper", "statusLine", "forceLoginMethod",
 	"enabledPlugins", "extraKnownMarketplaces", "enableAllProjectMcpServers", "enabledMcpjsonServers"}
+
+// settingsDeny is the settings keys a mediated caller may not send: the
+// operator's list, or the default one.
+func (l *Limits) settingsDeny() []string {
+	if l.SettingsDenyKeys != nil {
+		return l.SettingsDenyKeys
+	}
+	return defaultSettingsDenyKeys
+}
+
+// agentDenyKeys are what an agent definition may not carry from a mediated
+// caller beside the settings keys refused: its own hooks, commands run with
+// the agent's environment, and its own MCP servers, each a command line
+// with an environment of its own, which Claude Code 2.1.332 reads from a
+// definition passed by --agents.
+var agentDenyKeys = []string{"hooks", "mcpServers"}
+
+// vetAgents refuses an agent definition, sent by a mediated caller, that
+// carries a key the settings gate refuses or one of agentDenyKeys, naming
+// the agent and the key.
+func vetAgents(doc map[string]json.RawMessage, lim *Limits) error {
+	for _, name := range slices.Sorted(maps.Keys(doc)) {
+		def := inlineObject(doc[name])
+		if def == nil {
+			continue
+		}
+		for _, key := range slices.Concat(agentDenyKeys, lim.settingsDeny()) {
+			if _, found := def[key]; found {
+				return failf(ErrInvalidRequest,
+					"agent %q may not carry %q here: it would give the agent an environment, a program or a server rota did not choose", name, key)
+			}
+		}
+	}
+	return nil
+}
 
 // maxConfigFile bounds a caller-named settings or MCP file. No settings
 // document is anywhere near it.
@@ -927,7 +960,8 @@ var privateDirsSwept sync.Map
 // sweepPrivateDirs takes away the private directories that processes which
 // have ended left in tmp, a rota killed before its run could clean up: a
 // directory of this user's, named for a pid that is not alive and not this
-// process's. Anything else, another user's or a link, is left alone.
+// process's, and older than privateDirAge. Anything else, another user's, a
+// link or a young one, is left alone.
 func sweepPrivateDirs(tmp string, alive func(int) bool) {
 	entries, _ := os.ReadDir(tmp)
 	for _, e := range entries {
@@ -941,12 +975,19 @@ func sweepPrivateDirs(tmp string, alive func(int) bool) {
 			continue
 		}
 		path := filepath.Join(tmp, e.Name())
-		if fi, err := os.Lstat(path); err != nil || !fi.IsDir() || !ownedByMe(fi) {
+		if fi, err := os.Lstat(path); err != nil || !fi.IsDir() || !ownedByMe(fi) || time.Since(fi.ModTime()) < privateDirAge {
 			continue
 		}
 		os.RemoveAll(path)
 	}
 }
+
+// privateDirAge is how old a private directory of a dead pid must be before
+// it is swept. A run writes its files there as it starts and touches nothing
+// after, so the directory's own time is when it was made; and a rota in
+// another pid namespace that shares the temporary directory has a pid this
+// process cannot see, which only the age keeps its live run's files from.
+const privateDirAge = time.Hour
 
 // isNull reports whether a JSON value is null.
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
@@ -1160,6 +1201,9 @@ func (s *Spec) claudeArgv(model, effort string, lim *Limits, mediated bool) ([]s
 		if doc == nil {
 			return nil, failf(ErrInvalidRequest,
 				"agents must be a JSON object here: Claude Code would read anything else as a path nothing has checked")
+		}
+		if err := vetAgents(doc, lim); err != nil {
+			return nil, err
 		}
 		agents, err := s.stageDoc("agents.json", "agents", doc)
 		if err != nil {

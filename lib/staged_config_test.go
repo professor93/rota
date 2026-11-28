@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/professor93/rota/internal/fakecli"
 )
@@ -259,10 +260,8 @@ func TestAKilledRunsPrivateDirectoryIsSwept(t *testing.T) {
 	tmp := resolved(t, t.TempDir())
 	mk := func(name string) string {
 		t.Helper()
-		p := filepath.Join(tmp, name)
-		if err := os.MkdirAll(filepath.Join(p, "inner"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		p := mkYoung(t, tmp, name)
+		age(t, p)
 		return p
 	}
 	dead, alive := 999991, 999992
@@ -273,6 +272,9 @@ func TestAKilledRunsPrivateDirectoryIsSwept(t *testing.T) {
 		mk(privateDirPrefix + "x-1"),
 		mk(privateDirPrefix + strconv.Itoa(dead)),
 		mk("rota-hermetic-" + strconv.Itoa(dead) + "-1"),
+		// A dead pid's directory younger than an hour may be a live run's in
+		// another pid namespace that shares this directory.
+		mkYoung(t, tmp, privateDirPrefix+strconv.Itoa(dead)+"-young"),
 	}
 	file := filepath.Join(tmp, privateDirPrefix+strconv.Itoa(dead)+"-file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -293,21 +295,91 @@ func TestAKilledRunsPrivateDirectoryIsSwept(t *testing.T) {
 	}
 }
 
+// mkYoung makes a directory called name in tmp, with something in it, as a
+// run's private directory has.
+func mkYoung(t *testing.T, tmp, name string) string {
+	t.Helper()
+	p := filepath.Join(tmp, name)
+	if err := os.MkdirAll(filepath.Join(p, "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// age makes a directory look made a little more than privateDirAge ago.
+func age(t *testing.T, p string) {
+	t.Helper()
+	then := time.Now().Add(-privateDirAge - time.Minute)
+	if err := os.Chtimes(p, then, then); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A run's first private directory in a temporary directory sweeps it: the
-// directory a process that has exited left goes as the next run stages its
-// settings.
+// directory a process that has exited left over an hour ago goes as the next
+// run stages its settings, and one it left just now stays.
 func TestTheNextRunSweepsWhatAKilledOneLeft(t *testing.T) {
 	r := newStagedRun(t)
 	ended := exec.Command(r.command(t, false).Bin, "-fakecli.warm")
 	if err := ended.Run(); err != nil {
 		t.Fatal(err)
 	}
-	left := filepath.Join(r.tmp, privateDirPrefix+strconv.Itoa(ended.Process.Pid)+"-1")
-	if err := os.MkdirAll(filepath.Join(left, "settings.json"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	pid := strconv.Itoa(ended.Process.Pid)
+	young := mkYoung(t, r.tmp, privateDirPrefix+pid+"-young")
+	age(t, mkYoung(t, r.tmp, privateDirPrefix+pid+"-1"))
 	if err := r.spec(t).Check("claude", r.lim); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(young); err != nil {
+		t.Fatalf("a dead pid's directory younger than an hour was swept: %v", err)
+	}
+	if err := os.RemoveAll(young); err != nil {
+		t.Fatal(err)
+	}
 	r.leftBehind(t, "a check after a killed run")
+}
+
+// Under limits an agent definition may carry none of the keys the settings
+// gate refuses, nor hooks or mcpServers of its own: each is refused, naming
+// the agent and the key. An ordinary agent passes, and reaches Claude Code
+// by a file of the run's own.
+func TestUnderLimitsAnAgentIsVettedAsSettingsAre(t *testing.T) {
+	useTempDir(t, resolved(t, t.TempDir()))
+	agent := func(extra string) json.RawMessage {
+		return json.RawMessage(`{"ok":{"description":"d","prompt":"p"},"bad":{"description":"d","prompt":"p"` + extra + `}}`)
+	}
+	for _, key := range slices.Concat(agentDenyKeys, defaultSettingsDenyKeys) {
+		_, err := specArgv(t, Spec{Prompt: "p", Agents: agent(`,"` + key + `":{}`)}, "claude", &Limits{})
+		want := `agent "bad" may not carry "` + key + `" here`
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), want) {
+			t.Errorf("an agent with %s under limits: %v, want %q", key, err, want)
+		}
+	}
+	// The operator's own list replaces the settings keys, never hooks and
+	// mcpServers.
+	own := &Limits{SettingsDenyKeys: []string{"model"}}
+	for _, key := range []string{"model", "hooks", "mcpServers"} {
+		if _, err := specArgv(t, Spec{Prompt: "p", Agents: agent(`,"` + key + `":"x"`)}, "claude", own); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("an agent with %s under the operator's list: %v", key, err)
+		}
+	}
+	if _, err := specArgv(t, Spec{Prompt: "p", Agents: agent(`,"env":{}`)}, "claude", own); err != nil {
+		t.Errorf("a key the operator allows is refused: %v", err)
+	}
+	argv, err := specArgv(t, Spec{Prompt: "p", Agents: agent(`,"model":"sonnet"`)}, "claude", &Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(argv, "--agents")
+	if i < 0 || !strings.HasPrefix(argv[i+1], filepath.Join(os.TempDir(), privateDirPrefix)) {
+		t.Fatalf("--agents must name a private file: %v", argv)
+	}
+	want := `{"bad":{"description":"d","prompt":"p","model":"sonnet"},"ok":{"description":"d","prompt":"p"}}`
+	if raw, err := os.ReadFile(argv[i+1]); err != nil || string(raw) != want {
+		t.Fatalf("the agents file holds %q (%v), want %q", raw, err, want)
+	}
+	// Without limits nothing is vetted.
+	if _, err := specArgv(t, Spec{Prompt: "p", Agents: agent(`,"hooks":{}`)}, "claude", nil); err != nil {
+		t.Errorf("a person's own agent is refused: %v", err)
+	}
 }

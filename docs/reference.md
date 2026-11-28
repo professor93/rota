@@ -5093,7 +5093,9 @@ it. The directory is made in the system's temporary directory, named for the
 process that made it, and never under `scratch_dir`, a request's own field
 that another user might be able to write in. It goes when the run ends,
 however it ends, and one a killed rota left is swept by the next run that
-makes one. Handed the caller's path, Claude Code would read the file again
+makes one, once it is more than an hour old: a rota in another pid namespace
+that shares the temporary directory has a pid this one cannot see. Handed
+the caller's path, Claude Code would read the file again
 later, after it could have been rewritten with the keys the vet refuses;
 handed the document on its command line, it would be in the process table
 for every user on the machine to read, and a large one could pass the limit
@@ -5107,9 +5109,15 @@ or the path to a settings file here: Claude Code would read anything else as
 a path nothing has checked*, *agents must be a JSON object here: Claude Code
 would read anything else as a path nothing has checked* and *mcp_config must
 be a path here: Claude Code would read anything else as a path nothing has
-checked*. A `null` `settings` or `agents` is the field not given. Without
-limits, at a person's own terminal, every value reaches Claude Code as it
-was given.
+checked*. A `null` `settings` or `agents` is the field not given. An agent
+definition is vetted as settings are: one that carries a key the settings
+gate refuses, or `hooks` or `mcpServers` of its own, which Claude Code runs
+as commands and servers with the agent's environment, is `400` *agent "name"
+may not carry "hooks" here: it would give the agent an environment, a program
+or a server rota did not choose*, with the agent's name and the key. An
+operator's own settings keys replace the refused ones for agents too, but
+never `hooks` or `mcpServers`. Without limits, at a person's own terminal,
+every value reaches Claude Code as it was given.
 
 rota's own secrets never reach the agent: `ROTA_TOKEN` and `ROTA_HOME` are
 removed from the child environment unconditionally, as are the proxy and
