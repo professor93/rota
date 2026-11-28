@@ -302,6 +302,93 @@ func TestUnsealedTakesOutThePointerAlone(t *testing.T) {
 	}
 }
 
+// `rota login <id>` is the way out of the hold it names, end to end: finishing
+// the sign-in marks the home owed that login, and the next quiet launch writes it
+// over the sealed item, without the pointer, says so once, and deletes the item
+// and both slots.
+func TestRotaLoginLiftsTheSealedHold(t *testing.T) {
+	storedRouteHere(t)
+	claudeWorld(t)
+	k := fakeKeychain(t)
+	f := fakeAnthropic(t)
+	s := openTemp(t)
+	words := said(s)
+	a := livingClaude(s, "u1")
+	a.StagedWritten()
+	home := s.Home(a)
+	svc := service(t, home)
+	k.items[svc] = sealedAwayItem
+	overflowItems(k, svc)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launchEnv(t, s, a); err != nil || len(deletes(k)) != 0 || len(*words) != 1 ||
+		!strings.Contains((*words)[0], "`rota login 1`") {
+		t.Fatalf("held first, with the way out: %v %v %q", err, deletes(k), *words)
+	}
+
+	l, err := s.BeginLoginFor(context.Background(), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set(func(f *anthropic) {
+		f.refresh = func() (int, any) {
+			return 200, map[string]any{"access_token": "A-new", "refresh_token": "R-new", "expires_in": 3600,
+				"account": map[string]string{"uuid": "u1", "email_address": "u1@x"}}
+		}
+	})
+	got, added, err := s.FinishLogin(context.Background(), l.ID, "CODE")
+	if err != nil || added || got != a || a.Token.Refresh != "R-new" {
+		t.Fatalf("signed in again: %v %v %+v", err, added, got)
+	}
+	if a.Extra[signedInKey] != fingerprint("R-new") {
+		t.Fatalf("the sign-in is owed to the home: %q", a.Extra[signedInKey])
+	}
+
+	*words = nil
+	env, err := launchEnv(t, s, a)
+	if err != nil || hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Fatalf("on the stored login: %v %v", err, env)
+	}
+	if got := deletes(k); !slices.Equal(got, sealedDeletes(svc)) {
+		t.Fatalf("the item, then both slots: %v", got)
+	}
+	r, doc := readLogin(t, home)
+	if r != "R-new" || doc["keychainOverflow"] != nil || doc["mcpOAuth"] == nil {
+		t.Fatalf("the new login, what the item showed beside it, no pointer: %v", doc)
+	}
+	if len(*words) != 1 || !strings.Contains((*words)[0], "MCP server sign-ins") {
+		t.Fatalf("said exactly once: %q", *words)
+	}
+	if a.Extra[signedInKey] != "" || !a.StagedCurrent() {
+		t.Fatal("the home holds the login, which is no longer owed")
+	}
+}
+
+// Moving an account into rota's own home marks that home owed its login, as a
+// sign-in does; a directory the person chose is never written, and is not.
+func TestMovingIntoRotasOwnHomeOwesItTheLogin(t *testing.T) {
+	storedRouteHere(t)
+	claudeWorld(t)
+	fakeKeychain(t)
+	fakeAnthropic(t)
+	s := openTemp(t)
+	a := livingClaude(s, "u1")
+	a.StagedWritten()
+	if err := s.MoveHome(context.Background(), a, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.Extra[signedInKey]; ok {
+		t.Fatal("a directory the person chose is owed nothing")
+	}
+	if err := s.MoveHome(context.Background(), a, ""); err != nil {
+		t.Fatal(err)
+	}
+	if a.Extra[signedInKey] != fingerprint(a.Token.Refresh) || !owedLogin(a) {
+		t.Fatalf("rota's own home is owed the account's login: %q", a.Extra[signedInKey])
+	}
+}
+
 // A home only recorded as holding none of the account's login — as a rota from
 // before this one records a home whose login Claude Code sealed away, at any
 // listing — is not owed a write: the hold stays and nothing is written or
