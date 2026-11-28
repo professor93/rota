@@ -517,7 +517,10 @@ func TestAskAt80x24(t *testing.T) {
 	run(t, m, press("space")...)
 	run(t, m, askAsk("what is 2+2? check it in a shell")...)
 	askSettle(t, m)
-	golden(t, "ask-80x24", askView(t, m, 80, 24))
+	fits(t, askOf(t, m).View(80, 24), 80, 24)
+	run(t, m, size(80, 24))
+	fits(t, m.View().Content, 80, 24)
+	goldenNarrow(t, "ask-80x24", askView(t, m, 80, 24))
 }
 
 func TestAskUpdateDoesNoIO(t *testing.T) {

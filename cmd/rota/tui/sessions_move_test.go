@@ -511,7 +511,7 @@ func TestTheMovePickerAt80x24(t *testing.T) {
 		}
 		run(t, h, press("esc")...)
 	}
-	golden(t, "move-80x24", strings.Join(screens, "----\n"))
+	goldenNarrow(t, "move-80x24", strings.Join(screens, "----\n"))
 }
 
 func TestMoveUpdateDoesNoIO(t *testing.T) {

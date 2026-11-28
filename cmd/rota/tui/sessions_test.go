@@ -187,7 +187,8 @@ func TestTheListAtThreeSizes(t *testing.T) {
 					t.Errorf("%q is %d columns in %d", ansi.Strip(l), n, w)
 				}
 			}
-			golden(t, fmt.Sprintf("sessions-%dx%d", w, h), sessionsPlain(view))
+			fits(t, view, w, h)
+			goldenNarrow(t, fmt.Sprintf("sessions-%dx%d", w, h), sessionsPlain(view))
 			for rows := 1; rows <= h; rows++ {
 				if n := strings.Count(host.tab().View(w, rows), "\n") + 1; n > rows {
 					t.Errorf("the view has %d lines in %d rows", n, rows)

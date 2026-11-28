@@ -67,11 +67,6 @@ func storeGoldenDoc(t *testing.T, now time.Time) string {
 // TUI does.
 func storeGoldenModel(t *testing.T, now time.Time, w, h int, with ...func(*Options)) (*Model, *backendHTTPRig) {
 	t.Helper()
-	if textEastAsian() {
-		// The goldens are drawn where ambiguous characters are narrow; the
-		// table's other mode has goldens of its own (accounts-*-wide).
-		t.Skip("drawn with ambiguous characters narrow")
-	}
 	saved := rota.Now
 	rota.Now = func() time.Time { return now }
 	// Registered first, so it runs last: after the API has stopped.
@@ -85,18 +80,23 @@ func storeGoldenModel(t *testing.T, now time.Time, w, h int, with ...func(*Optio
 }
 
 // storeGoldenScreen is the whole screen as text, each line without the
-// spaces that pad it.
-func storeGoldenScreen(m *Model) string { return accountsPlain(m.View().Content) }
+// spaces that pad it. Each screen is held to the terminal's size, in this
+// run's East Asian mode, before it is taken.
+func storeGoldenScreen(t *testing.T, m *Model) string {
+	t.Helper()
+	fits(t, m.View().Content, m.e.width, m.e.height)
+	return accountsPlain(m.View().Content)
+}
 
 func TestStoreGoldenAccountsAtThreeSizes(t *testing.T) {
 	for _, sz := range [][2]int{{60, 20}, {80, 24}, {120, 40}} {
 		t.Run(fmt.Sprintf("%dx%d", sz[0], sz[1]), func(t *testing.T) {
 			m, _ := storeGoldenModel(t, accountsNow, sz[0], sz[1])
-			screen := storeGoldenScreen(m)
+			screen := storeGoldenScreen(t, m)
 			if !strings.Contains(screen, "work@example") || !strings.Contains(screen, "dead") {
 				t.Fatalf("the store's accounts are not drawn:\n%s", screen)
 			}
-			golden(t, fmt.Sprintf("store-accounts-%dx%d", sz[0], sz[1]), screen)
+			goldenNarrow(t, fmt.Sprintf("store-accounts-%dx%d", sz[0], sz[1]), screen)
 		})
 	}
 }
@@ -150,7 +150,7 @@ func TestStoreGoldenTheFlowAt80x24(t *testing.T) {
 	m, _ := storeGoldenModel(t, time.Now().Truncate(time.Minute), 80, 24)
 
 	var screens []string
-	shot := func() { screens = append(screens, storeGoldenScreen(m)) }
+	shot := func() { screens = append(screens, storeGoldenScreen(t, m)) }
 	loginSettle(t, m, press("n")...)
 	shot()
 	loginSettle(t, m, press("enter")...)
@@ -179,7 +179,7 @@ func TestStoreGoldenTheFlowAt80x24(t *testing.T) {
 	// The provider this package's tests register is no provider of rota's:
 	// its row of the pick is drawn as the empty row the program draws there.
 	out = strings.Replace(out, "   "+backendHTTPDevice{}.Name()+"\n", "\n", 1)
-	golden(t, "store-login-80x24", out)
+	goldenNarrow(t, "store-login-80x24", out)
 }
 
 // Ask at 80×24: a question to the account the rotation picks, answered by
@@ -199,8 +199,8 @@ func TestStoreGoldenAskAt80x24(t *testing.T) {
 		t.Fatalf("sent %s", c.Body)
 	}
 	// How long the run took is this machine's, and is drawn as N.N.
-	screen := storeGoldenTook.ReplaceAllString(storeGoldenScreen(m), "${1}N.N")
-	golden(t, "store-ask-80x24", screen)
+	screen := storeGoldenTook.ReplaceAllString(storeGoldenScreen(t, m), "${1}N.N")
+	goldenNarrow(t, "store-ask-80x24", screen)
 }
 
 // Accounts at 80×24 in each colour depth, written as Bubble Tea writes it,
@@ -241,7 +241,7 @@ func TestStoreGoldenStyledAccounts(t *testing.T) {
 				}
 			}
 			seen[d.name] = got
-			golden(t, "styled-accounts-80x24-"+d.name, got)
+			goldenNarrow(t, "styled-accounts-80x24-"+d.name, got)
 		})
 	}
 }

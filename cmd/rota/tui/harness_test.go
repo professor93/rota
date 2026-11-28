@@ -358,6 +358,35 @@ func golden(t *testing.T, name, got string) {
 	}
 }
 
+// goldenNarrow is golden where ambiguous characters measure one column, as
+// they do in every run but the wide child of a *BothEastAsianModes test
+// (mainNarrow): the golden is drawn so, and that child holds the screen to
+// its size alone (fits).
+func goldenNarrow(t *testing.T, name, got string) {
+	t.Helper()
+	if !textEastAsian() {
+		golden(t, name, got)
+	}
+}
+
+// fits fails t for more than h lines in view, or for a line wider than w
+// columns by either measure a terminal lays it out by, rune by rune or
+// grapheme by grapheme, in this run's East Asian mode. A newline that ends
+// view, as a golden's text has, starts no line.
+func fits(t *testing.T, view string, w, h int) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
+	if len(lines) > h {
+		t.Errorf("%d lines in %d rows", len(lines), h)
+	}
+	for i, l := range lines {
+		s := ansi.Strip(l)
+		if n := max(ansi.StringWidthWc(s), ansi.StringWidth(s)); n > w {
+			t.Errorf("line %d is %d columns in %d: %q", i, n, w, s)
+		}
+	}
+}
+
 // harnessKeyNames maps a key's name, as tea.Key.String writes it, to its code:
 // "enter", "up", "f1", "space" and the rest.
 var harnessKeyNames = func() map[string]rune {

@@ -863,8 +863,10 @@ func TestTheChromeAt80x24(t *testing.T) {
 		toastMsg{Text: "copied the link"},
 		toastMsg{Text: "the accounts could not be read: the daemon went away", Level: levelErr})
 	screen := plain(m)
+	fits(t, screen, 80, 24)
 	run(t, m, press("?")...)
-	golden(t, "chrome-80x24", screen+"\n\n"+plain(m)+"\n")
+	fits(t, plain(m), 80, 24)
+	goldenNarrow(t, "chrome-80x24", screen+"\n\n"+plain(m)+"\n")
 }
 
 // chromeBusyOverlay is an overlay busy with what its Busy names.

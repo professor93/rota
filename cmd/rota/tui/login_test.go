@@ -1192,7 +1192,7 @@ func TestTheFlowAt80x24(t *testing.T) {
 			t.Errorf("%d lines in 22", n)
 		}
 	}
-	golden(t, "login-80x24", strings.Join(screens, "----\n"))
+	goldenNarrow(t, "login-80x24", strings.Join(screens, "----\n"))
 }
 
 func TestLoginUpdateDoesNoIO(t *testing.T) {

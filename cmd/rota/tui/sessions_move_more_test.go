@@ -61,7 +61,7 @@ func TestTheConversationNoteIsWholeAtTheFloor(t *testing.T) {
 					}
 				}
 				if i == n-1 && n == 8 {
-					golden(t, "move-60x14", sessionsPlain(o.View(60, 14)))
+					goldenNarrow(t, "move-60x14", sessionsPlain(o.View(60, 14)))
 				}
 				run(t, h, press("down")...)
 			}
