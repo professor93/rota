@@ -21,7 +21,18 @@ func (r *runner) onEvents(evs []chordEvent, now time.Time) {
 		case actType:
 			// A watcher's keys are dropped here, not refused there, and
 			// nothing is typed but into the session shown and settled.
-			if r.phase == runLive && !r.o.Watch && r.ln != nil && !r.eating {
+			switch {
+			case r.phase != runLive || r.ln == nil || r.eating:
+				// Dropped for anybody: between sessions, or the key that
+				// took a card down.
+			case r.o.Watch:
+				// The first key a watcher types, and only that one, is
+				// told why nothing happens.
+				if !r.toldWatch {
+					r.toldWatch = true
+					r.note("rota: you are watching "+OneLine(actionsName(r.sess))+"; keys are not sent", now)
+				}
+			default:
 				l, b := r.ln, e.bytes
 				r.cur.work.do(func() { _ = l.Type(b) })
 			}

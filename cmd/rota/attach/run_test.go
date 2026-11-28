@@ -502,6 +502,53 @@ func TestWatchTypesNothing(t *testing.T) {
 	}
 }
 
+// TestAWatcherIsToldOnce: the first key a watcher types, and it alone, is
+// answered with a note saying keys are not sent. The chord's keys, which
+// are read, and the key that takes a card down, which is dropped for anybody,
+// are not that key; and one who may type is never told.
+func TestAWatcherIsToldOnce(t *testing.T) {
+	const told = "rota: you are watching s-a; keys are not sent"
+	for _, watch := range []bool{true, false} {
+		t.Run(fmt.Sprint(watch), func(t *testing.T) {
+			runKnobs(t)
+			term := runNewTerm(80, 24)
+			src := runNewSrc(runSession("a", 0))
+			l := src.add(runNewLink("a", 80, 24))
+			l.out("hi")
+			done := runAttach(context.Background(), term, src, "a", Options{Watch: watch})
+			runWait(t, "hi on the screen", func() bool { return strings.Contains(term.output(), "hi") })
+			// The help card, and the key that takes it down.
+			term.typ(t, "\x1c?")
+			runWait(t, "the help card", func() bool { return strings.Contains(term.output(), "these keys") })
+			term.typ(t, "q")
+			runWait(t, "the card down", func() bool { return strings.Contains(term.runAfter("these keys"), "\x1b[H\x1b[2J") })
+			time.Sleep(3 * noteFor)
+			if strings.Contains(term.output(), told) {
+				t.Fatalf("told before a key was dropped: %q", term.output())
+			}
+			term.typ(t, "abc")
+			if watch {
+				runWait(t, "the note", func() bool { return strings.Contains(term.output(), told) })
+				runWait(t, "the note gone", func() bool { return strings.Contains(term.runAfter(told), "\x1b[H\x1b[2J") })
+			}
+			term.typ(t, "def")
+			time.Sleep(3 * noteFor)
+			term.typ(t, "\x1cd")
+			runResult(t, done)
+			n := strings.Count(term.output(), told)
+			switch {
+			case watch && n != 1:
+				t.Errorf("a watcher was told %d times, want once", n)
+			case !watch && n != 0:
+				t.Errorf("one who may type was told they watch")
+			}
+			if want := map[bool]string{true: "", false: "abcdef"}[watch]; l.gotTyped() != want {
+				t.Errorf("typed %q, want %q", l.gotTyped(), want)
+			}
+		})
+	}
+}
+
 // TestABlockedSendLeavesTheLoopFree: typing into a CLI that is not reading
 // stalls the send, never the attach: output is still drawn and d still
 // leaves at once, and what was queued behind the stall is abandoned.

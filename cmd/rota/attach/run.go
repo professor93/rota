@@ -171,6 +171,7 @@ type runner struct {
 	holder, holderConn string
 	askedAt            time.Time
 	said               map[string]time.Time
+	toldWatch          bool // a watcher has been told their keys are not sent
 
 	ov         runOverlay
 	wantRedraw bool

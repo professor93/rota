@@ -113,9 +113,10 @@ type Options struct {
 	Key byte
 
 	// Watch shows the session and never types into it. What the person
-	// types is dropped here rather than sent and refused. The chord is still
-	// read, so d, n, p and ? work, and z and k are answered with a note,
-	// since a watcher neither fits the session nor holds its keyboard.
+	// types is dropped here rather than sent and refused, and the first key
+	// dropped so is answered with a note, once. The chord is still read, so
+	// d, n, p and ? work, and z and k are answered with a note, since a
+	// watcher neither fits the session nor holds its keyboard.
 	Watch bool
 
 	// Settle drops the replies the person's terminal still owes to whatever
