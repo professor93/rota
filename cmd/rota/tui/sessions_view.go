@@ -252,8 +252,11 @@ func (t *sessionsTab) accountCell(r sessRow, w int) string {
 		id, label = r.C.Account, r.C.Label
 	}
 	if id == 0 {
-		if kind == "shell" {
+		switch {
+		case kind == "shell":
 			return sessionsViewCell(th.Muted, "shell", w)
+		case r.C != nil && r.C.Shared:
+			return sessionsViewCell(th.Muted, "shared", w)
 		}
 		return strings.Repeat(" ", max(w, 0))
 	}
@@ -321,7 +324,11 @@ func (t *sessionsTab) details(r sessRow, width int) []string {
 	now, loc := t.e.now(), t.e.o.Loc
 	if c := r.C; c != nil {
 		add(th.Title, sessionsRowName(r))
-		add(th.Text, t.accountLine(c.Account, c.Label, c.Provider))
+		if c.Account == 0 {
+			add(th.Text, "shared home · "+c.Provider)
+		} else {
+			add(th.Text, t.accountLine(c.Account, c.Label, c.Provider))
+		}
 		if c.Dir != "" {
 			add(th.Text, "folder "+c.Dir)
 		}
@@ -363,6 +370,8 @@ func (t *sessionsTab) details(r sessRow, width int) []string {
 	}
 	if s.Conversation != "" {
 		add(th.Text, "conversation "+sessionsShort(s.Conversation))
+	} else if s.Provider == "claude" && sessionsLive(s) {
+		add(th.Muted, "m cannot move it: its conversation is not known")
 	}
 	switch {
 	case sessionsLive(s) && !s.Started.IsZero():

@@ -4,9 +4,9 @@ Live · 2 · 1 need you                   refactor
 Stopped · 2                             #12 work@example.com · claude · login
    fix-tests          interrupted #12   folder /home/me/api
    old                ended 0     #3    worktree
-Conversations · 1                       /home/me/api/.claude/worktrees/refactor
+Conversations · 2                       /home/me/api/.claude/worktrees/refactor
    docs pass          claude      #13   · c copies it
-                                        conversation c0ffee11
+   notes              claude      sha…  conversation c0ffee11
                                         started 19:14 (1h 3m)
                                         keyboard local · 1 watching
                                         size 120×40

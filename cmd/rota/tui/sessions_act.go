@@ -8,6 +8,11 @@ import (
 // The Sessions tab's actions on a row (Task 12): attach, watch, resume,
 // stop, forget and copy. Until Task 12 fills them in they do nothing.
 
+// acted hears every message the tab hears, after the tab has taken it:
+// where the actions' own answers (an attach's end, a stop or a forget
+// answered) and each poll's sessionsMsg come back to them.
+func (t *sessionsTab) acted(msg tea.Msg) tea.Cmd { return nil }
+
 // attach hands the terminal to s, watching when watch is set.
 func (t *sessionsTab) attach(s client.Session, watch bool) tea.Cmd { return nil }
 

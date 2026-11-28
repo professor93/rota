@@ -51,14 +51,17 @@ func sessionsFixture() []client.Session {
 	}
 }
 
-// sessionsConvs are two conversations: refactor's, and docs pass on
-// account 13.
+// sessionsConvs are three conversations: refactor's, docs pass on
+// account 13, and notes in the shared home (no account), where claude
+// keeps its conversations by default.
 func sessionsConvs() []Conversation {
 	return []Conversation{
 		{Account: 12, Label: "work@example.com", Provider: "claude", ID: sessionsRefactorConv, Name: "refactor",
 			Dir: "/home/me/api", At: sessionsAgo(time.Minute)},
 		{Account: 13, Label: "home@example.com", Provider: "claude", ID: "d0c5a55e-1111-4222-8333-444455556666",
 			Name: "docs pass", Dir: "/home/me/docs", At: sessionsAgo(3 * time.Hour)},
+		{Provider: "claude", ID: "5a4ed000-1111-4222-8333-444455556666", Name: "notes", Dir: "/home/me/notes",
+			At: sessionsAgo(5 * time.Hour), Shared: true},
 	}
 }
 
@@ -197,12 +200,12 @@ func TestTheListAtThreeSizes(t *testing.T) {
 func TestOrderNeverJumps(t *testing.T) {
 	host, _ := sessionsOn(t, "control", Options{})
 	s := host.tab()
-	want := []string{"refactor", "audit", "fix-tests", "old", "docs pass"}
+	want := []string{"refactor", "audit", "fix-tests", "old", "docs pass", "notes"}
 	if got := sessionsNames(s); !slices.Equal(got, want) {
 		t.Fatalf("the order is %q, not %q", got, want)
 	}
 	view := sessionsPlain(s.View(80, 24))
-	for _, g := range []string{"Live · 2 · 1 need you", "Stopped · 2", "Conversations · 1"} {
+	for _, g := range []string{"Live · 2 · 1 need you", "Stopped · 2", "Conversations · 2"} {
 		if !strings.Contains(view, g) {
 			t.Errorf("no group line %q:\n%s", g, view)
 		}
@@ -265,7 +268,7 @@ func TestSelectionFollowsTheSession(t *testing.T) {
 	// A conversation is followed by its id too.
 	sessionsSelect(t, s, "docs pass")
 	run(t, host, sessionsMsg{List: sessionsFixture()[:1]})
-	if s.sel != "c:d0c5a55e-1111-4222-8333-444455556666" {
+	if s.sel != "c:13:d0c5a55e-1111-4222-8333-444455556666" {
 		t.Errorf("the conversation lost the selection to %q", s.sel)
 	}
 	// A terminal the server runs itself has no name: its label, its
@@ -307,7 +310,7 @@ func TestTheDaemonStoppingSaysSo(t *testing.T) {
 			if role == "watch" && strings.Contains(text, "n starts") {
 				t.Errorf("watch is told n starts a session:\n%s", text)
 			}
-			if names := sessionsNames(s); !slices.Equal(names, []string{"refactor", "docs pass"}) {
+			if names := sessionsNames(s); !slices.Equal(names, []string{"refactor", "docs pass", "notes"}) {
 				t.Errorf("with no daemon the rows are %q: the conversations stay", names)
 			}
 			// Nothing panics: every key on what is left, and on nothing.
@@ -526,8 +529,17 @@ func TestSessionsWatchSeesNoChangeKeys(t *testing.T) {
 		sessionsSelect(t, s, name)
 		run(t, host, press("r", "s", "x", "m", "n")...)
 	}
+	// ⏎ on a stopped session or a conversation would resume: not for watch.
+	for _, name := range []string{"fix-tests", "docs pass"} {
+		sessionsSelect(t, s, name)
+		run(t, host, press("enter")...)
+	}
 	if g := got(); len(g) != 0 {
 		t.Errorf("watch reached %q", g)
+	}
+	sessionsSelect(t, s, "fix-tests")
+	if h := help(); !slices.Equal(h, []string{"/", "c", "↑/k", "↓/j"}) {
+		t.Errorf("watch on a stopped session is offered %q", h)
 	}
 	sessionsSelect(t, s, "refactor")
 	run(t, host, press("enter")...)
@@ -546,12 +558,44 @@ func TestSessionsWatchSeesNoChangeKeys(t *testing.T) {
 	}
 }
 
+// sessionsMore are three claude sessions beside the fixture's: done, ended
+// with exit 0 and resumable; bare, live with no known conversation; and
+// lost, interrupted with no known conversation.
+func sessionsMore() []client.Session {
+	return append(sessionsFixture(),
+		client.Session{ID: "t-done", Name: "done", Kind: "account", State: "ended", Status: "stopped", Provider: "claude",
+			Account: 12, Cwd: "/home/me/api", Conversation: "d09e0000-1111-4222-8333-444455556666", Resumable: true,
+			Started: sessionsAgo(9 * time.Hour), Ended: sessionsTime(sessionsAgo(8 * time.Hour)), Exit: sessionsInt(0)},
+		client.Session{ID: "t-bare", Name: "bare", Kind: "account", State: "live", Status: "running", Provider: "claude",
+			Account: 12, Cwd: "/home/me/api", Reachable: true, Started: sessionsAgo(4 * time.Hour)},
+		client.Session{ID: "t-lost", Name: "lost", Kind: "account", State: "interrupted", Status: "stopped", Provider: "claude",
+			Account: 12, Cwd: "/home/me/api", Started: sessionsAgo(9 * time.Hour), Ended: sessionsTime(sessionsAgo(7 * time.Hour)),
+			Exit: sessionsInt(-1)})
+}
+
 func TestEnterDoesWhatTheRowAllows(t *testing.T) {
 	host, _ := sessionsOn(t, "control", Options{})
 	s := host.tab()
 	got := sessionsCalls(s)
+	run(t, host, sessionsMsg{List: sessionsMore()})
+	enterSays := func(name string) string {
+		sessionsSelect(t, s, name)
+		for _, k := range s.Keys() {
+			if k.Help().Key == "⏎" {
+				return k.Help().Desc
+			}
+		}
+		return ""
+	}
+	for name, want := range map[string]string{"refactor": "attach", "fix-tests": "resume", "docs pass": "resume",
+		"done": "why not", "old": "why not"} {
+		if got := enterSays(name); got != want {
+			t.Errorf("⏎ on %s says %q, not %q", name, got, want)
+		}
+	}
 	var toasts []string
 	for _, step := range []struct{ row, key string }{
+		{"done", "enter"}, {"done", "r"}, {"bare", "m"}, {"lost", "m"}, {"lost", "r"}, {"lost", "enter"},
 		{"refactor", "enter"}, {"fix-tests", "enter"}, {"old", "enter"}, {"docs pass", "enter"},
 		{"refactor", "w"}, {"audit", "w"}, {"fix-tests", "w"},
 		{"fix-tests", "r"}, {"docs pass", "r"}, {"refactor", "r"},
@@ -570,18 +614,38 @@ func TestEnterDoesWhatTheRowAllows(t *testing.T) {
 		}
 	}
 	want := []string{
+		"resume done",
 		"attach refactor false", "resume fix-tests", "resume docs pass",
 		"attach refactor true", "attach audit true",
 		"resume fix-tests", "resume docs pass",
 		"stop refactor", "forget fix-tests",
 		"move refactor", "move fix-tests", "move docs pass",
-		"copy refactor", "new 2 live",
+		"copy refactor", "new 3 live",
 	}
 	if g := got(); !slices.Equal(g, want) {
 		t.Errorf("the keys reached\n%q\nnot\n%q", g, want)
 	}
-	if len(toasts) != 1 || !strings.Contains(toasts[0], "old cannot be resumed: codex resumes with its own CLI's arguments") {
-		t.Errorf("enter on a session that cannot be resumed said %q", toasts)
+	wantToasts := []string{
+		"done: r resumes done",
+		"lost: lost cannot be resumed: its conversation is not known",
+		"old: old cannot be resumed: codex resumes with its own CLI's arguments",
+	}
+	if !slices.Equal(toasts, wantToasts) {
+		t.Errorf("enter on sessions it does not resume said\n%q\nnot\n%q", toasts, wantToasts)
+	}
+	// A session with no known conversation says why m does not move it.
+	for name, why := range map[string]string{"bare": "m cannot move it: its conversation is not known",
+		"lost": "its conversation is not known"} {
+		sessionsSelect(t, s, name)
+		r, _ := s.current()
+		if d := ansi.Strip(strings.Join(s.details(r, 200), "\n")); !strings.Contains(d, why) {
+			t.Errorf("%s's details do not say %q:\n%s", name, why, d)
+		}
+		for _, k := range s.Keys() {
+			if h := k.Help().Key; h == "m" || h == "r" {
+				t.Errorf("%s offers %s", name, h)
+			}
+		}
 	}
 	// A change's answer that asks for it attaches, with the keyboard.
 	run(t, host, sessionChangedMsg{Session: sessionsFixture()[2], Attach: true, Said: "resumed fix-tests"})
@@ -662,9 +726,126 @@ func TestPollingFollowsWhatIsShown(t *testing.T) {
 	run(t, host, shownMsg{Place: tabsSessions})
 	step(0, 9, 2, "Sessions again")
 	step(2*time.Second, 10, 2, "2 s into Sessions again")
+	// One minute chain runs, however often Sessions is shown.
+	step(58*time.Second, 11, 3, "two minutes after the first show")
 	run(t, host, sessionChangedMsg{Session: client.Session{ID: "t-x", Name: "x", State: "live"}})
-	if n := count("Conversations()"); n != 3 {
-		t.Errorf("a change's answer read the conversations %d times in all, not 3", n)
+	if n := count("Conversations()"); n != 4 {
+		t.Errorf("a change's answer read the conversations %d times in all, not 4", n)
+	}
+}
+
+func TestAPollNeverStacks(t *testing.T) {
+	ticks := &fakeTicks{clock: p4FakesNow}
+	release := make(chan struct{})
+	f := &fakeSessions{SessionsFn: func(ctx context.Context) ([]client.Session, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return sessionsFixture(), nil
+	}}
+	e := newP4Env(t, Options{Sessions: f, Tick: ticks.tick}, "control", sessionsListing())
+	host := &sessionsHost{e: e, t: newSessions(e)}
+	run(t, host, shownMsg{Place: tabsSessions})
+	run(t, host, ticks.advance(2*time.Second)...)
+	run(t, host, ticks.advance(2*time.Second)...)
+	n := 0
+	for _, c := range f.calls() {
+		if c == "Sessions()" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("a poll still out was asked again: %d calls", n)
+	}
+	close(release)
+	await(t, host)
+	if names := sessionsNames(host.tab()); len(names) == 0 {
+		t.Error("the answer of the poll that was out was not taken")
+	}
+}
+
+func TestOffersComeOnlyAfterTheFirstListing(t *testing.T) {
+	e := newP4Env(t, Options{Sessions: &fakeSessions{}}, "control", sessionsListing())
+	host := &sessionsHost{e: e, t: newSessions(e)}
+	got := sessionsCalls(host.tab())
+	run(t, host, listingMsg{Listing: sessionsListing()})
+	if g := got(); len(g) != 0 {
+		t.Errorf("the first listing reached %q", g)
+	}
+	run(t, host, listingMsg{Err: errors.New("x")}, listingMsg{Listing: sessionsListing()})
+	if g := got(); !slices.Equal(g, []string{"offer"}) {
+		t.Errorf("a second listing reached %q, not one offer", g)
+	}
+}
+
+func TestOneConversationInTwoHomesIsTwoRows(t *testing.T) {
+	conv := sessionsConvs()[1]
+	on12 := conv
+	on12.Account, on12.Label, on12.At = 12, "work@example.com", sessionsAgo(4*time.Hour)
+	between := Conversation{Account: 12, Label: "work@example.com", Provider: "claude", ID: "be70ee00-1111-4222-8333-444455556666",
+		Name: "between", Dir: "/home/me/x", At: sessionsAgo(3*time.Hour + 30*time.Minute)}
+	host, _ := sessionsOn(t, "control", Options{})
+	s := host.tab()
+	got := sessionsCalls(s)
+	run(t, host, sessionsMsg{}, sessionsMsg{}, conversationsMsg{List: []Conversation{conv, between, on12}})
+	s.sel = sessionsKey(s.rows()[0])
+	if names := sessionsNames(s); !slices.Equal(names, []string{"docs pass", "between", "docs pass"}) {
+		t.Fatalf("the rows are %q", names)
+	}
+	var seen []string
+	for range 4 {
+		seen = append(seen, s.sel)
+		marked := 0
+		for _, l := range strings.Split(ansi.Strip(s.View(80, 24)), "\n") {
+			if strings.HasPrefix(l, ">") {
+				marked++
+			}
+		}
+		if marked != 1 {
+			t.Errorf("%d rows are drawn selected with %q selected", marked, s.sel)
+		}
+		run(t, host, press("down")...)
+	}
+	want := []string{"c:13:" + conv.ID, "c:12:" + between.ID, "c:12:" + conv.ID, "c:12:" + conv.ID}
+	if !slices.Equal(seen, want) {
+		t.Errorf("↓ visits %q, not %q", seen, want)
+	}
+	run(t, host, press("r")...)
+	if r, _ := s.current(); r.C == nil || r.C.Account != 12 {
+		t.Errorf("the selected row is %+v, not the copy on 12", r)
+	}
+	if g := got(); !slices.Equal(g, []string{"resume docs pass"}) {
+		t.Errorf("r reached %q", g)
+	}
+}
+
+// A poll that says no daemon, answered after n started one and its
+// session, keeps that session listed and selected.
+func TestANoDaemonPollKeepsASessionJustStarted(t *testing.T) {
+	f := &fakeSessions{SessionsFn: func(context.Context) ([]client.Session, error) { return nil, client.ErrNoDaemon }}
+	host, _ := sessionsOn(t, "control", Options{Sessions: f})
+	s := host.tab()
+	fresh := client.Session{ID: "t-fresh", Name: "fresh", State: "live", Status: "running", Started: sessionsAgo(0)}
+	run(t, host, sessionChangedMsg{Session: fresh})
+	if s.sel != "s:t-fresh" || !slices.Contains(sessionsNames(s), "fresh") {
+		t.Errorf("a no-daemon poll dropped the session just started: %q, rows %q", s.sel, sessionsNames(s))
+	}
+}
+
+func TestNothingIsOfferedWithNoSessionBackend(t *testing.T) {
+	e := newP4Env(t, Options{}, "control", sessionsListing())
+	host := &sessionsHost{e: e, t: newSessions(e)}
+	s := host.tab()
+	got := sessionsCalls(s)
+	for _, k := range s.Keys() {
+		if h := k.Help().Key; h != "↑/k" && h != "↓/j" {
+			t.Errorf("with no session backend %s is offered", h)
+		}
+	}
+	run(t, host, press("n", "/", "enter")...)
+	if g := got(); len(g) != 0 || s.Typing() {
+		t.Errorf("with no session backend the keys reached %q (filter focused: %v)", g, s.Typing())
 	}
 }
 
@@ -684,7 +865,7 @@ func TestSessionsSaysWhatFailsOnce(t *testing.T) {
 	if n := toasts(sessionsMsg{Err: boom}, sessionsMsg{Err: boom}); n != 1 {
 		t.Errorf("a failure said twice gave %d toasts", n)
 	}
-	if names := sessionsNames(s); len(names) != 5 {
+	if names := sessionsNames(s); len(names) != 6 {
 		t.Errorf("a failure emptied the list: %q", names)
 	}
 	if n := toasts(sessionsMsg{List: sessionsFixture()}, sessionsMsg{Err: boom}); n != 1 {
@@ -713,7 +894,7 @@ func TestSessionsClickAndWheel(t *testing.T) {
 		t.Errorf("a click on fix-tests selects %q", s.sel)
 	}
 	run(t, host, tea.MouseClickMsg{X: 5, Y: 0, Button: tea.MouseLeft}, tea.MouseClickMsg{X: 60, Y: at - 1, Button: tea.MouseLeft},
-		tea.MouseClickMsg{X: 5, Y: at - 1, Button: tea.MouseRight})
+		tea.MouseClickMsg{X: 5, Y: at - 1, Button: tea.MouseRight}, tea.MouseClickMsg{X: 60, Y: at + 1, Button: tea.MouseLeft})
 	if s.sel != "s:t-fix" {
 		t.Errorf("a click on a group line, the details or with the right button moved the selection to %q", s.sel)
 	}
@@ -724,6 +905,15 @@ func TestSessionsClickAndWheel(t *testing.T) {
 	run(t, host, tea.MouseWheelMsg{X: 5, Y: 1, Button: tea.MouseWheelUp}, tea.MouseWheelMsg{X: 5, Y: 1, Button: tea.MouseWheelUp})
 	if s.sel != "s:t-audit" {
 		t.Errorf("the wheel up twice selects %q", s.sel)
+	}
+	// c copies a folder: a session with none has nothing to copy.
+	got := sessionsCalls(s)
+	run(t, host, sessionsMsg{List: []client.Session{{ID: "t-nf", Name: "nofolder", State: "live", Status: "running",
+		Started: sessionsAgo(time.Minute)}}})
+	sessionsSelect(t, s, "nofolder")
+	run(t, host, press("c")...)
+	if g := got(); len(g) != 0 {
+		t.Errorf("c on a session with no folder reached %q", g)
 	}
 }
 

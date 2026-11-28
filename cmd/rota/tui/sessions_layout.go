@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/professor93/rota/cmd/rota/client"
@@ -115,12 +116,13 @@ func sessionsLayoutTotal(cols []col) int {
 func sessionsLive(s client.Session) bool { return s.Ended == nil }
 
 // sessionsKey is a row's key, which the selection follows: a session's id,
-// or a conversation's.
+// or a conversation's account and id, since one conversation can be in
+// two homes (a resume or a move copies it, R34) and is then two rows.
 func sessionsKey(r sessRow) string {
 	if r.S != nil {
 		return "s:" + r.S.ID
 	}
-	return "c:" + r.C.ID
+	return "c:" + strconv.Itoa(r.C.Account) + ":" + r.C.ID
 }
 
 // rows are the rows in R18's order, filtered: live sessions, newest
@@ -158,7 +160,7 @@ func (t *sessionsTab) rows() []sessRow {
 		return cmp.Or(b.S.Ended.Compare(*a.S.Ended), strings.Compare(a.S.ID, b.S.ID))
 	})
 	slices.SortStableFunc(convs, func(a, b sessRow) int {
-		return cmp.Or(b.C.At.Compare(a.C.At), strings.Compare(a.C.ID, b.C.ID))
+		return cmp.Or(b.C.At.Compare(a.C.At), strings.Compare(sessionsKey(a), sessionsKey(b)))
 	})
 	return slices.Concat(live, stopped, convs)
 }

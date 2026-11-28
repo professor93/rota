@@ -4,8 +4,9 @@ Live · 2 · 1 need you
 Stopped · 2
    fix-tests    interrupted #12 work@example.com     2h 0m
    old          ended 0     #3 cdx@example.com       1d 2h
-Conversations · 1
+Conversations · 2
    docs pass    claude      #13 home@example.com     3h 0m
+   notes        claude      shared                   5h 0m
 ────────────────────────────────────────────────────────────
 refactor
 needs you: waiting for permission
@@ -17,4 +18,3 @@ it
 conversation c0ffee11
 started 19:14 (1h 3m)
 keyboard local · 1 watching
-size 120×40
