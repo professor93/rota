@@ -723,8 +723,9 @@ channel with the SSH server's chord, the way back saying
 choice, saying the `rota set <id> --remote-control` to run on the machine
 itself, and `clear` leaves Remote Control as it is. There is no `o`, since
 no browser of yours is on that machine; `c` copies to your own terminal.
-The colours come from `TERM`, the one variable the server takes, and an
-Ask runs under the daemon's own limits. A login begun and not finished ends with where to
+The colours come from `TERM`, the one variable the server takes, so
+`NO_COLOR` counts only on your own machine, and an Ask runs under the
+daemon's own limits. A login begun and not finished ends with where to
 finish it, *The login stays open for 12m: rota login <login-id> <code>; run
 it on desk*.
 
