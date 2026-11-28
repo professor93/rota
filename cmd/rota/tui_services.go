@@ -28,6 +28,7 @@ import (
 	"github.com/professor93/rota/cmd/rota/notify"
 	"github.com/professor93/rota/cmd/rota/tui"
 	"github.com/professor93/rota/internal/holdwire"
+	"github.com/professor93/rota/wire"
 )
 
 // tuiServicesOptions is what the Services tab's backend reads and runs:
@@ -482,21 +483,20 @@ var tuiServicesQuote = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 // credential (sk-ant- and 16 key characters) with nothing asked of what
 // comes before it, and what is left of one whose first letters something
 // took, ant- and 20 key characters among which a digit, _ or a capital
-// stands, as in every key and in no run of plain words. Besides, the other
-// providers' keys as the API's events take them out (api's otherSecret):
-// an OpenAI key (sk-, sk-proj-…) or an xAI key (xai-…) standing as a word
-// of its own.
+// stands, as in every key and in no run of plain words. The other
+// providers' keys, an OpenAI key (sk-, sk-proj-…) or an xAI key (xai-…),
+// are wire.Unsecret's, as the API's events take them out.
 var (
-	tuiServicesKey      = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)
-	tuiServicesKeyTail  = regexp.MustCompile(`ant-[A-Za-z0-9_-]{20,}`)
-	tuiServicesKeyOther = regexp.MustCompile(`(^|[^A-Za-z0-9])(sk|xai)-[A-Za-z0-9_-]{16,}`)
+	tuiServicesKey     = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)
+	tuiServicesKeyTail = regexp.MustCompile(`ant-[A-Za-z0-9_-]{20,}`)
 )
 
 // tuiServicesUnsecret is s with every credential taken out, in
 // wire.Unsecret's words, whatever character stands before it: a letter a
 // joiner or an escape left there does not make one a word of something
 // else's. A long run after ant- with a digit, _ or a capital in it is taken
-// for one too, and so are an OpenAI and an xAI key.
+// for one too, and last wire.Unsecret takes out whatever else it would, an
+// OpenAI and an xAI key among them.
 func tuiServicesUnsecret(s string) string {
 	s = tuiServicesKey.ReplaceAllString(s, "sk-ant-[not repeated]")
 	s = tuiServicesKeyTail.ReplaceAllStringFunc(s, func(run string) string {
@@ -505,7 +505,7 @@ func tuiServicesUnsecret(s string) string {
 		}
 		return run
 	})
-	return tuiServicesKeyOther.ReplaceAllString(s, "${1}${2}-[not repeated]")
+	return wire.Unsecret(s)
 }
 
 // tuiServicesClean is s on one line with nothing a terminal would act on: a

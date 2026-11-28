@@ -50,9 +50,9 @@ import (
 //     Tamil, Malayalam) its first consonant, its vowel signs and conjuncts
 //     dropped, as F9 rules. No other way keeps such a word one width to
 //     both the renderer and a terminal counting graphemes.
-//   - Whatever is shaped like an Anthropic key is taken out, as
-//     wire.Unsecret has it, but only in the cleaned text: a key a dropped
-//     character split is whole there, and goes whole.
+//   - Whatever is shaped like an Anthropic, OpenAI or xAI key is taken
+//     out, as wire.Unsecret has it, but only in the cleaned text: a key a
+//     dropped character split is whole there, and goes whole.
 //
 // clean of what clean gave is the same text.
 func clean(s string) string {

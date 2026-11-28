@@ -1,6 +1,8 @@
 package wire
 
 import (
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -43,6 +45,155 @@ func TestSecretsAreFoundOnlyWhereTheyStand(t *testing.T) {
 	} {
 		if HoldsSecret(s) || Unsecret(s) != s {
 			t.Fatalf("an ordinary string was taken for a key: %q -> %q", s, Unsecret(s))
+		}
+	}
+}
+
+// An Anthropic credential glued to a letter or digit is taken out too: its
+// own prefix and a capital or an _ in what follows mark it, where a word
+// boundary does not.
+func TestAGluedAnthropicKeyIsTakenOut(t *testing.T) {
+	const key = "sk-ant-api03-TESTONLY-not-a-real-key-0000000000-WXYZ"
+	for _, c := range []struct{ in, want string }{
+		{"token" + key, "tokensk-ant-[not repeated]"},
+		{"Authorization: Bearer" + key + " was refused", "Authorization: Bearersk-ant-[not repeated] was refused"},
+		{"9" + key, "9sk-ant-[not repeated]"},
+		{"Xsk-ant-oat01-abcdefghijklmnop_qrst", "Xsk-ant-[not repeated]"},
+		{"x" + key + " and y" + key, "xsk-ant-[not repeated] and ysk-ant-[not repeated]"},
+		// A glued run with no mark of its own is a word; a key standing
+		// inside it after a dash still is a key.
+		{"task-ant-colony-sk-ant-abcdefghijklmnopq", "task-ant-colony-sk-ant-[not repeated]"},
+		// Runs of glued prefixes: the first that holds a mark after it.
+		{"xsk-ant-xsk-ant-xsk-ant-api03-ABCDEFGHIJKLMNOP", "xsk-ant-[not repeated]"},
+	} {
+		if got := Unsecret(c.in); got != c.want {
+			t.Errorf("Unsecret(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// OpenAI and xAI keys, which codex and grok accounts use, are taken out
+// where they stand as a word, each down to its prefix.
+func TestOpenAIAndXAIKeysAreTakenOut(t *testing.T) {
+	const (
+		legacy  = "sk-TESTONLYabcdefghijklmnopqrstuvwxyz0123456789AB"
+		project = "sk-proj-TESTONLY_not-a-real-project-key-0000000000"
+		service = "sk-svcacct-TESTONLY-not-a-real-service-account-key-11"
+		admin   = "sk-admin-TESTONLY-not-a-real-admin-key-2222222222"
+		xai     = "xai-TESTONLYabcdefghijklmnopqrstuvwxyz0123456789AB"
+	)
+	for _, k := range []string{legacy, project, service, admin, xai} {
+		prefix := k[:strings.IndexByte(k, '-')+1]
+		for _, c := range []struct{ in, want string }{
+			{k, prefix + "[not repeated]"},
+			{"error: " + k + " is bad", "error: " + prefix + "[not repeated] is bad"},
+			{`"` + k + `"`, `"` + prefix + `[not repeated]"`},
+			{"OPENAI_API_KEY=" + k, "OPENAI_API_KEY=" + prefix + "[not repeated]"},
+			{"/tmp/" + k + "/x", "/tmp/" + prefix + "[not repeated]/x"},
+			{"Bearer " + k, "Bearer " + prefix + "[not repeated]"},
+		} {
+			if got := Unsecret(c.in); got != c.want {
+				t.Errorf("Unsecret(%q) = %q, want %q", c.in, got, c.want)
+			}
+		}
+	}
+}
+
+// wireOrdinary is text a message holds that is no credential: words and
+// paths that contain a prefix's letters, flags, hex ids, UUIDs, and the
+// prefixes alone, as messages name them. wireGlue may stand right before
+// one, and wireBetween between two.
+var (
+	wireOrdinary = []string{
+		"risk-free", "task-", "desk-", "--disk-cache", "--disk-cache-size-limit-in-bytes", "disk-cache-dir",
+		"task-ant-colony-0f3a9c2d4e5b6a7f8091", "task-ant-550e8400-e29b-41d4-a716-446655440000",
+		"desk-550e8400-e29b-41d4-a716-446655440000", "risk-free-and-tasks-are-fine", "task-ant-colony-with-a-long-enough-tail",
+		"sk-learn-notes-for-the-team", "xai-grok-integration-tests", "sk-telecom-billing-service",
+		"0f3a9c2d4e5b6a7f80910f3a9c2d4e5b6a7f8091", "550e8400-e29b-41d4-a716-446655440000",
+		"sk-ant-", "sk-ant-oat", "sk-ant-api...", "sk-", "sk-proj-", "sk-svcacct-", "xai-", "maxai-", "the-task-ant-",
+		"/home/me/task-ant-colonies", "assistant-for-the-frontend-team", "kiosk-mode", "whisk-and-mask-",
+		"Task-Ant-Colony", "TASK-ANT", "--no-sk-ant-check", "é", "日本", "a", "0",
+	}
+	wireGlue    = []string{"", "", "", "x", "token", "9", "the", "ma", "-", "_", "--"}
+	wireBetween = []string{" ", "/", "=", ":", "\"", "\n", ", ", ".", "\t"}
+)
+
+// 300,000 strings built at random, with a fixed seed, from ordinary text
+// are left exactly as they were.
+func TestOrdinaryTextIsNeverTakenForAKey(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 8))
+	for range 300000 {
+		var b strings.Builder
+		for n := r.IntN(8); n >= 0; n-- {
+			b.WriteString(wireGlue[r.IntN(len(wireGlue))])
+			b.WriteString(wireOrdinary[r.IntN(len(wireOrdinary))])
+			b.WriteString(wireBetween[r.IntN(len(wireBetween))])
+		}
+		if s := b.String(); Unsecret(s) != s {
+			t.Fatalf("an ordinary string was taken for a key: %q -> %q", s, Unsecret(s))
+		}
+	}
+}
+
+// Unsecret reads as its rules say, one start after another, on 300,000
+// strings built at random with a fixed seed from what keys and their edges
+// are made of: the same text as a reading that tries every place with the
+// rules spelled out as patterns.
+func TestUnsecretIsItsRules(t *testing.T) {
+	alpha := []string{"s", "k", "-", "a", "n", "t", "x", "i", "_", "A", "z", "9", " ", ".", "é",
+		"sk-", "sk-ant-", "sk-ant-api03-", "sk-proj-", "xai-", "AAAAAAAA", "abcdefgh", "/", "\t"}
+	r := rand.New(rand.NewPCG(7, 9))
+	for range 300000 {
+		var b strings.Builder
+		for n := r.IntN(14); n >= 0; n-- {
+			b.WriteString(alpha[r.IntN(len(alpha))])
+		}
+		s := b.String()
+		if got, want := Unsecret(s), wireUnsecretSlowly(s); got != want {
+			t.Fatalf("Unsecret(%q) = %q, its rules give %q", s, got, want)
+		}
+	}
+}
+
+var (
+	wireAnthropicAt = regexp.MustCompile(`^sk-ant-([A-Za-z0-9_-]{16,})`)
+	wireOtherAt     = regexp.MustCompile(`^(sk|xai)-([A-Za-z0-9_-]{16,})`)
+	wireMark        = regexp.MustCompile(`[A-Z_]`)
+	wireAlnum       = regexp.MustCompile(`[A-Za-z0-9]`)
+)
+
+// wireUnsecretSlowly is Unsecret's comment, place by place.
+func wireUnsecretSlowly(s string) string {
+	var b strings.Builder
+	for k := 0; k < len(s); {
+		word := k == 0 || !wireAlnum.MatchString(s[k-1:k])
+		if m := wireAnthropicAt.FindStringSubmatch(s[k:]); m != nil && (word || wireMark.MatchString(m[1])) {
+			b.WriteString("sk-ant-[not repeated]")
+			k += len(m[0])
+			continue
+		}
+		if m := wireOtherAt.FindStringSubmatch(s[k:]); m != nil && word && wireMark.MatchString(m[2]) {
+			b.WriteString(m[1] + "-[not repeated]")
+			k += len(m[0])
+			continue
+		}
+		b.WriteByte(s[k])
+		k++
+	}
+	return b.String()
+}
+
+// However the text is built, Unsecret reads a run of key characters once:
+// 200,000 glued prefixes in one run take about as long as plain text.
+func TestUnsecretStaysLinear(t *testing.T) {
+	for _, s := range []string{
+		strings.Repeat("xsk-ant-", 200000),
+		strings.Repeat("sk-", 400000),
+		strings.Repeat("xai-sk-", 200000),
+		"x" + strings.Repeat("sk-ant-abc", 150000),
+	} {
+		if _, n := unsecret(s); n > 2*len(s) {
+			t.Errorf("%d bytes of key characters read in %d of text starting %q", n, len(s), s[:12])
 		}
 	}
 }
