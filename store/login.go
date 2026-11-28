@@ -186,7 +186,7 @@ func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Accou
 	// The reading, and any wait asked of it, belonged to the login this one
 	// replaces.
 	a.Quota, a.QuotaAt, a.QuotaWait = nil, 0, rota.QuotaWait{}
-	a.StagedSuperseded() // whatever is staged belongs to the previous login
+	s.signedIn(a) // whatever is staged belongs to the previous login
 	if err := s.Save(); err != nil {
 		return nil, false, err
 	}
