@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -431,6 +432,7 @@ func TestCleaningTakesASequenceOutWhole(t *testing.T) {
 		"a\x1b(Bb":             "a b",
 		"a\x1b%Gb":             "a b",
 		"a\x9b1mb":             "a b",
+		"a\x1b\x1b[1mb":        "a  b",
 		"a‍b‌c":                "a‍b‌c",
 	}
 	for in, want := range cases {
@@ -461,20 +463,79 @@ func TestTheAuditTailLeavesNoKey(t *testing.T) {
 	log.Info("terminal shared", "label", "\x1b(B"+key)
 	log.Info("terminal shared", "label", "\x9b1m"+key)
 	log.Info("terminal shared", "label", "\x1b%G"+key)
+	log.Info("terminal shared", "label", "‍"+key)
+	log.Info("terminal shared", "label", "x‌"+key)
+	log.Info("terminal shared", "label", "\x1b("+key)
+	log.Info("terminal shared", "label", "\x1b\x1b[1m"+key)
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	got := auditTail(path, 20)
-	if len(got) != 10 {
+	if len(got) != 14 {
 		t.Fatalf("%d lines: %+v", len(got), got)
 	}
 	for _, l := range got {
-		if strings.Contains(l.Text, "AAAAAAAAAAAAAAAA") || !strings.Contains(l.Text, "sk-ant-[not repeated]") {
+		if tuiServicesKeyLeft(l.Text) || !strings.Contains(l.Text, "ant-[not repeated]") {
 			t.Errorf("the key survived: %q", l.Text)
 		}
 		if strings.ContainsAny(l.Text, "\x1b\n\t\r") || strings.Contains(l.Text, `\`) {
 			t.Errorf("a control character or an escape is left: %q", l.Text)
 		}
+	}
+}
+
+// tuiServicesKeyLeft says whether any of a key is left in s: 16 of its
+// characters, or a run of 20 key characters after ant-.
+func tuiServicesKeyLeft(s string) bool {
+	return strings.Contains(s, "AAAAAAAAAAAAAAAA") || regexp.MustCompile(`ant-[A-Za-z0-9_-]{20,}`).MatchString(s)
+}
+
+// Whatever stands right before a key, an escape of any shape, a joiner, a
+// quote or a backslash, the key is taken out of the audit line.
+func TestEveryShapeBeforeAKeyIsTakenOut(t *testing.T) {
+	const key = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	before := map[string]string{
+		"CSI":            "\x1b[1m",
+		"CSI clear":      "\x1b[2J",
+		"OSC":            "\x1b]0;title\x07",
+		"two-character":  "\x1bc",
+		"nF charset":     "\x1b(B",
+		"nF percent":     "\x1b%G",
+		"nF space":       "\x1b F",
+		"nF hash":        "\x1b#8",
+		"lone C1 CSI":    "\x9b1m",
+		"ESC ESC":        "\x1b\x1b[1m",
+		"ESC unfinished": "\x1b(",
+		"ESC é":          "\x1bé",
+		"ZWJ":            "‍",
+		"ZWNJ":           "x‌",
+		"quote":          `"`,
+		"backslash":      `\`,
+		"letter":         "x",
+	}
+	for name, b := range before {
+		path := filepath.Join(t.TempDir(), "daemon.log")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slog.New(slog.NewTextHandler(f, nil)).With("pid", 1).Info("terminal shared", "label", b+key, "by", "owner")
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got := auditTail(path, 20)
+		if len(got) != 1 {
+			t.Fatalf("%s: %d lines", name, len(got))
+		}
+		if tuiServicesKeyLeft(got[0].Text) || !strings.HasSuffix(got[0].Text, " by=owner") {
+			t.Errorf("%s: %q", name, got[0].Text)
+		}
+	}
+	if s := tuiServicesUnsecret("k-ant-api03-AAAAAAAAAAAAAAAAAAAA and ant-BBBBBBBBBBBBBBBBBBBB"); tuiServicesKeyLeft(s) || strings.Contains(s, "BBBB") {
+		t.Fatalf("a key that lost its first letters survived: %q", s)
+	}
+	if s := tuiServicesUnsecret("task-ant-colony sk-ant-short"); s != "task-ant-colony sk-ant-short" {
+		t.Fatalf("what is no key was taken out: %q", s)
 	}
 }
 

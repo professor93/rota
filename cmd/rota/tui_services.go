@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,6 @@ import (
 	"github.com/professor93/rota/cmd/rota/notify"
 	"github.com/professor93/rota/cmd/rota/tui"
 	"github.com/professor93/rota/internal/holdwire"
-	"github.com/professor93/rota/wire"
 )
 
 // tuiServicesOptions is what the Services tab's backend reads and runs:
@@ -414,9 +414,10 @@ func auditTail(path string, n int) []tui.AuditLine {
 // and a credential right after them would then follow a letter, where
 // nothing takes it for one. So each value is read back to what was logged,
 // its control sequences each made a space (tuiServicesClean), and only then
-// written again, quoted where slog quoted it; what is shaped like a
-// credential is taken out of the line as a whole (wire.Unsecret), and the
-// tab's clean takes out the rest.
+// written again, quoted where slog quoted it but with only \ and " escaped,
+// so a joiner the cleaning kept stays itself. Last, whatever is shaped like
+// a credential is taken out wherever it starts (tuiServicesUnsecret), what
+// comes before it whatever it is, and the tab's clean takes out the rest.
 func tuiServicesAudit(line string) (tui.AuditLine, bool) {
 	var (
 		at     time.Time
@@ -448,7 +449,7 @@ func tuiServicesAudit(line string) (tui.AuditLine, bool) {
 		}
 		plain = tuiServicesClean(plain)
 		if strings.HasPrefix(token, `"`) {
-			token = strconv.Quote(plain)
+			token = `"` + tuiServicesQuote.Replace(plain) + `"`
 		} else {
 			token = plain
 		}
@@ -470,7 +471,29 @@ func tuiServicesAudit(line string) (tui.AuditLine, bool) {
 		return tui.AuditLine{}, false
 	}
 	text := strings.Join(append([]string{msg}, rest...), " ")
-	return tui.AuditLine{At: at, Text: wire.Unsecret(tuiServicesClean(text))}, true
+	return tui.AuditLine{At: at, Text: tuiServicesUnsecret(tuiServicesClean(text))}, true
+}
+
+// tuiServicesQuote escapes what a quoted value must, for a value already
+// cleaned of everything else.
+var tuiServicesQuote = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// The shapes tuiServicesUnsecret takes out, wherever they start: wire's
+// credential (sk-ant- and 16 key characters) with nothing asked of what
+// comes before it, and what is left of one whose first letters something
+// took, ant- and 20 key characters.
+var (
+	tuiServicesKey     = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{16,}`)
+	tuiServicesKeyTail = regexp.MustCompile(`ant-[A-Za-z0-9_-]{20,}`)
+)
+
+// tuiServicesUnsecret is s with every credential taken out, in
+// wire.Unsecret's words, whatever character stands before it: a letter a
+// joiner or an escape left there does not make one a word of something
+// else's. A long run after ant- is taken for one too.
+func tuiServicesUnsecret(s string) string {
+	s = tuiServicesKey.ReplaceAllString(s, "sk-ant-[not repeated]")
+	return tuiServicesKeyTail.ReplaceAllString(s, "ant-[not repeated]")
 }
 
 // tuiServicesClean is s on one line with nothing a terminal would act on: a
@@ -516,6 +539,8 @@ func tuiServicesEscape(rest string) int {
 		return 0
 	}
 	switch rest[0] {
+	case 0x1b:
+		return 0 // ESC ESC: the second starts a sequence of its own
 	case '[':
 		i := 1
 		for i < len(rest) && rest[i] >= 0x20 && rest[i] <= 0x3f {
