@@ -3425,14 +3425,19 @@ person shows in a tab that is not in front. *Stopped · N* folds its rows
 away and back again, which this device remembers; a stopped session that is
 open keeps its group unfolded. The list is refreshed when a terminal is
 started or stopped, when a frame about the open terminal arrives, and
-otherwise every ten seconds while somebody is looking at it. Where the server
-streams its events, the page also follows `GET /v1/events`, its credential in
-a header and never in the address, and refreshes the list half a second after
-a `session.*` or `viewer.*` event, once for all that arrive in that time — a
+otherwise every ten seconds while somebody is looking at it. While the page
+is shown it also follows `GET /v1/events`, its credential in a header and
+never in the address, and refreshes the list half a second after a
+`session.*` or `viewer.*` event, once for all that arrive in that time — a
 session starting, ending, wanting its person, going quiet, or gaining or
 losing a viewer — and once more as a dropped stream opens again, after 1, 2,
-4, 8 and then every 15 seconds; a server that answers it `404` or `405` is
-not asked again while the page is open.
+4, 8 and then every 15 seconds. A hidden page holds no stream, so that tabs
+left open do not take the browser's few connections to the server, and asks
+for the list every 30 seconds instead, which keeps the count in its title
+true; shown again, it opens the stream and asks for the list once. A `401`
+or `403` on the stream is not tried again with that credential, and a server,
+or a proxy in front of it, that answers `404` or `405`, or anything but an
+event stream, is not asked again while the page is open.
 
 **A link to a session.** The open terminal is in the address, as
 `/terminal#<id>`, so the address is a link to it; choosing another replaces
@@ -4485,9 +4490,11 @@ minutes, or its two largest units above that — `45s`, `12m`, `1h 3m`, `2h`,
 browser's `EventSource` reads as they are: `retry: 3000` first, then each
 event as an `id:` line, an `event:` line with its type and one `data:` line
 of its JSON, and `: ping` every 25 seconds while nothing happens, so that a
-proxy or a phone does not take a quiet stream for a dead one. A page signed
-in by its cookie opens `new EventSource("/v1/events")`; a bearer token is
-sent with `fetch` and the header, since `EventSource` cannot set one. The
+proxy or a phone does not take a quiet stream for a dead one. A page on this
+server can read it by its cookie with `new EventSource("/v1/events")`; the
+terminal page reads it with `fetch` and a stream reader either way, so that a
+bearer token goes in the `authorization` header, which `EventSource` cannot
+set. The
 answer says `Cache-Control: no-store` and `X-Accel-Buffering: no`, so that
 a proxy in front passes each event on as it comes.
 

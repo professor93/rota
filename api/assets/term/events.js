@@ -8,10 +8,19 @@
  * gaining a viewer asks for the list again, at most once in each
  * TERM_EVENTS_GAP. The poll goes on beside it unchanged, so a server with no
  * stream, or a stream that has dropped, is a list on the poll alone.
+ *
+ * The stream is held only while the page is shown. A browser speaking
+ * HTTP/1.1, as it does to a loopback or a tunnel, keeps six connections to
+ * a server, and six tabs each holding a stream would leave none for
+ * anything else. A hidden page closes its stream and asks for the list
+ * every TERM_EVENTS_HIDDEN instead, so the count of the sessions that need
+ * you in its title stays true; shown again, it opens the stream and asks
+ * for the list once.
  */
 
 const TERM_EVENTS_GAP = 500;      // ms: the most often an event refreshes the list
-const TERM_EVENTS_MAX = 64 << 10; // the server's own bound on one event
+const TERM_EVENTS_HIDDEN = 30000; // ms: how often a hidden page asks for the list
+const TERM_EVENTS_MAX = 64 << 10; // the most a frame may hold before its blank line
 
 let termEvAbort = null;  // the open stream's AbortController; there is never a second
 let termEvWith = "";     // the token it was opened with, "" for the cookie
@@ -20,20 +29,41 @@ let termEvTries = 0;     // drops since the last stream that said anything
 let termEvMissed = false; // a stream dropped, so events may have gone unheard
 let termEvDue = 0;       // the run a refresh is already due for, 0 for none
 let termEvOff = false;   // the server has no stream: not asked again for this page's life
+let termEvRefused = null; // the token a 401 or 403 was for ("" the cookie), null for none
+let termEvSlow = 0;      // the run a hidden page's slow poll is for, 0 for none
+let termEvHeard = false; // visibilitychange is listened for
+
+const termEvHidden = () => !!(typeof document !== "undefined" && document && document.hidden);
 
 // termEvents starts following the stream, unless it is followed already: a
 // second sign-in on one page opens no second stream, only a new one when the
-// credential it was opened with is not this page's any more.
+// credential it was opened with is not this page's any more. A hidden page
+// polls slowly instead, and a credential the stream refused is not tried on
+// it again.
 function termEvents() {
-  if (termEvOff || !schema) return;
+  if (!schema) return;
+  termEvListen();
+  if (termEvHidden()) {
+    if (termEvAbort) termEvClose();
+    termEvSlowPoll();
+    return;
+  }
+  if (termEvOff || termEvRefused === token) return;
   if (termEvAbort && termEvWith === token) return;
-  if (termEvAbort) termEventsStop();
+  if (termEvAbort) termEvClose();
   termEvOpen(termEvRun);
 }
 
-// termEventsStop stops following it: the stream is aborted, and no retry
-// or refresh already waiting does anything.
+// termEventsStop stops following it, for a sign-out: as termEvClose, and the
+// next sign-in may try the stream again whatever it refused before.
 function termEventsStop() {
+  termEvClose();
+  termEvRefused = null;
+}
+
+// termEvClose aborts the stream, and no retry, refresh or slow poll already
+// waiting does anything.
+function termEvClose() {
   termEvRun++;
   termEvDue = 0; termEvTries = 0; termEvMissed = false;
   const c = termEvAbort;
@@ -41,9 +71,40 @@ function termEventsStop() {
   if (c) { try { c.abort(); } catch {} }
 }
 
+// termEvListen listens for the page being hidden and shown, once.
+function termEvListen() {
+  if (termEvHeard) return;
+  termEvHeard = true;
+  try { document.addEventListener("visibilitychange", termEvShown); } catch {}
+}
+
+// termEvShown is the page hidden or shown: hidden, its stream is closed and
+// the list is asked for every TERM_EVENTS_HIDDEN; shown, the stream opens
+// again and the list is asked for once, for what was not heard meanwhile.
+function termEvShown() {
+  if (!schema) return;
+  termEvClose();
+  if (termEvHidden()) { termEvSlowPoll(); return; }
+  termEvents();
+  termEvRefresh(termEvRun);
+}
+
+// termEvSlowPoll asks for the list every TERM_EVENTS_HIDDEN while the page
+// is hidden and this run is current, and never twice over.
+function termEvSlowPoll() {
+  if (termEvSlow === termEvRun) return;
+  const run = termEvSlow = termEvRun;
+  const tick = () => termLater(() => {
+    if (run !== termEvRun || !schema || !termEvHidden()) return;
+    refreshTerminals().catch(() => {});
+    tick();
+  }, TERM_EVENTS_HIDDEN);
+  tick();
+}
+
 // termEvOpen opens one stream for run and reads it until it ends.
 async function termEvOpen(run) {
-  if (run !== termEvRun || termEvOff || termEvAbort || !schema) return;
+  if (run !== termEvRun || termEvOff || termEvAbort || !schema || termEvHidden()) return;
   const ctl = new AbortController();
   termEvAbort = ctl;
   termEvWith = token;
@@ -65,11 +126,22 @@ async function termEvOpen(run) {
     try { ctl.abort(); } catch {}
     return;
   }
+  // A credential the server does not take will not be taken in a minute
+  // either, and each try would be counted against this address: the
+  // stream is left until another credential, or another sign-in.
+  if (r.status === 401 || r.status === 403) {
+    termEvRefused = termEvWith;
+    termEvAbort = null;
+    try { ctl.abort(); } catch {}
+    return;
+  }
   if (!r.ok) { termEvDrop(ctl, run); return; }
   // What happened while there was no stream was not heard, so the list is
   // asked for once now rather than at the next poll.
   if (termEvMissed) { termEvMissed = false; termEvRefresh(run); }
-  let buf = "";
+  // buf is what has come since the last blank line, its line ends made \n;
+  // only each new chunk is made so, and searched from where buf ended.
+  let buf = "", half = false;
   try {
     const reader = r.body.getReader();
     const dec = new TextDecoder();
@@ -77,18 +149,18 @@ async function termEvOpen(run) {
       const { done, value } = await reader.read();
       if (!live()) return;
       if (done) break;
-      let text = buf + dec.decode(value, { stream: true });
+      let text = (half ? "\r" : "") + dec.decode(value, { stream: true });
       // A carriage return at the end may be half of a CRLF.
-      const half = text.endsWith("\r");
+      half = text.endsWith("\r");
       if (half) text = text.slice(0, -1);
-      text = text.replace(/\r\n?/g, "\n");
+      let from = Math.max(0, buf.length - 1);
+      buf += text.replace(/\r\n?/g, "\n");
       let at;
-      while ((at = text.indexOf("\n\n")) >= 0) {
-        const frame = text.slice(0, at);
-        text = text.slice(at + 2);
-        termEvFrame(frame, run);
+      while ((at = buf.indexOf("\n\n", from)) >= 0) {
+        termEvFrame(buf.slice(0, at), run);
+        buf = buf.slice(at + 2);
+        from = 0;
       }
-      buf = half ? text + "\r" : text;
       if (buf.length > TERM_EVENTS_MAX) break; // not an event: drop it and start again
     }
   } catch {}

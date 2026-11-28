@@ -60,6 +60,16 @@ const enc = new TextEncoder();
   const open = () => streams.filter(s => !(s.init.signal && s.init.signal.aborted) && !s.ended);
   const last = () => streams[streams.length - 1];
   const frame = (type, extra = {}) => 'id: 7\nevent: ' + type + '\ndata: ' + JSON.stringify(Object.assign({ id: 7, type }, extra)) + '\n\n';
+  // The page being hidden and shown. dom.js listens for nothing on the
+  // document, so this does, before the page first asks to.
+  const docListeners = {};
+  document.addEventListener = (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); };
+  const show = async hidden => {
+    document.hidden = hidden;
+    for (const fn of docListeners.visibilitychange || []) fn();
+    await settle();
+  };
+  const timers = () => JSON.stringify(page.timers.map(t => t.ms));
 
   // A token goes in a header, and never in the URL.
   page.nodes['#token'].value = TOKEN;
@@ -131,6 +141,16 @@ const enc = new TextEncoder();
   assert(heard[0].name === 'café' && heard[0].type === 'session.ended' && heard[0].exit === 0,
     'and whole, its character too: ' + JSON.stringify(heard[0]));
   assert(due(500) === 1, 'and refreshes the list');
+  fire(500);
+  // A chunk that ends a long event and carries two short ones whole is
+  // three events, each read once.
+  heard.length = 0;
+  s.push('data: {"type":"account.reset","name":"' + 'z'.repeat(300));
+  await settle();
+  s.push('"}\n\n' + frame('viewer.left') + frame('session.quiet'));
+  await settle();
+  assert(JSON.stringify(heard.map(e => e.type)) === '["account.reset","viewer.left","session.quiet"]',
+    'one chunk after a long one is every event in it, once: ' + JSON.stringify(heard.map(e => e.type)));
   fire(500);
   tp.termEvEvent = realEvent;
 
@@ -254,6 +274,141 @@ const enc = new TextEncoder();
   await settle();
   assert(s.init.signal.aborted && open().length === 1 && last().init.headers.authorization === 'Bearer ' + TOKEN,
     'a new credential replaces the stream, never adds one');
+
+  // More than 64 KiB with no blank line is no event: the stream is dropped
+  // and opened again, and one that only ever says that is not reset.
+  s = last();
+  s.push(': ping\n\n');
+  s.push('data: {"type":"session.started","name":"');
+  for (let i = 0; i < 5; i++) s.push('x'.repeat(16 << 10));
+  await settle();
+  assert(s.init.signal.aborted && open().length === 0 && due(1000) === 1, 'more than 64 KiB before a blank line drops the stream: ' + timers());
+  fire(1000);
+  await settle();
+  fire(500);
+  await settle();
+  s = last();
+  assert(open().length === 1 && s.reads >= 1, 'which opens again in 1 s');
+  s.push('data: ' + 'y'.repeat(70 << 10));
+  await settle();
+  assert(s.init.signal.aborted && due(2000) === 1, 'and dropped again, waits 2 s: ' + timers());
+  fire(2000);
+  await settle();
+  fire(500);
+  await settle();
+  assert(open().length === 1 && due(500) === 0, 'and opens: ' + timers());
+
+  // The stream is held only while the page is shown. Hidden, it is closed,
+  // a retry waiting does nothing, and the list is asked for every 30 s.
+  assert((docListeners.visibilitychange || []).length === 1, 'visibilitychange is listened for once, over every sign-in');
+  last().push(': ping\n\n');
+  last().end();
+  await settle();
+  assert(due(1000) === 1, 'a retry waits');
+  let hiddenAt = streams.length;
+  await show(true);
+  fire(1000);
+  await settle();
+  assert(streams.length === hiddenAt && open().length === 0, 'hidden, the retry opens nothing: ' + (streams.length - hiddenAt));
+  assert(due(30000) === 1, 'and the list is polled every 30 s: ' + timers());
+  before = lists();
+  fire(30000);
+  await settle();
+  assert(lists() === before + 1 && due(30000) === 1, 'once each 30 s: ' + (lists() - before) + ' ' + timers());
+  await tp.load();
+  tp.termEvents();
+  await settle();
+  assert(streams.length === hiddenAt && due(30000) === 1, 'asking again while hidden opens nothing, nor polls twice over: ' + timers());
+  // Shown, the stream opens and the list is asked for once.
+  before = lists();
+  await show(false);
+  assert(streams.length === hiddenAt + 1 && open().length === 1, 'shown, one stream opens: ' + (streams.length - hiddenAt));
+  assert(due(500) === 1, 'and one refresh is due: ' + timers());
+  fire(500);
+  fire(30000);
+  await settle();
+  assert(lists() === before + 1 && due(30000) === 0, 'one, and the slow poll has stopped: ' + (lists() - before) + ' ' + timers());
+  // Hidden with the stream open: it is aborted, and nothing opens it again.
+  s = last();
+  s.push(frame('session.started'));
+  await settle();
+  await show(true);
+  assert(s.init.signal.aborted && open().length === 0 && due(1000) === 0, 'hidden, an open stream is aborted: ' + timers());
+  before = lists();
+  fire(500);
+  await settle();
+  assert(lists() === before, 'and a refresh it had due does nothing');
+  hiddenAt = streams.length;
+  await show(true);
+  before = lists();
+  fire(30000);
+  await settle();
+  assert(lists() === before + 1 && due(30000) === 1, 'hidden twice is one slow poll: ' + (lists() - before) + ' ' + timers());
+  // Signed in while hidden: no stream, only the slow poll, until shown.
+  await tp.signOut();
+  fire(30000);
+  await settle();
+  assert(due(30000) === 0, 'signing out ends the slow poll: ' + timers());
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  assert(streams.length === hiddenAt && open().length === 0 && due(30000) === 1, 'a page signed in hidden opens no stream: ' + timers());
+  await show(false);
+  fire(500);
+  fire(30000);
+  await settle();
+  assert(streams.length === hiddenAt + 1 && open().length === 1 && due(30000) === 0, 'and opens one when shown: ' + timers());
+  // A page asked to follow while hidden, its hiding not yet heard, closes
+  // the stream it has.
+  s = last();
+  document.hidden = true;
+  tp.termEvents();
+  await settle();
+  assert(s.init.signal.aborted && open().length === 0 && due(30000) === 1, 'hidden, asking to follow closes the stream: ' + timers());
+  await show(false);
+  fire(500);
+  fire(30000);
+  await settle();
+  assert(open().length === 1, 'and shown, it opens');
+
+  // A 401 or a 403 is not retried for that credential: a revoked token is
+  // not tried again, by a drop, a retry or being shown, until another
+  // credential or another sign-in.
+  for (const status of [401, 403]) {
+    answer = { status, type: 'application/json' };
+    page.nodes['#token'].value = TOKEN + status;
+    await tp.connect();
+    await settle();
+    let k = streams.length;
+    assert(last().init.headers.authorization === 'Bearer ' + TOKEN + status && open().length === 0 && due(1000) === 0,
+      'a ' + status + ' is not retried: ' + timers());
+    answer = { status: 200, type: 'text/event-stream' };
+    tp.termEvents();
+    await show(true);
+    await show(false);
+    fire(500);
+    page.fire();
+    await settle();
+    assert(streams.length === k && open().length === 0, 'nor asked for again with that token: ' + (streams.length - k));
+    page.nodes['#token'].value = TOKEN;
+    await tp.connect();
+    await settle();
+    assert(streams.length === k + 1 && open().length === 1 && last().init.headers.authorization === 'Bearer ' + TOKEN,
+      'another token opens one stream');
+  }
+  answer = { status: 401, type: 'application/json' };
+  await tp.signOut();
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  let k401 = streams.length;
+  assert(open().length === 0 && due(1000) === 0, 'a cookie the stream refuses is not retried: ' + timers());
+  answer = { status: 200, type: 'text/event-stream' };
+  tp.termEvents();
+  await settle();
+  assert(streams.length === k401, 'nor asked for again');
+  await tp.signOut();
+  await tp.signIn('driver', 'right', () => {});
+  await settle();
+  assert(streams.length === k401 + 1 && open().length === 1, 'and another sign-in opens one stream');
 
   // A 404 stops it for the page's life.
   await tp.signOut();
