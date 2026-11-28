@@ -488,6 +488,34 @@ func TestArgumentsThatNameAConversationClaimIt(t *testing.T) {
 	}
 }
 
+// Arguments that name two different conversations are refused before
+// anything starts, naming both; the same one twice is one claim.
+func TestArgumentsThatNameTwoConversationsAreRefused(t *testing.T) {
+	p := withHeld(t, nil)
+	want := "the arguments name two conversations, c1 and c2; give one"
+	for _, args := range [][]string{
+		{"--resume", "c1", "--resume", "c2"},
+		{"--resume", "c1", "--session-id", "c2"},
+		{"-pr" + "c1", "--session-id=c2"},
+	} {
+		status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "args": args})
+		if status != http.StatusBadRequest || doc["error"] != want {
+			t.Errorf("%q: %d %v, want 400 %q", args, status, doc, want)
+		}
+	}
+	if n := len(p.api.everyTerminal()); n != 0 {
+		t.Fatalf("%d terminals were started", n)
+	}
+	status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "label": "twice", "args": []string{"--resume", "c1", "--session-id", "C1"}})
+	if status != http.StatusCreated {
+		t.Fatalf("the same conversation twice: %d %v", status, doc)
+	}
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
+	if want := "session twice is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+		t.Fatalf("a resume of the conversation named twice: %d %v, want 409 %q", status, doc, want)
+	}
+}
+
 // resume is for a claude account's CLI: a shell has no conversation, another
 // provider's CLI resumes with its own arguments, and an id that is not a
 // Claude Code session id is not put on a command line.

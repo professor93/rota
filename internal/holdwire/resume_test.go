@@ -415,8 +415,33 @@ func TestNamedConversationReadsTheIdTheArgumentsGive(t *testing.T) {
 		{[]string{"-xr", id}, ""},
 		{nil, ""},
 	} {
-		if got := NamedConversation(c.args); got != c.want {
-			t.Errorf("%q: names %q, want %q", c.args, got, c.want)
+		if got, other := NamedConversation(c.args); got != c.want || other != "" {
+			t.Errorf("%q: names %q and %q, want %q alone", c.args, got, other, c.want)
+		}
+	}
+}
+
+// Arguments that name two different conversations say both, in the order
+// given, however each is written; the same id twice, in any case, is one,
+// and a fork names none.
+func TestNamedConversationSaysASecondOne(t *testing.T) {
+	const a, b = "0b5c7f1e-6a2d-4e8b-9c3f-2d1a7e6b5c4d", "c0ffee11-6a2d-4e8b-9c3f-2d1a7e6b5c4d"
+	for _, c := range []struct {
+		args        []string
+		conv, other string
+	}{
+		{[]string{"--resume", a, "--resume", b}, a, b},
+		{[]string{"--resume", a, "--session-id", b}, a, b},
+		{[]string{"--session-id", b, "-r", a}, b, a},
+		{[]string{"-pr" + a, "--resume=" + b}, a, b},
+		{[]string{"-r", a, "-pr", b, "--session-id", a}, a, b},
+		{[]string{"--resume", a, "--resume", a}, a, ""},
+		{[]string{"--resume", a, "--session-id", strings.ToUpper(a)}, a, ""},
+		{[]string{"--resume", a, "--fork-session", "--session-id", b}, "", ""},
+		{[]string{"--resume", a, "--", "--resume", b}, a, ""},
+	} {
+		if conv, other := NamedConversation(c.args); conv != c.conv || other != c.other {
+			t.Errorf("%q: names %q and %q, want %q and %q", c.args, conv, other, c.conv, c.other)
 		}
 	}
 }

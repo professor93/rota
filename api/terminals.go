@@ -457,6 +457,19 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 			return nil, err
 		}
 	}
+	// The conversation the session starts on, as far as is known before it
+	// starts: its resume, or the one a claude account's arguments name by
+	// its id (--resume <id>, --session-id <id>), which is claimed alike. One
+	// they pick without naming it (--continue) is known only once the CLI
+	// says so, and arguments that name two cannot be claimed as one.
+	req.conv = req.Resume
+	if req.conv == "" && kind == termKindAccount {
+		var other string
+		if req.conv, other = holdwire.NamedConversation(req.Args); other != "" {
+			return nil, refuse(http.StatusBadRequest, fmt.Sprintf(
+				"the arguments name two conversations, %s and %s; give one", heldChangeShort(req.conv), heldChangeShort(other)))
+		}
+	}
 	list, err := s.reserveTerminal()
 	if err != nil {
 		return nil, err
@@ -467,15 +480,6 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	cwd, err := s.terminalCwd(req.Cwd)
 	if err != nil {
 		return nil, err
-	}
-	// The conversation the session starts on, as far as is known before it
-	// starts: its resume, or the one a claude account's arguments name by
-	// its id (--resume <id>, --session-id <id>), which is claimed alike. One
-	// they pick without naming it (--continue) is known only once the CLI
-	// says so.
-	req.conv = req.Resume
-	if req.conv == "" && kind == termKindAccount {
-		req.conv = holdwire.NamedConversation(req.Args)
 	}
 	// claimed lets go of the conversation a resume claimed, unless a
 	// terminal has taken it over.

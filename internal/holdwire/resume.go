@@ -158,23 +158,35 @@ func PicksConversation(args []string) (flag string) {
 // without naming it (--continue, -c, a bare --resume) cannot be known
 // before the CLI says so, and --fork-session writes a new conversation,
 // leaving the one named alone: either names none.
-func NamedConversation(args []string) (conv string) {
+//
+// other is a second, different conversation they name, or "": arguments
+// that name two (--resume a --resume b, --resume a --session-id b) cannot
+// be claimed as one, and are refused. The same id twice is one. With
+// --fork-session there is none, since the fork's own --session-id is how
+// Claude Code names the conversation it writes, and that one is new.
+func NamedConversation(args []string) (conv, other string) {
 	fork := false
 	resumePickWalk(args, func(name, value string) bool {
 		switch name {
 		case "--fork-session":
 			fork = true
 		case "--resume", "-r", "--session-id":
-			if conv == "" && conversationID(value) {
-				conv = strings.ToLower(value)
+			if !conversationID(value) {
+				break
+			}
+			switch id := strings.ToLower(value); {
+			case conv == "":
+				conv = id
+			case other == "" && id != conv:
+				other = id
 			}
 		}
 		return true
 	})
 	if fork {
-		return ""
+		return "", ""
 	}
-	return conv
+	return conv, other
 }
 
 // resumePickWalk calls pick, in order, for each flag of resumePicks that
