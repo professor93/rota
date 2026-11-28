@@ -245,14 +245,14 @@ func TestAddAClaudeAccountWithACode(t *testing.T) {
 	_, seen := run(t, m, tea.PasteMsg{Content: "GOOD"})
 	loginSaw(t, seen, selectMsg{Account: 14})
 	loginSaw(t, seen, refreshMsg{How: RefreshStale})
-	loginToasted(t, seen, "Added claude account 14")
+	loginToasted(t, seen, "Added #14 n@x")
 	if got := loginFinishes(b); !slices.Equal(got, [][2]string{{"abc123", "WRONG"}, {"abc123", "GOOD"}}) {
 		t.Errorf("finished %q", got)
 	}
 	if loginOf(m) != nil {
 		t.Error("the flow is still open after the account was added")
 	}
-	if !strings.Contains(plain(m), "Added claude account 14") {
+	if !strings.Contains(plain(m), "Added #14 n@x") {
 		t.Errorf("the toast is not shown:\n%s", plain(m))
 	}
 }
@@ -423,7 +423,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 		}
 		return LoginEnd{}, &client.Refusal{Status: 400, Message: loginWrong}
 	}
-	const went = "the long token went on account 13, which approved it"
+	const went = "the long token went on #13 b@x, which approved it"
 
 	t.Run("again", func(t *testing.T) {
 		m, b, _ := loginModel(t, loginRows())
@@ -437,7 +437,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 			t.Errorf("the long login does not say whom to approve as:\n%s", plain(m))
 		}
 		_, seen := run(t, m, tea.PasteMsg{Content: "LONG13"})
-		loginToasted(t, seen, "Long-lived token stored for #13, until 2027-11-10")
+		loginToasted(t, seen, "Long-lived token stored for #13 b@x, until 2027-11-10")
 		loginToasted(t, seen, went)
 		loginSaw(t, seen, selectMsg{Account: 13})
 		if loginOf(m) != nil {
@@ -447,7 +447,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 		loginSelect(t, m, 12)
 		loginPress(t, m, "l", "down", "enter")
 		_, seen = run(t, m, tea.PasteMsg{Content: "LONG12"})
-		loginToasted(t, seen, "Long-lived token stored for #12, until 2027-11-10")
+		loginToasted(t, seen, "Long-lived token stored for #12 a@x, until 2027-11-10")
 		if got := loginToasts(seen); slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "went on") }) {
 			t.Errorf("a token that went where it was asked is said to have gone elsewhere: %q", got)
 		}
@@ -461,7 +461,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 			t.Fatalf("n long began %+v first; the account comes first", got)
 		}
 		_, seen := run(t, m, tea.PasteMsg{Content: "GOOD"})
-		loginToasted(t, seen, "Added claude account 14")
+		loginToasted(t, seen, "Added #14 n@x")
 		loginSaw(t, seen, selectMsg{Account: 14})
 		if got := loginBegins(b); !slices.Equal(got, []LoginBegin{{Provider: "claude"}, {Provider: "claude", Long: true}}) {
 			t.Fatalf("the long login did not follow: %+v", got)
@@ -471,15 +471,15 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 			t.Errorf("the second approval does not name the account just added, or keeps the first code:\n%s", plain(m))
 		}
 		_, seen = run(t, m, tea.PasteMsg{Content: "LONG14"})
-		loginToasted(t, seen, "Long-lived token stored for #14, until 2027-11-10")
-		if slices.Contains(loginToasts(seen), went) || loginOf(m) != nil {
+		loginToasted(t, seen, "Long-lived token stored for #14 account-14, until 2027-11-10")
+		if slices.ContainsFunc(loginToasts(seen), func(s string) bool { return strings.Contains(s, "went on") }) || loginOf(m) != nil {
 			t.Errorf("toasts %q, flow open %v", loginToasts(seen), loginOf(m) != nil)
 		}
 
 		loginPress(t, m, "n", "enter", "down", "enter")
 		run(t, m, tea.PasteMsg{Content: "GOOD"})
 		_, seen = run(t, m, tea.PasteMsg{Content: "LONG13"})
-		loginToasted(t, seen, "the long token went on account 13, which approved it")
+		loginToasted(t, seen, "the long token went on #13 account-13, which approved it")
 
 		// The account is made when the long login cannot begin: the flow
 		// ends saying why, rather than offering to add it again.
@@ -492,7 +492,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 		}
 		loginPress(t, m, "n", "enter", "down", "enter")
 		_, seen = run(t, m, tea.PasteMsg{Content: "GOOD"})
-		loginToasted(t, seen, "Added claude account 14")
+		loginToasted(t, seen, "Added #14 n@x")
 		if txt := loginText(m); !strings.Contains(txt, "claude issues no long-lived token today; n begins another") {
 			t.Errorf("a long login that cannot begin is not said:\n%s", plain(m))
 		}
@@ -610,7 +610,7 @@ func TestAPasteFillsTheFieldOnceAndShowsNoKey(t *testing.T) {
 		}
 		got = loginPress(t, m, "enter")
 		seen = append(seen, got...)
-		loginToasted(t, seen, "Updated claude account 9")
+		loginToasted(t, seen, "Updated #9 console")
 		for _, s := range loginToasts(seen) {
 			if strings.Contains(s, "TESTONLY") {
 				t.Errorf("a toast holds the key: %q", s)
@@ -645,7 +645,7 @@ func TestAPasteFillsTheFieldOnceAndShowsNoKey(t *testing.T) {
 		if n := len(b.named("BeginLogin")); n != 0 {
 			t.Errorf("a setup token began a login (%d)", n)
 		}
-		loginToasted(t, seen, "Long-lived token stored for #12, until 2027-11-10")
+		loginToasted(t, seen, "Long-lived token stored for #12 a@x, until 2027-11-10")
 		loginToasted(t, seen, "rota cannot tell which claude.ai account a pasted token belongs to")
 		for _, s := range append(loginToasts(seen), plain(m)) {
 			if strings.Contains(s, "TESTONLY") {
@@ -682,7 +682,7 @@ func TestAPasteFillsTheFieldOnceAndShowsNoKey(t *testing.T) {
 		if c := b.named("PasteKey"); len(c) != 1 || c[0].Args[0] != backendHTTPKey || c[0].Args[1] != "work" {
 			t.Fatalf("pasted %v", c)
 		}
-		loginToasted(t, seen, "Added claude account 15")
+		loginToasted(t, seen, "Added #15 account-15")
 		loginToasted(t, seen, "the key was taken unchecked")
 		loginSaw(t, seen, selectMsg{Account: 15})
 	})
@@ -710,7 +710,7 @@ func TestAProviderFailureKeepsTheField(t *testing.T) {
 	if got := loginFinishes(b); !slices.Equal(got, [][2]string{{"abc123", "CODE1"}, {"abc123", "CODE1"}}) {
 		t.Errorf("sent %q", got)
 	}
-	loginToasted(t, seen, "Added claude account 14")
+	loginToasted(t, seen, "Added #14 account-14")
 
 	// A call that never answers is answered for at its deadline, and the
 	// field takes enter again.
@@ -725,7 +725,7 @@ func TestAProviderFailureKeepsTheField(t *testing.T) {
 		return LoginEnd{Account: 15, Provider: "claude", Status: "added"}, nil
 	}
 	_, seen = run(t, m, press("enter")...)
-	loginToasted(t, seen, "Added claude account 15")
+	loginToasted(t, seen, "Added #15 account-15")
 
 	// A begin the server refuses is said under the pick, and enter tries
 	// again.
@@ -946,7 +946,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 		// It ends as the step says. The step asks for the listing itself, so
 		// the flow does not ask again.
 		_, seen := run(t, m, stepDone{End: LoginEnd{Account: 7, Status: "refreshed"}})
-		loginToasted(t, seen, "Refreshed grok account 7")
+		loginToasted(t, seen, "Refreshed #7 grok-7")
 		loginSaw(t, seen, selectMsg{Account: 7})
 		if slices.Contains(seen, tea.Msg(refreshMsg{How: RefreshStale})) {
 			t.Error("the flow asks for the listing the delegated step already asks for")
@@ -986,7 +986,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 		if got := loginFinishes(b); !slices.Equal(got, [][2]string{{"def456", ""}}) {
 			t.Errorf("finished %q", got)
 		}
-		loginToasted(t, seen, "Added grok account 16")
+		loginToasted(t, seen, "Added #16 account-16")
 		loginSaw(t, seen, selectMsg{Account: 16})
 		// The account just registered is read in; the step's own end is
 		// the step's to refresh.
@@ -995,7 +995,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 			t.Errorf("the delegated step was made for %v", made)
 		}
 		_, seen = run(t, m, stepDone{End: LoginEnd{Account: 16, Status: "refreshed"}})
-		loginToasted(t, seen, "Refreshed grok account 16")
+		loginToasted(t, seen, "Refreshed #16 account-16")
 		if slices.Contains(seen, tea.Msg(refreshMsg{How: RefreshStale})) || loginOf(m) != nil {
 			t.Error("the delegated step's end is refreshed twice, or the flow stays open")
 		}
@@ -1015,7 +1015,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 		if got := loginFinishes(b); len(got) != 2 || got[1] != [2]string{"def456", "xai-TESTONLY-key-00000000"} {
 			t.Errorf("finished %q", got)
 		}
-		loginToasted(t, seen, "Added grok account 17")
+		loginToasted(t, seen, "Added #17 account-17")
 	})
 
 	t.Run("a key account of a provider that takes keys", func(t *testing.T) {
@@ -1053,7 +1053,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 			t.Errorf("the refused key is not kept, or is drawn:\n%s", p)
 		}
 		seen := loginSettle(t, m, press("enter")...)
-		loginToasted(t, seen, "Refreshed grok account 7")
+		loginToasted(t, seen, "Refreshed #7 grok-7")
 		if len(made) != 0 {
 			t.Errorf("a key account was sent to its CLI: %v", made)
 		}
@@ -1155,13 +1155,26 @@ func TestTheFlowOverTheRealAPI(t *testing.T) {
 		t.Fatal("approving as another account ended the flow")
 	}
 	seen := loginSettle(t, m, tea.PasteMsg{Content: "AS12"})
-	loginToasted(t, seen, "Refreshed claude account 12")
+	loginToasted(t, seen, "Refreshed #12 a@x")
 	loginSaw(t, seen, selectMsg{Account: 12})
 	if loginOf(m) != nil {
 		t.Error("the flow is still open")
 	}
 	if c := r.rec.last(t, "POST", "/v1/login/"+id); c.Body != `{"code":"AS12"}` {
 		t.Errorf("sent %s %s", c.Path, c.Body)
+	}
+}
+
+// A login that ends neither adding, refreshing nor updating an account is
+// said as signed in, naming the account as every toast does.
+func TestASignInNamesItsAccount(t *testing.T) {
+	m, _, _ := loginModel(t, loginRows())
+	loginSelect(t, m, 12)
+	loginPress(t, m, "l", "enter")
+	_, seen := run(t, m, stepDone{End: LoginEnd{Account: 12, Provider: "claude"}})
+	loginToasted(t, seen, "Signed in #12 a@x")
+	if loginOf(m) != nil {
+		t.Error("the flow is still open")
 	}
 }
 
@@ -1183,16 +1196,9 @@ func TestTheFlowAt80x24(t *testing.T) {
 	loginPress(t, m, "esc")
 	screens = append(screens, accountsPlain(loginFlowOf(t, m).View(80, 22)))
 	for _, s := range screens {
-		for i, l := range strings.Split(s, "\n") {
-			if w := textWidth(l); w > 80 {
-				t.Errorf("line %d is %d wide: %q", i, w, l)
-			}
-		}
-		if n := strings.Count(s, "\n"); n > 22 {
-			t.Errorf("%d lines in 22", n)
-		}
+		fits(t, s, 80, 22)
 	}
-	golden(t, "login-80x24", strings.Join(screens, "----\n"))
+	goldenNarrow(t, "login-80x24", strings.Join(screens, "----\n"))
 }
 
 func TestLoginUpdateDoesNoIO(t *testing.T) {
@@ -1310,7 +1316,7 @@ func TestAStepKeepsTheKeysItOffers(t *testing.T) {
 	}
 	// The page answers for itself, as the code step would have.
 	_, seen = run(t, m, stepDone{End: LoginEnd{Account: 14, Provider: "claude", Status: "added"}})
-	loginToasted(t, seen, "Added claude account 14")
+	loginToasted(t, seen, "Added #14 account-14")
 	if code == step(page) || loginOf(m) != nil {
 		t.Error("the flow did not end on the page's answer")
 	}
@@ -1399,7 +1405,7 @@ func TestAnAnswerForAFlowGoneGoesNowhere(t *testing.T) {
 		close(hold)
 		_, seen := await(t, m)
 		if finished {
-			loginToasted(t, seen, "Added claude account 14")
+			loginToasted(t, seen, "Added #14 account-14")
 			continue
 		}
 		run(t, m, ticks.advance(time.Second)...)
@@ -1483,7 +1489,7 @@ func TestAnAnswerAwaitedIsNeverLost(t *testing.T) {
 		}
 		close(hold)
 		_, seen = await(t, m)
-		loginToasted(t, seen, "Added claude account 14")
+		loginToasted(t, seen, "Added #14 account-14")
 		loginSaw(t, seen, selectMsg{Account: 14})
 		if loginOf(m) != nil {
 			t.Error("the flow is still open after its answer")
@@ -1517,7 +1523,7 @@ func TestAnAnswerAwaitedIsNeverLost(t *testing.T) {
 		}
 		close(hold)
 		_, seen := await(t, m)
-		loginToasted(t, seen, "Updated claude account 9")
+		loginToasted(t, seen, "Updated #9 console")
 		if loginOf(m) != nil {
 			t.Error("the flow is still open after its answer")
 		}
@@ -1542,7 +1548,7 @@ func TestAnAnswerAwaitedIsNeverLost(t *testing.T) {
 		}
 		close(hold)
 		_, seen := await(t, m)
-		loginToasted(t, seen, "Added claude account 14")
+		loginToasted(t, seen, "Added #14 account-14")
 		if m.aside != nil || loginOf(m) != nil {
 			t.Error("the flow is still kept after its answer")
 		}
@@ -1595,7 +1601,7 @@ func TestASignInByItselfIsNotCancelledUnsaid(t *testing.T) {
 	}
 	close(hold)
 	_, seen := await(t, m)
-	loginToasted(t, seen, "Added grok account 16")
+	loginToasted(t, seen, "Added #16 account-16")
 	if !slices.Equal(made, []int{16}) {
 		t.Errorf("the delegated step was made for %v", made)
 	}

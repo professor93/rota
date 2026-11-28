@@ -6,11 +6,13 @@ import (
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // rulesFile is one Go file of the package, as written and with its
@@ -169,6 +171,44 @@ func TestTheBannedCallsStayOut(t *testing.T) {
 				t.Errorf("%s: %s", rulesLine(f, loc[0]), r.why)
 			}
 		}
+	}
+}
+
+// TestNoTestSourceHidesACharacter: a test of cmd/rota's or the api's writes
+// each character that draws nothing, or turns the text around it, as an
+// escape (\u202e, \u200d), never literally: an editor, a diff and a review
+// show the escape, and would show nothing, or reorder the line, for the
+// character itself.
+func TestNoTestSourceHidesACharacter(t *testing.T) {
+	hidden := func(r rune) bool {
+		return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r)
+	}
+	seen := 0
+	for _, root := range []string{"..", filepath.Join("..", "..", "..", "api")} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			seen++
+			for i, line := range strings.Split(string(src), "\n") {
+				for _, r := range line {
+					if hidden(r) {
+						t.Errorf("%s:%d holds U+%04X literally; write it as an escape", path, i+1, r)
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seen < 100 {
+		t.Errorf("only %d test files were read", seen)
 	}
 }
 

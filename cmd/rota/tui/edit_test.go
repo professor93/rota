@@ -256,7 +256,7 @@ func TestEditSavesOnlyWhatChanged(t *testing.T) {
 			if after := editAfterChange(b); !slices.Contains(after, "Accounts(none)") {
 				t.Errorf("after the change the backend was asked %q, with no listing", after)
 			}
-			if got := plain(m); !strings.Contains(got, "saved claude account 1 (work@example.com)") {
+			if got := plain(m); !strings.Contains(got, "saved #1 work@example.com") {
 				t.Errorf("no toast says it was saved:\n%s", got)
 			}
 		})
@@ -505,6 +505,9 @@ func TestClearAsksFirstAndSendsTheFour(t *testing.T) {
 	if after := editAfterChange(b); !slices.Contains(after, "Accounts(none)") {
 		t.Errorf("after clearing the backend was asked %q", after)
 	}
+	if got := plain(m); !strings.Contains(got, "cleared the settings of #1 work@example.com") {
+		t.Errorf("no toast says the settings were cleared:\n%s", got)
+	}
 
 	// The confirm opens as enter's Update returns: a y typed straight after
 	// reaches it, not the form under it.
@@ -700,7 +703,7 @@ func TestRemoveNamesLiveSessions(t *testing.T) {
 	if i := slices.Index(calls, "Remove(3)"); !slices.Contains(calls[i:], "Accounts(none)") {
 		t.Errorf("after removing, the backend was asked %q", calls[i:])
 	}
-	if got := plain(m); !strings.Contains(got, "removed codex account 3 (cdx@example.com)") {
+	if got := plain(m); !strings.Contains(got, "removed #3 cdx@example.com") {
 		t.Errorf("nothing says it was removed:\n%s", got)
 	}
 	// A refusal is a toast, in the server's words.
@@ -709,7 +712,7 @@ func TestRemoveNamesLiveSessions(t *testing.T) {
 	}
 	run(t, m, press("d")...)
 	run(t, m, press("y")...)
-	if got := plain(m); !strings.Contains(got, "codex account 3 (cdx@example.com) was not removed: account is already running") {
+	if got := plain(m); !strings.Contains(got, "#3 cdx@example.com was not removed: account is already running") {
 		t.Errorf("a refused remove:\n%s", got)
 	}
 	// Pressed twice before it opens, it opens once.
@@ -806,7 +809,7 @@ func TestAnEditOfAnAccountRemovedElsewhereSaysSo(t *testing.T) {
 		}
 		run(t, m, press("down", "down", "d")...)
 		run(t, m, press("y")...)
-		if got := plain(m); !strings.Contains(got, gone) || strings.Contains(got, "was not removed") {
+		if got := plain(m); !strings.Contains(got, "#3 cdx@example.com is gone (removed elsewhere)") || strings.Contains(got, "was not removed") {
 			t.Errorf("a remove that found it gone says:\n%s", got)
 		}
 		calls := b.calls()

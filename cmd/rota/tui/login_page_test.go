@@ -782,7 +782,7 @@ func TestWhatIsTypedAfterWKeepsTheField(t *testing.T) {
 	f := loginFlowOf(t, m)
 	loginCodeOf(t, f)
 	seen := loginSettle(t, m, press("w")[0], tea.PasteMsg{Content: "ABCDEF123"})
-	loginToasted(t, seen, "Added claude account 14")
+	loginToasted(t, seen, "Added #14 account-14")
 	if loginOf(m) != nil {
 		t.Errorf("the flow is still open, showing %T", f.step)
 	}
@@ -1400,7 +1400,7 @@ func TestThePageFitsItsWidth(t *testing.T) {
 }
 
 // The widths again, in a test binary of its own measuring ambiguous
-// characters the other way, as TestTextBothEastAsianModes does.
+// characters wide, as TestTextBothEastAsianModes does.
 func TestThePageBothEastAsianModes(t *testing.T) {
 	if os.Getenv(textModeVar) != "" {
 		t.Skip("a child run")
@@ -1409,10 +1409,7 @@ func TestThePageBothEastAsianModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "RUNEWIDTH_EASTASIAN=") && !strings.HasPrefix(kv, textModeVar+"=") {
@@ -1420,9 +1417,7 @@ func TestThePageBothEastAsianModes(t *testing.T) {
 		}
 	}
 	env = append(env, textModeVar+"="+mode)
-	if mode == "wide" {
-		env = append(env, "RUNEWIDTH_EASTASIAN=1")
-	}
+	env = append(env, "RUNEWIDTH_EASTASIAN=1")
 	cmd := exec.Command(exe, "-test.count=1", "-test.v", "-test.run", "^(TestTextModeIsTheOneAsked|TestThePageFitsItsWidth)$")
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()

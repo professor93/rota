@@ -45,14 +45,7 @@ func TestTheConversationNoteIsWholeAtTheFloor(t *testing.T) {
 			for i := range n {
 				for _, rows := range []int{12, 14} {
 					view := o.View(60, rows)
-					if strings.Count(view, "\n")+1 > rows {
-						t.Errorf("the picker has more than %d lines", rows)
-					}
-					for _, l := range strings.Split(ansi.Strip(view), "\n") {
-						if textWidth(l) > 60 {
-							t.Errorf("%q is wider than 60", l)
-						}
-					}
+					fits(t, view, 60, rows)
 					if !strings.Contains(sessionsMoveText(view), note(20+i)) {
 						t.Errorf("at 60×%d with #%d chosen the note is not whole:\n%s", rows, 20+i, ansi.Strip(view))
 					}
@@ -61,7 +54,7 @@ func TestTheConversationNoteIsWholeAtTheFloor(t *testing.T) {
 					}
 				}
 				if i == n-1 && n == 8 {
-					golden(t, "move-60x14", sessionsPlain(o.View(60, 14)))
+					goldenNarrow(t, "move-60x14", sessionsPlain(o.View(60, 14)))
 				}
 				run(t, h, press("down")...)
 			}

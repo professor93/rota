@@ -99,7 +99,7 @@
  ⏎ send  esc leave the field  ctrl+c quit
 ----
  rota   Accounts  Sessions  Ask  Services                           ○ no daemon
-#   account         5h               7d               reset     state
+pos account         5h               7d               reset     state
 1   work@example.…  ▕█████░│░▏  62%  ▕██░░░░│░▏  21%  1h 3m     ok
 2   home@example.…  ▕█░░░░░░░▏  12%  ▕█░░░░░░░▏   7%  4h 10m    ok
 3   cdx@example.c…  n/a              n/a                        dead: l signs in
@@ -120,5 +120,5 @@ new@example.com  claude  id 4
 
 
 
-                                                         Added claude account 4
+                                                       Added #4 new@example.com
  ⏎ run  ⇧↑/K move up  ⇧↓/J move down  +/= max usage +5  ? help  q quit

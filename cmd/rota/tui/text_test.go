@@ -293,8 +293,8 @@ func TestTextKeysInEveryArrangement(t *testing.T) {
 		// Two sequences inside the prefix, the second after its dash: what
 		// is read with the characters put back starts sk- all the same.
 		{"C1 CSI takes the s, an OSC after sk-a", "x \u009b" + key[:4] + "\x1b]8;;u\x07" + key[4:]},
-		{"ZWSP inside the prefix", "refused sk-​ant-api03-" + textBody},
-		{"VS16 inside the prefix", "refused sk-️ant-api03-" + textBody},
+		{"ZWSP inside the prefix", "refused sk-\u200bant-api03-" + textBody},
+		{"VS16 inside the prefix", "refused sk-\ufe0fant-api03-" + textBody},
 	} {
 		if out := clean(c.in); textLeaks(out) {
 			t.Errorf("%s: clean(%q) = %q shows the key", c.name, c.in, out)
@@ -481,7 +481,7 @@ func TestTextRedactIsWireUnsecret(t *testing.T) {
 func TestTextEscapesNeverLeaveAControl(t *testing.T) {
 	alpha := []string{"\x1b", "[", "]", "P", "X", "^", "_", "\\", "\x07", "\u009b", "\x9b", "\u009d", "\u009c", "\x9c", "\u0090",
 		"0", "1", ";", "?", " ", "-", "m", "s", "k", "a", "n", "t", "A", "sk-ant-", "api03-", "AAAAAAAA", "AAAAAAAAAAAAAAAA",
-		"é", "日", "‍", "️", "\xff", "\x00", "\n", "(", "B", "7", "ൎ", "ᄀ", "ᅡ", "👨"}
+		"é", "日", "\u200d", "\ufe0f", "\xff", "\x00", "\n", "(", "B", "7", "ൎ", "ᄀ", "ᅡ", "👨"}
 	r := rand.New(rand.NewPCG(3, 4))
 	for range 50000 {
 		var b strings.Builder
@@ -694,14 +694,13 @@ func TestTextTimeLeftCountsUp(t *testing.T) {
 }
 
 // textModeVar names the mode a child run of TestTextBothEastAsianModes was
-// started in: "narrow" or "wide".
+// started in: "wide", ambiguous characters two columns.
 const textModeVar = "ROTA_TUI_TEXT_MODE"
 
 // TestTextBothEastAsianModes runs the width tests again in a test binary of
-// their own, in the mode this run is not: with RUNEWIDTH_EASTASIAN=1, the
-// supported setting for a terminal that draws ambiguous characters wide, or
-// without it. x/ansi reads the variable as the binary starts, so only a new
-// process changes the measure, and this run covers its own mode. The child
+// their own, with RUNEWIDTH_EASTASIAN=1, the supported setting for a
+// terminal that draws ambiguous characters wide. x/ansi reads the variable as the binary starts, so only a new
+// process changes the measure; this run is narrow (mainNarrow). The child
 // is this binary, started by its own path, with PATH still the empty
 // directory TestMain made, so it finds no CLI.
 func TestTextBothEastAsianModes(t *testing.T) {
@@ -713,12 +712,7 @@ func TestTextBothEastAsianModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := "^(TestTextModeIsTheOneAsked|TestTextRandomLabelsMeasureOneWay|TestFitCountsColumnsNotBytes|TestTheBarTicksAtTheThreshold|TestCleanDropsControlsAndKeys|TestTextRealWordsComeBack|TestTextWrapKeepsEveryLineInItsWidth|TestTextEveryCharacterMeasuresOneWayAfterClean)$"
-	// This run measures in one mode already; the child measures in the
-	// other.
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	{
 		var env []string
 		for _, kv := range os.Environ() {
@@ -727,9 +721,7 @@ func TestTextBothEastAsianModes(t *testing.T) {
 			}
 		}
 		env = append(env, textModeVar+"="+mode, "PATH="+os.Getenv("PATH"))
-		if mode == "wide" {
-			env = append(env, "RUNEWIDTH_EASTASIAN=1")
-		}
+		env = append(env, "RUNEWIDTH_EASTASIAN=1")
 		cmd := exec.Command(exe, "-test.run", tests, "-test.count=1", "-test.v", "-test.timeout=20m")
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
@@ -748,13 +740,9 @@ func TestTextModeIsTheOneAsked(t *testing.T) {
 	switch os.Getenv(textModeVar) {
 	case "":
 		t.Skip("run by TestTextBothEastAsianModes")
-	case "wide":
+	default:
 		if !textEastAsian() {
 			t.Fatal("asked for ambiguous characters wide, and … is one column")
-		}
-	default:
-		if textEastAsian() {
-			t.Fatal("asked for ambiguous characters narrow, and … is two columns")
 		}
 	}
 }

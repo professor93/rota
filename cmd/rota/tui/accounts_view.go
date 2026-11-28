@@ -14,7 +14,7 @@ import (
 // accountsViewTitles are the table's column titles, by the ladder's keys.
 // The provider's column has none, as in the design.
 var accountsViewTitles = map[string]string{
-	"place": "#", "id": "id", "account": "account", "provider": "",
+	"place": "pos", "id": "id", "account": "account", "provider": "",
 	"5h": "5h", "7d": "7d", "reset": "reset", "state": "state",
 }
 
@@ -84,15 +84,17 @@ func (a *accountsTab) scroll(height int) {
 	a.shown = n
 }
 
-// accountsViewHeader is the titles over the columns.
+// accountsViewHeader is the titles over the columns, each starting where
+// its column does. A title wider than its column, pos over a place's two
+// digits, takes all of the gap after it but one space.
 func accountsViewHeader(cols []col) string {
-	var cells []string
+	var b strings.Builder
 	for _, c := range cols {
 		if c.Shown {
-			cells = append(cells, fit(accountsViewTitles[c.Key], c.W))
+			b.WriteString(fit(fit(accountsViewTitles[c.Key], c.W+ladderGap-1), c.W+ladderGap))
 		}
 	}
-	return strings.TrimRight(strings.Join(cells, strings.Repeat(" ", ladderGap)), " ")
+	return strings.TrimRight(b.String(), " ")
 }
 
 // row is one account's line of the table. Every cell is exactly its
@@ -359,6 +361,25 @@ func accountsLabel(acct wire.Account) string {
 		return accountsViewLine(u, 12)
 	}
 	return "account-" + strconv.Itoa(acct.ID)
+}
+
+// accountsName is how a toast names an account, whichever tab or overlay
+// says it: its id and its label, as Sessions, Ask and the pickers draw it,
+// #1 work@example.com. It is cleaned, as accountsLabel is.
+func accountsName(acct wire.Account) string {
+	return "#" + strconv.Itoa(acct.ID) + " " + accountsLabel(acct)
+}
+
+// accountNamed is accountsName for account id, as the latest listing has
+// it; an account the listing does not hold yet is named as it will be
+// listed, from the email given.
+func (e *env) accountNamed(id int, email string) string {
+	for _, a := range e.list.Accounts {
+		if a.ID == id {
+			return accountsName(a)
+		}
+	}
+	return accountsName(wire.Account{ID: id, Email: email})
 }
 
 // accountsViewPlace is the account's place in the rotation, or "-" when it

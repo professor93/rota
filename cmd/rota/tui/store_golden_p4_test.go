@@ -34,7 +34,7 @@ func storeGoldenP4(t *testing.T, key string, w, h int) string {
 		o.Daemon = func(context.Context) Daemon { return daemon }
 	})
 	loginSettle(t, m, press(key)...)
-	return storeGoldenScreen(m)
+	return storeGoldenScreen(t, m)
 }
 
 func TestStoreGoldenSessionsAtThreeSizes(t *testing.T) {
@@ -46,7 +46,7 @@ func TestStoreGoldenSessionsAtThreeSizes(t *testing.T) {
 					t.Fatalf("the screen lacks %q:\n%s", want, screen)
 				}
 			}
-			golden(t, fmt.Sprintf("store-sessions-%dx%d", sz[0], sz[1]), screen)
+			goldenNarrow(t, fmt.Sprintf("store-sessions-%dx%d", sz[0], sz[1]), screen)
 		})
 	}
 }
@@ -58,5 +58,5 @@ func TestStoreGoldenServicesAt80x24(t *testing.T) {
 			t.Fatalf("the screen lacks %q:\n%s", want, screen)
 		}
 	}
-	golden(t, "store-services-80x24", screen)
+	goldenNarrow(t, "store-services-80x24", screen)
 }

@@ -517,7 +517,10 @@ func TestAskAt80x24(t *testing.T) {
 	run(t, m, press("space")...)
 	run(t, m, askAsk("what is 2+2? check it in a shell")...)
 	askSettle(t, m)
-	golden(t, "ask-80x24", askView(t, m, 80, 24))
+	fits(t, askOf(t, m).View(80, 24), 80, 24)
+	run(t, m, size(80, 24))
+	fits(t, m.View().Content, 80, 24)
+	goldenNarrow(t, "ask-80x24", askView(t, m, 80, 24))
 }
 
 func TestAskUpdateDoesNoIO(t *testing.T) {
@@ -678,7 +681,7 @@ func TestAskDrawsNoCommandsAndNoKeys(t *testing.T) {
 			return Listing{Default: 1, Accounts: []wire.Account{{ID: 1, Provider: "claude", Email: "\x1b[2Jevil@x"}}}, nil
 		},
 		AskFn: func(_ context.Context, _ Question, each func(message.Event)) (wire.End, error) {
-			each(message.Event{Type: "text", Text: "a\x1b]0;title\x07b and " + key + " 日本語のアカウント 👨‍👩‍👧 family"})
+			each(message.Event{Type: "text", Text: "a\x1b]0;title\x07b and " + key + " 日本語のアカウント 👨\u200d👩\u200d👧 family"})
 			each(message.Event{Type: "text", Text: "\nglued\x1b[2J" + key})
 			each(message.Event{Type: "tool", Tool: "\x1b[31mBash"})
 			return wire.End{Type: "done", Error: "\x1b[2J bad key " + key}, nil

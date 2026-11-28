@@ -316,7 +316,7 @@ func (o *sessionsMove) send(confirm bool) tea.Cmd {
 		o.closed = true
 		return nil
 	}
-	to := "#" + strconv.Itoa(o.to.ID) + " " + accountsLabel(o.to)
+	to := accountsName(o.to)
 	o.moving = "moving " + o.name + " to " + to + "…"
 	id, name, cols, rows := o.to.ID, o.name, o.e.width, o.e.height
 	said := "moved " + name + " to " + to

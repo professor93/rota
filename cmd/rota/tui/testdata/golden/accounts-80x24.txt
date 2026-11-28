@@ -1,4 +1,4 @@
-#   account         5h               7d               reset     state
+pos account         5h               7d               reset     state
 1   work@example.…  ▕█████░│░▏  62%  ▕██░░░░│░▏  21%  1h 3m     ok
 2   home@example.…  ▕█░░░░░░░▏  12%  ▕█░░░░░░░▏   7%  4h 10m    ok
 3   cdx@example.c…  ▕████████▏  95%                   2h 0m     dead: l signs in
