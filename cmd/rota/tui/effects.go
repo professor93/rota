@@ -45,6 +45,7 @@ func openURL(e *env, url string) tea.Cmd {
 	open := e.o.OpenURL
 	return func() tea.Msg {
 		if open == nil {
+			// Defensive: every o is disabled without OpenURL.
 			return toastMsg{Text: "no browser on this machine; copy the link instead", Level: levelWarn}
 		}
 		if err := open(url); err != nil {
@@ -63,6 +64,7 @@ func (m *Model) effect(msg tea.Msg) (tea.Cmd, bool) {
 		// program. Done still hears of it, with an error, so whatever the
 		// caller releases or says at the end still happens.
 		if msg.Cmd == nil {
+			// Defensive: launch already ends a nil attach.
 			if msg.Done == nil {
 				return nil, true
 			}
@@ -193,10 +195,4 @@ func (r *effectsRing) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return string(bytes.Clone(r.buf))
-}
-
-func (r *effectsRing) len() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.buf)
 }
