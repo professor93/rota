@@ -241,6 +241,35 @@ func TestASinkTestIsAnsweredFromTheStatusFile(t *testing.T) {
 	}
 }
 
+// A sink test whose caller goes, as the tab is left, ends then with the
+// caller's error, not at its own 15 seconds.
+func TestASinkTestEndsWithItsCaller(t *testing.T) {
+	home, terminals := tuiServicesStore(t)
+	tuiServicesClaim(t, terminals, "")
+	tuiServicesStatus(t, terminals, os.Getpid(), notify.Status{Name: "webhook", State: "ok"})
+	posted := make(chan struct{}, 1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"id":7}`)
+		posted <- struct{}{}
+	})
+	cl, stop := rotaclient.InProcess(h)
+	defer stop()
+	svc := newTUIServices(tuiServicesOptions{Home: home, Terminals: terminals, Local: true,
+		Dial: func() (*rotaclient.Client, error) { return cl, nil }})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-posted
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	began := time.Now()
+	_, err := svc.TestSink(ctx, "")
+	if took := time.Since(began); !errors.Is(err, context.Canceled) || took > 5*time.Second {
+		t.Fatalf("a sink test whose caller went: %v after %s", err, took)
+	}
+}
+
 // A sink's last test is said as the CLI says one: delivered, or failed with
 // its reason when it has one.
 func TestASinksLastTestIsWorded(t *testing.T) {

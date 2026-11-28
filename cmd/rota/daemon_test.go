@@ -1,10 +1,13 @@
 package main
 
 import (
+	nethttp "net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/professor93/rota/api"
 	"github.com/professor93/rota/wire"
@@ -85,5 +88,39 @@ func TestTheDaemonsUsageFitsEightyColumns(t *testing.T) {
 				t.Errorf("serve %s -h has a line of %d columns: %q", verb, col, line)
 			}
 		}
+	}
+}
+
+// A daemon's wait for its requests is asked a deadline already past when a
+// refresh outlasted the goodbye: with none open, none is still open, every
+// time; with one open, one is.
+func TestAPastDeadlineIsNoRequestStillOpen(t *testing.T) {
+	var f inFlight
+	for i := range 200 {
+		if !f.wait(time.Now().Add(-time.Second)) {
+			t.Fatalf("try %d: no request is open, and the wait said one was", i)
+		}
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := f.count(nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) {
+		close(entered)
+		<-release
+	}))
+	served := make(chan struct{})
+	go func() {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+		close(served)
+	}()
+	<-entered
+	if f.wait(time.Now().Add(-time.Second)) {
+		t.Fatal("a request is open, and a past deadline said none was")
+	}
+	if f.wait(time.Now().Add(50 * time.Millisecond)) {
+		t.Fatal("a request is open, and the wait said none was")
+	}
+	close(release)
+	<-served
+	if !f.wait(time.Now().Add(-time.Second)) {
+		t.Fatal("the request is over, and the wait said it was open")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/professor93/rota/api"
@@ -73,13 +74,20 @@ const daemonGoodbye = time.Second
 // inFlight counts the requests a daemon's listeners are serving — a
 // WebSocket for as long as it is open — so that a daemon that has ended
 // them can wait for each to have said goodbye before it exits. Closing a
-// listener does not end a socket it handed over as a WebSocket.
-type inFlight struct{ wg sync.WaitGroup }
+// listener does not end a socket it handed over as a WebSocket. open is
+// how many are, as wg counts them.
+type inFlight struct {
+	wg   sync.WaitGroup
+	open atomic.Int64
+}
 
 // count is h, counted.
 func (f *inFlight) count(h nethttp.Handler) nethttp.Handler {
 	return nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		// open is first in and last out, so none open is wg at zero.
+		f.open.Add(1)
 		f.wg.Add(1)
+		defer f.open.Add(-1)
 		defer f.wg.Done()
 		h.ServeHTTP(w, r)
 	})
@@ -87,8 +95,12 @@ func (f *inFlight) count(h nethttp.Handler) nethttp.Handler {
 
 // wait waits until every request counted is over, or until, and says
 // whether they all were. It is asked once the listeners are closed, so the
-// count only goes down.
+// count only goes down. A deadline already past, as one is after a refresh
+// that outlasted the goodbye, is no request still open when none is.
 func (f *inFlight) wait(until time.Time) bool {
+	if f.open.Load() == 0 {
+		return true
+	}
 	done := make(chan struct{})
 	go func() { f.wg.Wait(); close(done) }()
 	t := time.NewTimer(time.Until(until))
@@ -97,7 +109,7 @@ func (f *inFlight) wait(until time.Time) bool {
 	case <-done:
 		return true
 	case <-t.C:
-		return false
+		return f.open.Load() == 0
 	}
 }
 

@@ -115,3 +115,74 @@ func TestADaemonStartsNoSweepOnceAskedToStop(t *testing.T) {
 	}
 	holdsLogin(t, home, 1, "Ra")
 }
+
+// A refresh under way as the daemon stops is waited for past the daemon's
+// goodbye, and with no request open that wait is no request still open:
+// the log says the daemon waited for the refresh and stopped, and nothing
+// of requests. Here no listener has a request, serveGrace is nothing, so
+// the goodbye is a second from the start of the stop, and the provider
+// holds the refresh two seconds past that.
+func TestARefreshPastTheGoodbyeIsNoRequestStillOpen(t *testing.T) {
+	shortHome(t)
+	home := os.Getenv("ROTA_HOME")
+	st, err := store.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminals, err := st.TerminalDir()
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := holdwire.CtlSock(terminals)
+	if err := holdwire.SockFits(sock); err != nil {
+		t.Skipf("no daemon fits here: %v", err)
+	}
+	was := serveGrace
+	serveGrace = 0
+	defer func() { serveGrace = was }()
+	p := newHeldProvider(t)
+	writeAccounts(t, home, expiredClaude(t, home, 1, "Ra"))
+	if err := os.WriteFile(filepath.Join(home, "server.toml"), []byte("[runs]\nrefresh_every = \"100ms\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	wasUntil := serveUntil
+	serveUntil = func() (context.Context, context.CancelFunc) { return ctx, stop }
+	defer func() { serveUntil = wasUntil }()
+	var out, errb lockedBuffer
+	done := make(chan int, 1)
+	go func() { done <- run([]string{"serve", "start", "--foreground"}, &out, &errb) }()
+
+	if rt := p.arrival(t); rt != "Ra" {
+		t.Fatalf("the sweep presented %q", rt)
+	}
+	began := time.Now()
+	stop() // what SIGTERM does
+	log := func() string {
+		raw, _ := os.ReadFile(filepath.Join(home, "daemon.log"))
+		return string(raw) + errb.String()
+	}
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(log(), "waiting for a refresh under way"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon never said it waits for the refresh:\n%s", log())
+		}
+	}
+	time.Sleep(time.Until(began.Add(daemonGoodbye + 2*time.Second)))
+	p.letGo()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("the daemon exited %d:\n%s", code, log())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon did not stop")
+	}
+	if l := log(); strings.Contains(l, "requests were still open") || !strings.Contains(l, `msg="rota daemon stopped"`) {
+		t.Fatalf("the log:\n%s", l)
+	}
+	holdsLogin(t, home, 1, "Ra+")
+}

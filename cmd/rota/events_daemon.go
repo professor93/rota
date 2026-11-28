@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -185,7 +186,7 @@ func (c *cli) testSinks(terminals, sink string) error {
 	if err != nil {
 		return err
 	}
-	outs, err := notify.Test(cl, terminals, sink, sinkTestWithin)
+	outs, err := notify.Test(context.Background(), cl, terminals, sink, sinkTestWithin)
 	if err != nil {
 		return err
 	}

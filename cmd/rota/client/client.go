@@ -603,6 +603,11 @@ func (c *Client) do(method, path string, in, out any) error {
 // doAs is do waiting as long as wait, and naming the caller to the daemon
 // when there is one.
 func (c *Client) doAs(caller string, wait time.Duration, method, path string, in, out any) error {
+	return c.doWithin(context.Background(), caller, wait, method, path, in, out)
+}
+
+// doWithin is doAs that also ends when parent does.
+func (c *Client) doWithin(parent context.Context, caller string, wait time.Duration, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -611,7 +616,7 @@ func (c *Client) doAs(caller string, wait time.Duration, method, path string, in
 		}
 		body = bytes.NewReader(raw)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	ctx, cancel := context.WithTimeout(parent, wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, "http://rota"+path, body)
 	if err != nil {

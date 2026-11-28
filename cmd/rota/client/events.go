@@ -151,8 +151,8 @@ func (s *EventStream) Close() error {
 
 // TestEvent publishes a test event for the sink named, or for every sink
 // when sink is "", and says the event's id. A sink gets it whatever its on
-// says.
-func (c *Client) TestEvent(sink string) (int64, error) {
+// says. It is given up when ctx ends.
+func (c *Client) TestEvent(ctx context.Context, sink string) (int64, error) {
 	in := struct {
 		Type string `json:"type"`
 		Sink string `json:"sink,omitempty"`
@@ -160,7 +160,7 @@ func (c *Client) TestEvent(sink string) (int64, error) {
 	var out struct {
 		ID int64 `json:"id"`
 	}
-	if err := c.do(http.MethodPost, "/v1/events", in, &out); err != nil {
+	if err := c.doWithin(ctx, "", holderWait, http.MethodPost, "/v1/events", in, &out); err != nil {
 		return 0, err
 	}
 	return out.ID, nil

@@ -150,6 +150,29 @@ func TestDescribeReadsNoFile(t *testing.T) {
 // Each request's sink goes to the channel.
 func fakeDaemon(t *testing.T, ids ...int64) (string, chan string) {
 	t.Helper()
+	asked := make(chan string, 8)
+	var mu sync.Mutex
+	dir := fakeDaemonPosting(t, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Type, Sink string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Type != events.Test {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"only a test"}`)
+			return
+		}
+		mu.Lock()
+		id := ids[0]
+		ids = ids[1:]
+		mu.Unlock()
+		asked <- in.Sink
+		fmt.Fprintf(w, `{"id":%d}`, id)
+	})
+	return dir, asked
+}
+
+// fakeDaemonPosting is a daemon for a store of its own whose POST
+// /v1/events is post; it says the store's terminals directory.
+func fakeDaemonPosting(t *testing.T, post http.HandlerFunc) string {
+	t.Helper()
 	if !held() {
 		t.Skip("no daemon runs on " + runtime.GOOS)
 	}
@@ -170,27 +193,12 @@ func fakeDaemon(t *testing.T, ids ...int64) (string, chan string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asked := make(chan string, 8)
-	var mu sync.Mutex
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/events", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Type, Sink string }
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Type != events.Test {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"error":"only a test"}`)
-			return
-		}
-		mu.Lock()
-		id := ids[0]
-		ids = ids[1:]
-		mu.Unlock()
-		asked <- in.Sink
-		fmt.Fprintf(w, `{"id":%d}`, id)
-	})
+	mux.HandleFunc("POST /v1/events", post)
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { srv.Close() })
-	return dir, asked
+	return dir
 }
 
 // Test posts a test event and waits for each sink it went to to say how it
@@ -215,7 +223,7 @@ func TestTestWaitsForEachAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Test(c, dir, "x", time.Second); err == nil || err.Error() != `no event sink is called "x"; the sinks are a, b` {
+	if _, err := Test(context.Background(), c, dir, "x", time.Second); err == nil || err.Error() != `no event sink is called "x"; the sinks are a, b` {
 		t.Fatalf("an unknown sink: %v", err)
 	}
 	select {
@@ -229,14 +237,14 @@ func TestTestWaitsForEachAnswer(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		write(&TestResult{ID: 7, OK: true, At: time.Now().UTC()}, &TestResult{ID: 7, Error: "refused", At: time.Now().UTC()})
 	}()
-	out, err := Test(c, dir, "", time.Second)
+	out, err := Test(context.Background(), c, dir, "", time.Second)
 	want := []Outcome{{Sink: "a", Answered: true, OK: true}, {Sink: "b", Answered: true, Error: "refused"}}
 	if err != nil || !slices.Equal(out, want) {
 		t.Fatalf("Test = %+v, %v; want %+v", out, err, want)
 	}
 
 	began := time.Now()
-	out, err = Test(c, dir, "a", 150*time.Millisecond)
+	out, err = Test(context.Background(), c, dir, "a", 150*time.Millisecond)
 	if err != nil || !slices.Equal(out, []Outcome{{Sink: "a"}}) || time.Since(began) < 150*time.Millisecond {
 		t.Fatalf("Test with nobody answering = %+v, %v after %s", out, err, time.Since(began))
 	}
@@ -252,8 +260,75 @@ func TestTestWithNoSinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Test(c, dir, "", time.Second); err == nil || err.Error() != "the rota daemon sends events to no sink" {
+	if _, err := Test(context.Background(), c, dir, "", time.Second); err == nil || err.Error() != "the rota daemon sends events to no sink" {
 		t.Fatalf("Test = %v", err)
+	}
+}
+
+// Test ends with its context: one already ended posts nothing, and one that
+// ends while the sinks are waited for ends the wait then, with its error,
+// however long within is.
+func TestTestEndsWithItsContext(t *testing.T) {
+	dir, asked := fakeDaemon(t, 3)
+	f := StatusFile{PID: os.Getpid(), Updated: time.Now().UTC(), Sinks: []Status{{Name: "a", Type: "telegram", State: stateOK}}}
+	if err := writeFile(StatusPath(dir), f); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Dial(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if out, err := Test(ended, c, dir, "", 30*time.Second); out != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Test past its context = %+v, %v", out, err)
+	}
+	select {
+	case s := <-asked:
+		t.Fatalf("a test past its context was posted, for %q", s)
+	default:
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-asked
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	began := time.Now()
+	out, err := Test(ctx, c, dir, "", 30*time.Second)
+	if took := time.Since(began); out != nil || !errors.Is(err, context.Canceled) || took > 10*time.Second {
+		t.Fatalf("Test whose context ended = %+v, %v after %s", out, err, took)
+	}
+}
+
+// A post the daemon does not answer ends with Test's context, and as that
+// context's own error, as a wait it cuts short does.
+func TestAPostCutShortIsTheContextsError(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	dir := fakeDaemonPosting(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-r.Context().Done()
+	})
+	f := StatusFile{PID: os.Getpid(), Updated: time.Now().UTC(), Sinks: []Status{{Name: "a", Type: "telegram", State: stateOK}}}
+	if err := writeFile(StatusPath(dir), f); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Dial(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-entered
+		cancel()
+	}()
+	began := time.Now()
+	out, err := Test(ctx, c, dir, "", 30*time.Second)
+	if took := time.Since(began); out != nil || err != context.Canceled || took > 10*time.Second {
+		t.Fatalf("Test whose post was cut short = %+v, %v after %s", out, err, took)
 	}
 }
 

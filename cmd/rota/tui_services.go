@@ -243,24 +243,14 @@ func (s *tuiServices) TestSink(ctx context.Context, sink string) ([]tui.SinkOutc
 	if err != nil {
 		return nil, err
 	}
-	type answer struct {
-		outs []notify.Outcome
-		err  error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		outs, err := notify.Test(c, s.o.Terminals, sink, within)
-		done <- answer{outs, err}
-	}()
-	select {
-	case a := <-done:
-		if a.err != nil {
-			return nil, errors.New(tuiServicesClean(a.err.Error()))
-		}
-		return tuiServicesOutcomes(a.outs), nil
-	case <-ctx.Done():
+	outs, err := notify.Test(ctx, c, s.o.Terminals, sink, within)
+	switch {
+	case err != nil && ctx.Err() != nil:
 		return nil, ctx.Err()
+	case err != nil:
+		return nil, errors.New(tuiServicesClean(err.Error()))
 	}
+	return tuiServicesOutcomes(outs), nil
 }
 
 // dial is the daemon's client, or why there is none.
