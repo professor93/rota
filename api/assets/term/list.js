@@ -74,7 +74,9 @@ function termRow(t) {
   } else if (!shared) runs = "a plain shell";
   let state;
   if (st.key === "stopped") {
-    state = termEnding(t) + (t.ended_at ? " · " + termAgo(t.ended_at) : "");
+    // One on its way again says so alone: its last life's age is not how
+    // long it has been resuming.
+    state = termEnding(t) + (t.ended_at && t.state !== "resuming" ? " · " + termAgo(t.ended_at) : "");
   } else {
     state = [t.holder ? `${t.holder} has the keyboard`
                       : (shared && t.mode === "watch" ? "no keyboard" : "keyboard free"),

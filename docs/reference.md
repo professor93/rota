@@ -3585,6 +3585,38 @@ for any other terminal, behind one of its own; neither once it has ended. An
 ended terminal the server still keeps reads the same way, and its scrollback
 is replayed for as long as it is kept.
 
+**Resume and Move**, for a control principal, are the `PATCH` of
+*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*, in the
+information, after **Stop** while the session has one, or, for a session
+the page does not attach to, on its screen. **Resume** is offered for a
+session whose description says `resumable`, and leads for one that was
+interrupted. **Move** is offered for a held claude session on a
+conversation rota knows that is either stopped and resumable or live in
+this daemon's hands, with every other claude account that does not need
+signing in again to choose from. A live session the daemon lists from its
+record alone, one it is not linked to or one made by another rota, is not
+offered it, since the server moves a live session only in place. A watcher
+is offered neither, and nor is a session on its way somewhere already. A
+resume, and a stopped session's move, ask for the size this window fits at
+13 pixels, as Fit would make it, or 120×40 where there is no screen to
+measure; a live session that moves keeps its own. A move that costs
+something is asked in the server's own sentence, *Move work to #3 three?
+Its CLI is stopped and starts again there on the same conversation;
+whatever it is doing in this turn is lost.*, and it is sent again with
+`"confirm":true` only on a yes. While either is out, neither can be pressed
+again, on any session. A refusal is said in the strip in the server's
+words, such as a live move's `504` *the move is still under way; the
+session list shows how it ends*, and an answer that never came says *no
+answer came; the session list shows what became of it*. Once a resume or a
+stopped session's move is made, the page attaches to the session again,
+unless another one has been opened meanwhile. A page attached to a live
+session that moves stays attached: the information says the account the
+`moved` frame names, and the screen goes on from the repaint after it. A
+session on its way to a holder again reads *resuming*, in its chip, its
+status and how it ended, and its screen says *this session is being
+resumed*. A stopped one stays under *Stopped*, without its last life's age,
+and a live one moving in place stays under *Live*.
+
 **From a phone.** A phone opens the page at the server's own address, as any
 browser does, so the rule in *A terminal on the server* holds there too: off
 the loopback, a server with the terminal group on does not start without

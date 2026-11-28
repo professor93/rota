@@ -44,7 +44,16 @@ const TERM_STATUS = {
 // termStatusOf is a session's status as {key, word, tone}: the key is what
 // the server says, the word is what a person reads, and the tone is the
 // palette's.
+//
+// A session on its way to a holder again — a stopped one resumed or moved,
+// or a live one moving in place — says resuming, as its state does. It is
+// in the group its ended puts it in, as the TUI's Sessions tab has it: a
+// stopped one stays stopped until it is running, and a live move stays live
+// though its old CLI has gone.
 function termStatusOf(t) {
+  if (t.state === "resuming") {
+    return { key: t.ended ? "stopped" : "resuming", word: "resuming", tone: "faint" };
+  }
   if (t.ended || t.status === "stopped") {
     return { key: "stopped", word: t.held ? "stopped" : "ended", tone: "faint" };
   }
@@ -58,6 +67,7 @@ function termEnding(t) {
   // A shared terminal has a second way of ending, and it has no code: the
   // rota holding it stopped answering.
   if (t.lost) return t.ending || "the sharing process went away";
+  if (t.state === "resuming") return "resuming";
   if (t.state === "interrupted") return "interrupted";
   if (t.state === "broken") return "its record cannot be read";
   return `ended, code ${t.exit}`;
