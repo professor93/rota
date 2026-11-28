@@ -395,8 +395,9 @@ func handoffTail(newer, older string) (tail []byte, was fs.FileInfo, how int) {
 }
 
 // handoffTailOf is handoffTail on the two files opened, each read from its
-// start. A file that is not a log, lines unset, is ahead by all it holds
-// more, not only up to its last complete line.
+// start. For a file that is not a log, lines unset, ahead says only that
+// newer starts with all of older, and newer is left read to older's end:
+// what it holds more is for the caller to read, a little at a time.
 func handoffTailOf(n, o *os.File, lines bool) (tail []byte, was fs.FileInfo, how int) {
 	was, err := o.Stat()
 	if err != nil || !was.Mode().IsRegular() {
@@ -422,15 +423,12 @@ func handoffTailOf(n, o *os.File, lines bool) (tail []byte, was fs.FileInfo, how
 			return nil, nil, handoffUnread
 		}
 	}
+	if !lines {
+		return nil, was, handoffAhead
+	}
 	rest, err := io.ReadAll(n)
 	if err != nil {
 		return nil, nil, handoffUnread
-	}
-	if !lines {
-		if len(rest) == 0 {
-			return nil, was, handoffEqual
-		}
-		return rest, was, handoffAhead
 	}
 	end := bytes.LastIndexByte(rest, '\n')
 	if end < 0 {
@@ -567,7 +565,7 @@ func handoffAppend(path string, was fs.FileInfo, tail []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return handoffAppendTo(f, was, tail, true)
+	return handoffAppendFrom(f, was, bytes.NewReader(tail), int64(len(tail)), true)
 }
 
 // handoffAppendOpen opens a transcript to append to. Tests stand in for it to
@@ -576,9 +574,10 @@ var handoffAppendOpen = func(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 }
 
-// handoffAppendTo is handoffAppend on the file opened to append to, which it
-// closes; sync waits for the bytes to reach the disk.
-func handoffAppendTo(f *os.File, was fs.FileInfo, tail []byte, sync bool) (bool, error) {
+// handoffAppendFrom is handoffAppend on the file opened to append to, which
+// it closes, adding the size bytes add holds; sync waits for them to reach
+// the disk. A tail held whole goes in one write.
+func handoffAppendFrom(f *os.File, was fs.FileInfo, add io.Reader, size int64, sync bool) (bool, error) {
 	defer f.Close()
 	now, err := f.Stat()
 	if err != nil {
@@ -587,8 +586,10 @@ func handoffAppendTo(f *os.File, was fs.FileInfo, tail []byte, sync bool) (bool,
 	if !os.SameFile(now, was) || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime()) {
 		return false, nil
 	}
-	if _, err := handoffCopy(f, bytes.NewReader(tail)); err != nil {
+	if n, err := handoffCopy(f, add); err != nil {
 		return false, err
+	} else if n != size {
+		return false, fmt.Errorf("%s: %d of %d bytes added", f.Name(), n, size)
 	}
 	if sync {
 		if err := f.Sync(); err != nil {

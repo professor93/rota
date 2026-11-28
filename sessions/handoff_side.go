@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -24,7 +25,8 @@ import (
 // that copies or extends the transcript brings that folder's files too.
 
 // One resume brings at most this many files beside its transcripts, and this
-// many bytes; the rest wait for a later one, as the store's Warn is told.
+// many bytes; the rest wait for a later one, as the store's Warn is told. A
+// file larger than the bytes alone is never brought, and is told as that.
 // Tests stand in for them.
 var (
 	handoffSideMaxFiles       = 5000
@@ -54,7 +56,8 @@ type handoffSideRun struct {
 	on     bool // a provider whose transcripts have a folder beside them
 	files  int
 	bytes  int64
-	left   int
+	left   int // over what one resume brings, for a later one
+	big    int // larger than any resume brings
 	failed int
 	first  error
 }
@@ -66,13 +69,23 @@ func (r *handoffSideRun) fail(err error) {
 	}
 }
 
-// room reports whether n more bytes fit what one resume brings.
-func (r *handoffSideRun) room(n int64) bool {
-	return r.files < handoffSideMaxFiles && r.bytes+n <= handoffSideMaxBytes
+// fits reports whether one more file of n bytes fits what one resume
+// brings, and counts it as left, or as too large for any, when it does not.
+func (r *handoffSideRun) fits(n int64) bool {
+	switch {
+	case n > handoffSideMaxBytes:
+		r.big++
+	case r.files >= handoffSideMaxFiles || r.bytes+n > handoffSideMaxBytes:
+		r.left++
+	default:
+		return true
+	}
+	return false
 }
 
 // warn tells the store's Warn, once each, of the files that could not be
-// brought and of those left for a later resume.
+// brought, of those too large for any resume, and of those left for a later
+// one.
 func (r *handoffSideRun) warn(st *store.Store, target *rota.Account, id string) {
 	if st.Warn == nil {
 		return
@@ -81,6 +94,10 @@ func (r *handoffSideRun) warn(st *store.Store, target *rota.Account, id string) 
 	if r.failed > 0 {
 		st.Warn(fmt.Sprintf("conversation %s came to %s without %d of the files kept beside it: %v",
 			short, target, r.failed, r.first))
+	}
+	if r.big > 0 {
+		st.Warn(fmt.Sprintf("conversation %s came to %s without %d of the files kept beside it, each larger than one resume brings; they are left out",
+			short, target, r.big))
 	}
 	if r.left > 0 {
 		st.Warn(fmt.Sprintf("conversation %s came to %s without %d more of the files kept beside it, past what one resume brings; a later resume brings them",
@@ -112,17 +129,56 @@ func (r *handoffSideRun) bring(src, dst string) {
 	defer from.Close()
 	to := &handoffSideTarget{transcript: dst}
 	defer to.close()
-	_ = fs.WalkDir(from.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			r.fail(err)
-			return nil
-		}
-		if d.Type().IsRegular() && !handoffTemp(d.Name()) {
-			r.put(from, to, p)
-		}
-		return nil // a folder is walked into; a link or device is not copied
-	})
+	handoffSideWalk(from, ".", func(rel string, _ fs.DirEntry) bool {
+		r.put(from, to, rel)
+		return false
+	}, r.fail)
 	to.sync()
+}
+
+// handoffSideWalk calls visit with the slash path of every plain file inside
+// the folder dir of root, folder by folder in the order of their names, but
+// for the temporary files of a copy, until visit says to stop; a folder is
+// walked into, and a link or device is passed over. A folder that cannot be
+// read is told to fail. It says whether visit stopped it.
+func handoffSideWalk(root *os.Root, dir string, visit func(rel string, d fs.DirEntry) (stop bool), fail func(error)) bool {
+	entries, err := handoffSideList(root, dir)
+	if err != nil {
+		fail(err)
+		return false
+	}
+	for _, e := range entries {
+		rel := path.Join(dir, e.Name())
+		switch {
+		case e.IsDir():
+			if handoffSideWalk(root, rel, visit, fail) {
+				return true
+			}
+		case e.Type().IsRegular() && !handoffTemp(e.Name()):
+			if visit(rel, e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// handoffSideList reads the folder dir inside root, its entries in the order
+// of their names. It is opened without waiting, where the system can, and
+// must be a folder once open, so a pipe swapped in for it is refused rather
+// than waited on.
+func handoffSideList(root *os.Root, dir string) ([]fs.DirEntry, error) {
+	f, err := root.OpenFile(filepath.FromSlash(dir), os.O_RDONLY|handoffNoWait, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("%s: %w", dir, errSideNotPlain)
+	}
+	entries, err := f.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, err
 }
 
 // put brings the file at rel, a slash path inside the copy's folder.
@@ -171,8 +227,7 @@ func (r *handoffSideRun) put(from *os.Root, to *handoffSideTarget, rel string) {
 // complete line, through a temporary file linked into place, which never
 // replaces a file that has appeared there meanwhile.
 func (r *handoffSideRun) create(from *os.Root, to *handoffSideTarget, rel string, info fs.FileInfo) {
-	if !r.room(info.Size()) {
-		r.left++
+	if !r.fits(info.Size()) {
 		return
 	}
 	in, err := handoffSideRead(from, rel, info)
@@ -197,30 +252,17 @@ func (r *handoffSideRun) create(from *os.Root, to *handoffSideTarget, rel string
 		return
 	}
 	name := filepath.FromSlash(rel)
-	tmp := filepath.FromSlash(path.Join(dir, ".rota-"+rand.Text()+".tmp"))
-	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := handoffSideTemp(root, dir, in, size, rel)
 	if err != nil {
 		r.fail(err)
 		return
 	}
 	defer root.Remove(tmp) // once linked, only a second name
-	n, err := handoffCopy(out, io.LimitReader(in, size))
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil && n != size {
-		err = fmt.Errorf("%s shrank while it was copied", rel)
-	}
-	if err == nil && !handoffLog(rel) {
-		// A file that is not a log is whole only as it was when its
-		// copy started; one written to meanwhile waits for a later
-		// resume rather than landing short, never to be put right.
-		if now, serr := in.Stat(); serr != nil || now.Size() != size || !now.ModTime().Equal(info.ModTime()) {
-			err = fmt.Errorf("%s changed while it was copied", rel)
-		}
-	}
-	if err != nil {
-		r.fail(err)
+	if !handoffLog(rel) && handoffSideChanged(in, info) {
+		// A file that is not a log is whole only as it was when its copy
+		// started; one written to meanwhile waits for a later resume
+		// rather than landing short.
+		r.fail(fmt.Errorf("%s changed while it was copied", rel))
 		return
 	}
 	switch err := handoffSideLink(root, tmp, name); {
@@ -243,6 +285,35 @@ func (r *handoffSideRun) create(from *os.Root, to *handoffSideTarget, rel string
 	r.files++
 	r.bytes += size
 	to.touched[dir] = true
+}
+
+// handoffSideTemp writes size bytes of in, from where it stands, to a new
+// temporary file in the folder dir inside root, and names it.
+func handoffSideTemp(root *os.Root, dir string, in io.Reader, size int64, rel string) (string, error) {
+	tmp := filepath.FromSlash(path.Join(dir, ".rota-"+rand.Text()+".tmp"))
+	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	n, err := handoffCopy(out, io.LimitReader(in, size))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n != size {
+		err = fmt.Errorf("%s shrank while it was copied", rel)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
+// handoffSideChanged reports whether the file in, read as info described
+// it, has been written to since.
+func handoffSideChanged(in *os.File, info fs.FileInfo) bool {
+	now, err := in.Stat()
+	return err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime())
 }
 
 // handoffSideDirect writes size bytes of in to a new file at name, and says
@@ -276,10 +347,11 @@ func handoffSideDirect(root *os.Root, name string, in *os.File, size int64) (boo
 // complete line, as a transcript is, and any other file whole, which
 // finishes one a copy cut short or took while it was being written. A file
 // the two differ in, the target's written to since it was read, or a copy's
-// that is not a log and changed while it was read, is left as it is.
+// that is not a log and changed while it was read, is left as it is. Either
+// is added to in place, so an addition cut short leaves a longer start of
+// the copy's, which a later resume finishes.
 func (r *handoffSideRun) extend(from *os.Root, to *handoffSideTarget, rel string, info, have fs.FileInfo) {
-	if !r.room(info.Size() - have.Size()) {
-		r.left++
+	if !r.fits(info.Size() - have.Size()) {
 		return
 	}
 	in, err := handoffSideRead(from, rel, info)
@@ -288,12 +360,12 @@ func (r *handoffSideRun) extend(from *os.Root, to *handoffSideTarget, rel string
 		return
 	}
 	defer in.Close()
-	root, err := to.dirs(path.Dir(rel))
+	dir := path.Dir(rel)
+	root, err := to.dirs(dir)
 	if err != nil {
 		r.fail(err)
 		return
 	}
-	name := filepath.FromSlash(rel)
 	o, err := handoffSideRead(root, rel, have)
 	if err != nil {
 		r.fail(err)
@@ -302,34 +374,57 @@ func (r *handoffSideRun) extend(from *os.Root, to *handoffSideTarget, rel string
 	log := handoffLog(rel)
 	tail, was, how := handoffTailOf(in, o, log)
 	o.Close()
-	if how != handoffAhead {
+	if how != handoffAhead || !log && info.Size() <= was.Size() {
 		return
 	}
-	if handoffSideReadHook != nil {
-		handoffSideReadHook(rel)
-	}
+	var add io.Reader = bytes.NewReader(tail)
+	size := int64(len(tail))
 	if !log {
-		// What was read must be the copy's file whole, as it stood.
-		if now, err := in.Stat(); err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) ||
-			was.Size()+int64(len(tail)) != info.Size() {
+		// What the target lacks is read into a temporary file first, a
+		// little at a time, and added only if the copy's file stood still
+		// meanwhile.
+		size = info.Size() - was.Size()
+		if _, err := in.Seek(was.Size(), io.SeekStart); err != nil {
+			r.fail(err)
+			return
+		}
+		tmp, err := handoffSideTemp(root, dir, in, size, rel)
+		if err != nil {
+			r.fail(err)
+			return
+		}
+		defer root.Remove(tmp)
+		if handoffSideReadHook != nil {
+			handoffSideReadHook(rel)
+		}
+		if handoffSideChanged(in, info) {
 			r.fail(fmt.Errorf("%s changed while it was copied", rel))
 			return
 		}
+		f, err := root.OpenFile(tmp, os.O_RDONLY|handoffNoWait, 0)
+		if err != nil {
+			r.fail(err)
+			return
+		}
+		defer f.Close()
+		add = f
+	} else if handoffSideReadHook != nil {
+		handoffSideReadHook(rel)
 	}
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_APPEND, 0)
+	f, err := root.OpenFile(filepath.FromSlash(rel), os.O_WRONLY|os.O_APPEND|handoffNoWait, 0)
 	if err != nil {
 		r.fail(err)
 		return
 	}
-	appended, err := handoffAppendTo(f, was, tail, false)
+	appended, err := handoffAppendFrom(f, was, add, size, false)
 	if err != nil {
 		r.fail(err)
 		return
 	}
 	if appended {
 		r.files++
-		r.bytes += int64(len(tail))
-		to.touched[path.Dir(rel)] = true
+		r.bytes += size
+		to.touched[dir] = true
 	}
 }
 
@@ -361,25 +456,17 @@ func handoffSideMissing(src, dst string) bool {
 	defer from.Close()
 	to := &handoffSideTarget{transcript: dst}
 	defer to.close()
-	missing := false
-	_ = fs.WalkDir(from.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() || handoffTemp(d.Name()) {
-			return nil
-		}
-		have, err := to.lstat(p)
+	return handoffSideWalk(from, ".", func(rel string, d fs.DirEntry) bool {
+		have, err := to.lstat(rel)
 		if errors.Is(err, fs.ErrNotExist) {
-			missing = true
-		} else if err == nil && have.Mode().IsRegular() {
-			if info, err := d.Info(); err == nil && info.Size() > have.Size() {
-				missing = true
-			}
+			return true
 		}
-		if missing {
-			return fs.SkipAll
+		if err == nil && have.Mode().IsRegular() {
+			info, err := d.Info()
+			return err == nil && info.Size() > have.Size()
 		}
-		return nil
-	})
-	return missing
+		return false
+	}, func(error) {})
 }
 
 // handoffSideRoot is the folder Claude Code keeps beside a transcript: the
@@ -514,7 +601,7 @@ func (t *handoffSideTarget) dirs(dir string) (*os.Root, error) {
 // sweep removes what copies left behind in one of the target's folders, once
 // it is an hour old.
 func (t *handoffSideTarget) sweep(dir string) {
-	entries, err := fs.ReadDir(t.root.FS(), dir)
+	entries, err := handoffSideList(t.root, dir)
 	if err != nil {
 		return
 	}
@@ -535,10 +622,14 @@ func (t *handoffSideTarget) sync() {
 		return
 	}
 	for _, dir := range slices.Sorted(maps.Keys(t.touched)) {
-		if f, err := t.root.Open(filepath.FromSlash(dir)); err == nil {
-			_ = f.Sync()
-			f.Close()
+		f, err := t.root.OpenFile(filepath.FromSlash(dir), os.O_RDONLY|handoffNoWait, 0)
+		if err != nil {
+			continue
 		}
+		if info, err := f.Stat(); err == nil && info.IsDir() {
+			_ = f.Sync()
+		}
+		f.Close()
 	}
 }
 
