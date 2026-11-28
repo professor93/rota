@@ -43,37 +43,67 @@ func TestThePreviewNeverWaitsOnTheScreen(t *testing.T) {
 	st := &fakeStream{T: t, Hi: client.Hello{ID: "s1", Cols: 200, Rows: 60}}
 	r := previewOn(t, Options{}, st)
 	r.h.w, r.h.h = 80, 20
-	// Insert characters and lines, delete lines: each costs the emulator a
-	// screen's worth of work.
-	heavy := strings.Repeat("\x1b[1;1H\x1b[200@\x1b[60L\x1b[60Mxx\r\n", 8<<10/30)
-	for range 4 {
-		st.output(heavy)
-	}
+	st.output("ready")
 	r.follow(t, previewSession("s1", "busy"))
+	r.until(t, "the session", func(v string) bool { return strings.Contains(v, "ready") })
 	l := r.h.p.link
-	time.Sleep(50 * time.Millisecond)
+	scr, _, _, _ := l.state()
+	// Insert characters and lines, delete lines: each costs the emulator a
+	// screen's worth of work. Frames come for as long as the test looks, so
+	// the screen is busy throughout.
+	heavy := []byte(strings.Repeat("\x1b[1;1H\x1b[200@\x1b[60L\x1b[60Mxx\r\n", 32<<10/30))
+	stop, fed := make(chan struct{}), make(chan struct{})
+	st.init()
+	go func() {
+		defer close(fed)
+		for {
+			select {
+			case <-stop:
+				return
+			case st.queue <- p4FakesNext{frame: client.Frame{Output: heavy}}:
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-fed
+		previewEnded(t, l)
+	}()
+	// The screen's own lock is held for 100 ms or more at a time, as the
+	// views are timed: else this test would prove nothing.
+	window := time.Now().Add(time.Second)
+	busy := make(chan time.Duration, 1)
+	go func() {
+		var most time.Duration
+		for time.Now().Before(window) {
+			time.Sleep(50 * time.Millisecond)
+			at := time.Now()
+			scr.Size()
+			most = max(most, time.Since(at))
+		}
+		busy <- most
+	}()
 	var worst time.Duration
-	for range 5 {
+	for time.Now().Before(window) {
 		at := time.Now()
 		r.h.p.View(80, 20)
+		r.h.p.View(81, 21) // a pane of another size asks for a crop
 		worst = max(worst, time.Since(at))
-		time.Sleep(10 * time.Millisecond)
-	}
-	if scr, _, _, _ := l.state(); scr != nil {
-		at := time.Now()
-		scr.Size()
-		t.Logf("the screen's own lock was held %v more", time.Since(at))
+		time.Sleep(20 * time.Millisecond)
 	}
 	at := time.Now()
 	cmd := r.h.p.follow(nil)
-	if d := time.Since(at); d > 50*time.Millisecond {
-		t.Errorf("moving away waited %v for the screen", d)
-	}
+	away := time.Since(at)
 	if worst > 50*time.Millisecond {
 		t.Errorf("View waited %v for the screen", worst)
 	}
+	if away > 50*time.Millisecond {
+		t.Errorf("moving away waited %v for the screen", away)
+	}
+	if most := <-busy; most < 100*time.Millisecond {
+		t.Errorf("the screen was never busy (its lock waited at most %v): the test proves nothing", most)
+	}
 	run(t, r.h, tea.BatchMsg{cmd})
-	previewEnded(t, l)
 }
 
 // previewRaceStream answers a too-large hello and, on its first Next,
@@ -235,20 +265,46 @@ func TestAnOlderStreamIsNotHeard(t *testing.T) {
 }
 
 // A watch the daemon refuses says why, and is not dialled again.
+// A refusal that a later dial may not get (a holder not answering yet, too
+// many requests) is said too, and dialled again 2 s later.
 func TestARefusedPreviewSaysWhy(t *testing.T) {
-	r := previewOn(t, Options{})
-	r.h.w = 60
-	r.f.WatchFn = func(context.Context, string) (termStream, error) {
-		return nil, &client.Refusal{Status: 404, Message: "no terminal \x1b[31ms1"}
-	}
-	r.follow(t, previewSession("s1", "api"))
-	v := r.until(t, "the refusal", func(v string) bool { return strings.Contains(v, "the preview: no terminal s1") })
-	if strings.Contains(v, "\x1b[31m") {
-		t.Errorf("the refusal is drawn uncleaned: %q", v)
-	}
-	r.advance(t, time.Minute)
-	if n := r.watches(); n != 1 {
-		t.Errorf("%d watches after a refusal, want 1", n)
+	for _, c := range []struct {
+		status int
+		said   string
+		again  bool
+	}{
+		{404, "no terminal \x1b[31ms1", false},
+		{403, "watching needs an invite", false},
+		{409, "terminal s1 has ended", false},
+		{409, "session s1 is running, but its holder is not answering; it is tried again within 30s", true},
+		{429, "too many requests", true},
+		{408, "the request took too long", true},
+	} {
+		t.Run(fmt.Sprintf("%d %s", c.status, c.said), func(t *testing.T) {
+			r := previewOn(t, Options{})
+			r.h.w = 120
+			r.f.WatchFn = func(context.Context, string) (termStream, error) {
+				return nil, &client.Refusal{Status: c.status, Message: c.said}
+			}
+			r.follow(t, previewSession("s1", "api"))
+			want := "the preview: " + clean(c.said)
+			v := r.until(t, "the refusal", func(v string) bool { return strings.Contains(v, want) })
+			if strings.Contains(v, "\x1b[31m") {
+				t.Errorf("the refusal is drawn uncleaned: %q", v)
+			}
+			r.advance(t, previewRedial-time.Millisecond)
+			if n := r.watches(); n != 1 {
+				t.Fatalf("%d watches before 2 s, want 1", n)
+			}
+			r.advance(t, time.Millisecond)
+			want2 := 1
+			if c.again {
+				want2 = 2
+			}
+			if n := r.watches(); n != want2 {
+				t.Errorf("%d watches 2 s after a %d, want %d", n, c.status, want2)
+			}
+		})
 	}
 }
 

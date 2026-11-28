@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -118,13 +119,9 @@ func (p *preview) Update(msg tea.Msg) tea.Cmd {
 		switch {
 		case msg.ended != "":
 			p.ended, p.lost = msg.ended, ""
-		case msg.lost == previewLost:
+		case msg.lost != "":
 			p.lost = msg.lost
 			return p.restIn(previewRedial)
-		case msg.lost != "":
-			// A refusal: dialling again gets the same answer.
-			p.lost = msg.lost
-			return nil
 		default:
 			p.lost = ""
 		}
@@ -162,7 +159,7 @@ func (p *preview) open() tea.Cmd {
 		st, err := b.Watch(ctx, id)
 		cancel()
 		if err != nil || st == nil {
-			return previewMsg{gen: gen, lost: previewDialFailed(err)}
+			return previewDialFailed(gen, err)
 		}
 		if !l.start(st, name) {
 			// Closed while it dialled: nobody hears this generation now.
@@ -172,17 +169,31 @@ func (p *preview) open() tea.Cmd {
 	}
 }
 
-// previewDialFailed is what a failed watch says: a refusal, a 4xx, in its
-// own words, since dialling again gets it again; anything else is a lost
-// link, dialled again.
-func previewDialFailed(err error) string {
+// previewDialFailed is what a failed watch of generation gen says. A
+// refusal dialling again cannot change (a bad request, no right to watch,
+// no such session, or one that has ended) ends the preview in its own
+// words. Any other refusal (a holder not answering yet, too many requests)
+// is said in its own words too, and dialled again as a lost link is; a
+// failure that is no refusal is a lost link.
+func previewDialFailed(gen int, err error) previewMsg {
 	var ref *client.Refusal
-	if errors.As(err, &ref) && ref.Status >= 400 && ref.Status < 500 {
-		if say := strings.TrimSpace(clean(ref.Message)); say != "" {
-			return "the preview: " + say
+	if !errors.As(err, &ref) {
+		return previewMsg{gen: gen, lost: previewLost}
+	}
+	say := strings.TrimSpace(clean(ref.Message))
+	if say == "" {
+		say = fmt.Sprintf("the rota daemon refused it (%d)", ref.Status)
+	}
+	say = "the preview: " + say
+	switch ref.Status {
+	case 400, 401, 403, 404, 410:
+		return previewMsg{gen: gen, ended: say}
+	case 409:
+		if strings.Contains(ref.Message, "has ended") {
+			return previewMsg{gen: gen, ended: say}
 		}
 	}
-	return previewLost
+	return previewMsg{gen: gen, lost: say}
 }
 
 // close ends the preview's stream, if one is open, and forgets the
