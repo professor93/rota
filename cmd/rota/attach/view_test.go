@@ -54,26 +54,46 @@ func viewRows(out []byte) map[string][]string {
 
 func TestViewportFollowsTheCursor(t *testing.T) {
 	for _, c := range []struct {
-		name                   string
-		sc, sr, wc, wr         int
-		row, col, prev, wx, wy int
+		name                         string
+		sc, sr, wc, wr               int
+		row, col, last, prev, wx, wy int
 	}{
-		{"bottom-anchored", 100, 30, 40, 12, 29, 5, 0, 0, 19},
-		{"right to the cursor", 100, 30, 40, 12, 29, 70, 0, 31, 19},
-		{"up to the cursor", 100, 30, 40, 12, 15, 0, 0, 0, 5},
+		{"bottom-anchored", 100, 30, 40, 12, 29, 5, 29, 0, 0, 19},
+		{"right to the cursor", 100, 30, 40, 12, 29, 70, 29, 0, 31, 19},
+		{"up to what is drawn", 100, 30, 40, 12, 15, 0, 15, 0, 0, 5},
 		// A fresh session has drawn its first rows and nothing below: they
 		// are what is shown, not the empty rows under the cursor.
-		{"a fresh session's top", 100, 30, 40, 12, 10, 0, 0, 0, 0},
-		{"nothing drawn yet", 100, 30, 40, 12, 0, 0, 0, 0, 0},
-		{"as wide as the session", 100, 30, 100, 12, 29, 70, 0, 0, 19},
-		{"stays where the cursor is in view", 100, 30, 40, 12, 29, 50, 31, 31, 19},
-		{"left to the cursor", 100, 30, 40, 12, 29, 20, 31, 20, 19},
-		{"never past the right edge", 100, 30, 40, 12, 29, 99, 90, 60, 19},
-		{"a window taller than the session", 100, 30, 40, 50, 29, 5, 0, 0, 0},
+		{"a fresh session's top", 100, 30, 40, 12, 10, 0, 10, 0, 0, 0},
+		{"nothing drawn yet", 100, 30, 40, 12, 0, 0, -1, 0, 0, 0},
+		// The crop moves a row at a time as the session draws lower,
+		// never a window at a time.
+		{"cursor on row 18", 100, 30, 40, 12, 18, 0, 18, 0, 0, 8},
+		{"cursor on row 19", 100, 30, 40, 12, 19, 0, 19, 0, 0, 9},
+		{"cursor on row 20", 100, 30, 40, 12, 20, 0, 20, 0, 0, 10},
+		// A prompt box drawn under the cursor is shown with it.
+		{"a box under the cursor", 100, 30, 40, 12, 15, 0, 18, 0, 0, 8},
+		// Drawn far below the cursor: the cursor stays in view, at the top.
+		{"drawn a window below", 100, 30, 40, 12, 5, 0, 29, 0, 0, 5},
+		{"an 80x24 session in 12 rows", 80, 24, 80, 12, 23, 0, 23, 0, 0, 13},
+		{"its first rows", 80, 24, 80, 12, 3, 0, 4, 0, 0, 0},
+		{"a cursor past the last row", 100, 30, 40, 12, 40, 0, 29, 0, 0, 19},
+		{"a cursor that cannot be placed", 100, 30, 40, 12, -1, 0, 3, 0, 0, 19},
+		{"as wide as the session", 100, 30, 100, 12, 29, 70, 29, 0, 0, 19},
+		{"stays where the cursor is in view", 100, 30, 40, 12, 29, 50, 29, 31, 31, 19},
+		{"left to the cursor", 100, 30, 40, 12, 29, 20, 29, 31, 20, 19},
+		{"never past the right edge", 100, 30, 40, 12, 29, 99, 29, 90, 60, 19},
+		{"a window taller than the session", 100, 30, 40, 50, 29, 5, 29, 0, 0, 0},
+		{"a window as tall, the note aside", 100, 30, 40, 31, 10, 5, 29, 0, 0, 0},
+		{"a one-row window, all note", 100, 30, 40, 1, 10, 5, 29, 0, 0, 10},
+		{"no rows at all", 100, 30, 40, 0, 10, 5, 29, 0, 0, 10},
 	} {
-		x, y := viewport(c.sc, c.sr, c.wc, c.wr, c.row, c.col, c.prev)
+		x, y := viewport(c.sc, c.sr, c.wc, c.wr, c.row, c.col, c.last, c.prev)
 		if x != c.wx || y != c.wy {
 			t.Errorf("%s: viewport gave (%d,%d), want (%d,%d)", c.name, x, y, c.wx, c.wy)
+		}
+		// Whatever is drawn, the rows shown are the session's own.
+		if shown := max(c.wr-1, 0); y < 0 || shown > 0 && y+shown > max(c.sr, shown) {
+			t.Errorf("%s: rows %d to %d of a session %d high", c.name, y, y+shown-1, c.sr)
 		}
 	}
 }
@@ -179,6 +199,19 @@ func TestAFreshSessionIsShownItsTop(t *testing.T) {
 	}
 	if !strings.HasSuffix(out.String(), "\x1b[11;3H\x1b[?25h") {
 		t.Errorf("the cursor is not on the last row shown, after the prompt: %q", out)
+	}
+
+	// A box drawn under the cursor, as Claude Code draws its prompt's, is
+	// shown with it: the crop ends at the box's last row.
+	v.output([]byte("\x1b[17;1H+--+\x1b[18;1H+--+\x1b[16;3H"))
+	out.Reset()
+	v.redraw()
+	rows = viewRows(out.Bytes())
+	if segs := rows["11"]; len(segs) == 0 || ansi.Strip(segs[len(segs)-1]) != "+--+" {
+		t.Errorf("row 11 drew %q, want the box's last row", segs)
+	}
+	if !strings.HasSuffix(out.String(), "\x1b[9;3H\x1b[?25h") {
+		t.Errorf("the cursor is not above the box: %q", out)
 	}
 }
 

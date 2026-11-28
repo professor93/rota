@@ -135,6 +135,29 @@ func cropRow(b *bytes.Buffer, em *vt.Emulator, x, y, cols int) []byte {
 	return bytes.Clone(b.Bytes())
 }
 
+// LastDrawn is the last row of the screen, from 0, with anything on it: a
+// character, a style or a link. It is -1 for a blank screen, and when there
+// is no emulator.
+func (s *Screen) LastDrawn() (row int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ok {
+		return -1
+	}
+	row = -1
+	defer s.catch()
+	s.settle()
+	em := s.em
+	for y := em.Height() - 1; y >= 0; y-- {
+		for x := range em.Width() {
+			if c := em.CellAt(x, y); c != nil && !blank(c) {
+				return y
+			}
+		}
+	}
+	return row
+}
+
 // Size is the screen's size, or 0 by 0 when there is no emulator.
 func (s *Screen) Size() (cols, rows int) {
 	s.mu.Lock()
