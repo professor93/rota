@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/professor93/rota/internal/claudecode"
 	rota "github.com/professor93/rota/lib"
 )
 
@@ -157,9 +158,46 @@ func TestALoginSealedAwayIsTheHold(t *testing.T) {
 	}
 }
 
+// agree is what finishing a sign-in begun on the person's word leaves on the
+// account (FinishLogin): the home is owed its login, and may have it over a
+// sealed item.
+func agree(s *Store, a *rota.Account) {
+	s.signedIn(a)
+	setExtra(a, sealedAgreedKey, a.Extra[signedInKey])
+}
+
+// keptSealed checks that a launch over a sealed item wrote and deleted
+// nothing, joined the home as it is, and said once why, with the way out.
+func keptSealed(t *testing.T, s *Store, a *rota.Account, k *keychain, item string, words *[]string) {
+	t.Helper()
+	*words = nil
+	home := s.Home(a)
+	env, err := launchEnv(t, s, a)
+	if err != nil || hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN") || !slices.Contains(env, "CLAUDE_CONFIG_DIR="+home) {
+		t.Fatalf("held: joins the home as it is: %v %v", err, env)
+	}
+	if got := deletes(k); len(got) != 0 {
+		t.Fatalf("nothing deleted: %v", got)
+	}
+	if v, _ := k.item(service(t, home)); v != item {
+		t.Fatal("the item is as it was")
+	}
+	for _, slot := range []string{"-overflow-a", "-overflow-b"} {
+		if _, ok := k.item(service(t, home) + slot); !ok {
+			t.Fatalf("the slot %s is there", slot)
+		}
+	}
+	if len(*words) != 1 || !strings.Contains((*words)[0], "MCP server sign-ins and plugin secrets") ||
+		!strings.Contains((*words)[0], "`rota login "+strconv.Itoa(a.ID)+"` says what goes and asks") {
+		t.Fatalf("said once, why and the way out: %q", *words)
+	}
+}
+
 // A sign-in with rota over a home whose login Claude Code sealed away is what
-// the home is owed: the next launch writes it, with no pointer in the file and
-// everything else the item showed kept, says once that the sealed sections
+// the home is owed, but writing it would take the sealed item: without the
+// person's word the home stays in the hold, says why, and nothing is written or
+// deleted. On that word the next launch writes it, with no pointer in the file
+// and everything else the item showed kept, says once that the sealed sections
 // went, and deletes the item and both slots, in that order.
 func TestASignInIsWrittenOverASealedItem(t *testing.T) {
 	storedRouteHere(t)
@@ -178,9 +216,19 @@ func TestASignInIsWrittenOverASealedItem(t *testing.T) {
 		t.Fatalf("held first: %v %v", err, deletes(k))
 	}
 
-	// What finishing `rota login` leaves on the account.
+	// What finishing a sign-in nobody asked about leaves on the account.
 	a.Token = rota.Token{Access: "A-new", Refresh: "R-new", ExpiresAt: later(time.Hour), Scopes: []string{"user:inference"}}
 	s.signedIn(a)
+	keptSealed(t, s, a, k, sealedAwayItem, words)
+	if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal("nothing written")
+	}
+	if errs := s.Maintain(context.Background()); len(errs) != 0 || len(deletes(k)) != 0 {
+		t.Fatalf("nor by a sweep: %v %v", errs, deletes(k))
+	}
+
+	// What finishing `rota login` on the person's word leaves on the account.
+	agree(s, a)
 	*words = nil
 	env, err := launchEnv(t, s, a)
 	if err != nil || hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN") {
@@ -201,13 +249,13 @@ func TestASignInIsWrittenOverASealedItem(t *testing.T) {
 	if len(*words) != 1 || !strings.Contains((*words)[0], "MCP server sign-ins and plugin secrets") {
 		t.Fatalf("said exactly once: %q", *words)
 	}
-	if !a.StagedCurrent() || f.refreshes.Load() != 0 || a.Extra[signedInKey] != "" {
-		t.Fatal("the home holds the account's login, nothing was refreshed for it, and the sign-in is no longer owed")
+	if !a.StagedCurrent() || f.refreshes.Load() != 0 || a.Extra[signedInKey] != "" || a.Extra[sealedAgreedKey] != "" {
+		t.Fatal("the home holds the account's login, nothing was refreshed for it, and the sign-in and the word are spent")
 	}
 }
 
-// A sealed item that still holds a login is written over by a sign-in the same
-// way.
+// A sealed item that still holds a login is kept from a sign-in the same way,
+// and written over on the person's word.
 func TestASignInIsWrittenOverASealedItemWithItsLogin(t *testing.T) {
 	storedRouteHere(t)
 	claudeWorld(t)
@@ -218,11 +266,20 @@ func TestASignInIsWrittenOverASealedItemWithItsLogin(t *testing.T) {
 	a := livingClaude(s, "u1")
 	home := s.Home(a)
 	svc := service(t, home)
-	k.items[svc] = sealedWith(storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000"))
-	k.items[svc+"-overflow-b"] = "sealed-b" // one slot only: the other is not there, which is fine
+	item := sealedWith(storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000"))
+	k.items[svc] = item
+	overflowItems(k, svc)
 	a.Token = rota.Token{Access: "A-new", Refresh: "R-new", ExpiresAt: later(time.Hour), Scopes: []string{"user:inference"}}
 	a.Extra["refresh_token_expires_at"] = "2000000000000" // a sign-in of its own, after the home's grant
 	s.signedIn(a)
+	keptSealed(t, s, a, k, item, words)
+	if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal("nothing written")
+	}
+
+	delete(k.items, svc+"-overflow-a") // one slot only: the other is not there, which is fine
+	agree(s, a)
+	*words = nil
 	if _, err := launchEnv(t, s, a); err != nil {
 		t.Fatal(err)
 	}
@@ -302,10 +359,13 @@ func TestUnsealedTakesOutThePointerAlone(t *testing.T) {
 	}
 }
 
-// `rota login <id>` is the way out of the hold it names, end to end: finishing
-// the sign-in marks the home owed that login, and the next quiet launch writes it
-// over the sealed item, without the pointer, says so once, and deletes the item
-// and both slots.
+// `rota login <id>` is the way out of the hold it names, end to end. A sign-in
+// begun with no word on it (a server's, an SDK caller's) finishes, and its login
+// waits in the hold: nothing is written or deleted. Asked for the word, a
+// sign-in over a sealed item is refused before anything begins, with the cost.
+// Begun on the word, finishing it marks the home owed that login with the word
+// beside it, and the next quiet launch writes it over the sealed item, without
+// the pointer, says so once, and deletes the item and both slots.
 func TestRotaLoginLiftsTheSealedHold(t *testing.T) {
 	storedRouteHere(t)
 	claudeWorld(t)
@@ -326,25 +386,50 @@ func TestRotaLoginLiftsTheSealedHold(t *testing.T) {
 		!strings.Contains((*words)[0], "`rota login 1`") {
 		t.Fatalf("held first, with the way out: %v %v %q", err, deletes(k), *words)
 	}
-
-	l, err := s.BeginLoginFor(context.Background(), a.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	signs := 0
 	f.set(func(f *anthropic) {
 		f.refresh = func() (int, any) {
-			return 200, map[string]any{"access_token": "A-new", "refresh_token": "R-new", "expires_in": 3600,
+			signs++
+			r := "R-new" + strconv.Itoa(signs)
+			return 200, map[string]any{"access_token": "A-new", "refresh_token": r, "expires_in": 3600,
 				"account": map[string]string{"uuid": "u1", "email_address": "u1@x"}}
 		}
 	})
-	got, added, err := s.FinishLogin(context.Background(), l.ID, "CODE")
-	if err != nil || added || got != a || a.Token.Refresh != "R-new" {
-		t.Fatalf("signed in again: %v %v %+v", err, added, got)
-	}
-	if a.Extra[signedInKey] != fingerprint("R-new") {
-		t.Fatalf("the sign-in is owed to the home: %q", a.Extra[signedInKey])
+	finish := func(ctx context.Context) {
+		t.Helper()
+		l, err := s.BeginLoginFor(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, added, err := s.FinishLogin(context.Background(), l.ID, "CODE")
+		if err != nil || added || got != a || a.Token.Refresh != "R-new"+strconv.Itoa(signs) {
+			t.Fatalf("signed in again: %v %v %+v", err, added, got)
+		}
+		if a.Extra[signedInKey] != fingerprint(a.Token.Refresh) {
+			t.Fatalf("the sign-in is owed to the home: %q", a.Extra[signedInKey])
+		}
 	}
 
+	finish(context.Background())
+	if a.Extra[sealedAgreedKey] != "" {
+		t.Fatal("no word was given")
+	}
+	keptSealed(t, s, a, k, sealedAwayItem, words)
+
+	_, err := s.BeginLoginFor(claudecode.AskSealed(context.Background()), a.ID)
+	var refused *claudecode.SealedError
+	if !errors.As(err, &refused) || !errors.Is(err, rota.ErrInvalidRequest) || refused.Account != a.ID ||
+		!strings.Contains(err.Error(), "MCP server sign-ins and plugin secrets") {
+		t.Fatalf("asked: refused, with the cost: %v", err)
+	}
+	if m, _ := s.loadPendings(); len(m) != 0 {
+		t.Fatalf("and nothing begun: %v", m)
+	}
+
+	finish(claudecode.LetSealedGo(context.Background()))
+	if a.Extra[sealedAgreedKey] != a.Extra[signedInKey] {
+		t.Fatalf("the word is kept with the sign-in: %q", a.Extra[sealedAgreedKey])
+	}
 	*words = nil
 	env, err := launchEnv(t, s, a)
 	if err != nil || hasVar(env, "CLAUDE_CODE_OAUTH_TOKEN") {
@@ -354,14 +439,55 @@ func TestRotaLoginLiftsTheSealedHold(t *testing.T) {
 		t.Fatalf("the item, then both slots: %v", got)
 	}
 	r, doc := readLogin(t, home)
-	if r != "R-new" || doc["keychainOverflow"] != nil || doc["mcpOAuth"] == nil {
+	if r != a.Token.Refresh || doc["keychainOverflow"] != nil || doc["mcpOAuth"] == nil {
 		t.Fatalf("the new login, what the item showed beside it, no pointer: %v", doc)
 	}
 	if len(*words) != 1 || !strings.Contains((*words)[0], "MCP server sign-ins") {
 		t.Fatalf("said exactly once: %q", *words)
 	}
-	if a.Extra[signedInKey] != "" || !a.StagedCurrent() {
+	if a.Extra[signedInKey] != "" || a.Extra[sealedAgreedKey] != "" || !a.StagedCurrent() {
 		t.Fatal("the home holds the login, which is no longer owed")
+	}
+}
+
+// The word is asked for only where it matters: a home whose item is not
+// sealed begins the sign-in at once, and keeps no word; and a word kept for one
+// sign-in lets nothing go for the next one, nor once the account has left the
+// login it was given for.
+func TestTheWordIsForASealedItemAndOneSignIn(t *testing.T) {
+	storedRouteHere(t)
+	claudeWorld(t)
+	k := fakeKeychain(t)
+	fakeAnthropic(t)
+	s := openTemp(t)
+	a := livingClaude(s, "u1")
+	svc := service(t, s.Home(a))
+	k.items[svc] = storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000")
+	if _, err := s.BeginLoginFor(claudecode.AskSealed(context.Background()), a.ID); err != nil {
+		t.Fatalf("not sealed, not asked: %v", err)
+	}
+	b, err := s.loadBound()
+	if err != nil || len(b) != 1 {
+		t.Fatal(b, err)
+	}
+	for _, x := range b {
+		if x.LetSealedGo {
+			t.Fatal("no word kept for an item that is not sealed")
+		}
+	}
+
+	agree(s, a)
+	if !sealedAgreed(a) {
+		t.Fatal("agreed")
+	}
+	s.signedIn(a) // a later sign-in, or another home
+	if sealedAgreed(a) || a.Extra[sealedAgreedKey] != "" {
+		t.Fatal("the word went with the sign-in it was for")
+	}
+	agree(s, a)
+	a.Token.Refresh = "R-rotated"
+	if sealedAgreed(a) {
+		t.Fatal("nor does it hold for a login the account has moved past")
 	}
 }
 
@@ -474,8 +600,10 @@ func TestARunWithoutTheHomeSaysWhyOverASealedItem(t *testing.T) {
 	}
 }
 
-// A newer file beside an older sealed item: the item goes, with both slots, so
-// Claude Code reads the file; the file stays as it is, and it is said once.
+// A newer file beside an older sealed item: the item would have to go for
+// Claude Code to read the file, and the slots with it, so without the person's
+// word nothing goes, the file stays, and the hold says why. On the word the
+// item goes, with both slots, the file stays as it is, and it is said once.
 func TestAnOlderSealedItemGoesFromInFrontOfANewerFile(t *testing.T) {
 	storedRouteHere(t)
 	claudeWorld(t)
@@ -486,19 +614,29 @@ func TestAnOlderSealedItemGoesFromInFrontOfANewerFile(t *testing.T) {
 	a := livingClaude(s, "u1")
 	home := s.Home(a)
 	svc := service(t, home)
-	k.items[svc] = sealedWith(storeLogin("A-old", "R-old", later(-2*time.Hour), "1999999999000"))
+	item := sealedWith(storeLogin("A-old", "R-old", later(-2*time.Hour), "1999999999000"))
+	k.items[svc] = item
 	overflowItems(k, svc)
 	file := storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000")
 	writeFile(t, filepath.Join(home, ".credentials.json"), file)
 	a.StagedWritten()
+	keptSealed(t, s, a, k, item, words)
+	if readFile(filepath.Join(home, ".credentials.json")) != file {
+		t.Fatal("the file is as it was")
+	}
+
+	a.Token = rota.Token{Access: "A-new", Refresh: "R-new", ExpiresAt: later(time.Hour), Scopes: []string{"user:inference"}}
+	a.Extra["refresh_token_expires_at"] = "2000000000000" // a sign-in of its own, after the home's grant
+	agree(s, a)
+	*words = nil
 	if _, err := launchEnv(t, s, a); err != nil {
 		t.Fatal(err)
 	}
 	if got := deletes(k); !slices.Equal(got, sealedDeletes(svc)) {
 		t.Fatalf("the item, then both slots: %v", got)
 	}
-	if readFile(filepath.Join(home, ".credentials.json")) != file {
-		t.Fatal("the file is as it was")
+	if r, doc := readLogin(t, home); r != "R-new" || doc["keychainOverflow"] != nil {
+		t.Fatalf("the file holds the login: %v", doc)
 	}
 	if len(*words) != 1 || !strings.Contains((*words)[0], "MCP server sign-ins") {
 		t.Fatalf("said once: %q", *words)
@@ -506,8 +644,10 @@ func TestAnOlderSealedItemGoesFromInFrontOfANewerFile(t *testing.T) {
 }
 
 // A blanked sealed item in front of a file holding the account's current login
-// is taken out of the way: what it kept goes into the file, without the pointer,
-// and the item goes with both slots.
+// would have to go for Claude Code to read the file: without the person's word
+// nothing is refreshed, written or deleted, and the home is in the hold. On the
+// word it is taken out of the way: what it kept goes into the file, without the
+// pointer, and the item goes with both slots.
 func TestABlankedSealedItemIsUncoveredWithoutItsPointer(t *testing.T) {
 	storedRouteHere(t)
 	claudeWorld(t)
@@ -517,20 +657,38 @@ func TestABlankedSealedItemIsUncoveredWithoutItsPointer(t *testing.T) {
 	a := livingClaude(s, "u1")
 	home := s.Home(a)
 	svc := service(t, home)
-	k.items[svc] = sealedWith(storeLogin("", "", 0, "1999999999000"))
+	item := sealedWith(storeLogin("", "", 0, "1999999999000"))
+	k.items[svc] = item
 	overflowItems(k, svc)
-	writeFile(t, filepath.Join(home, ".credentials.json"), `{"claudeAiOauth":`+
-		`{"accessToken":"A-u1","refreshToken":"R-u1","expiresAt":`+strconv.FormatInt(a.Token.ExpiresAt, 10)+
-		`,"refreshTokenExpiresAt":1999999999000}}`)
+	file := `{"claudeAiOauth":` +
+		`{"accessToken":"A-u1","refreshToken":"R-u1","expiresAt":` + strconv.FormatInt(a.Token.ExpiresAt, 10) +
+		`,"refreshTokenExpiresAt":1999999999000}}`
+	writeFile(t, filepath.Join(home, ".credentials.json"), file)
 	a.StagedWritten()
 	a.Extra[homeSyncedKey] = strconv.FormatInt(rota.NowMS(), 10)
 	a.Extra[homeSyncedFPKey] = a.Staged
-	alive(t, home, "sessions/1.json", os.Getpid()) // something alive, so mend uncovers it, not a launch's tidy
+	alive(t, home, "sessions/1.json", os.Getpid()) // something alive, so mend would uncover it, not a launch's tidy
 	if errs := s.Refresh(context.Background(), true, a); len(errs) != 0 {
 		t.Fatal(errs)
 	}
+	if got := deletes(k); len(got) != 0 {
+		t.Fatalf("nothing deleted: %v", got)
+	}
+	if v, _ := k.item(svc); v != item || readFile(filepath.Join(home, ".credentials.json")) != file {
+		t.Fatal("the item and the file are as they were")
+	}
+
+	a.Token = rota.Token{Access: "A-new", Refresh: "R-new", ExpiresAt: later(time.Hour), Scopes: []string{"user:inference"}}
+	a.Extra["refresh_token_expires_at"] = "2000000000000" // a sign-in of its own, after the home's grant
+	agree(s, a)
+	if err := os.Remove(filepath.Join(home, "sessions", "1.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launchEnv(t, s, a); err != nil {
+		t.Fatal(err)
+	}
 	r, doc := readLogin(t, home)
-	if r != "R-u1" || doc["keychainOverflow"] != nil || doc["mcpOAuth"] == nil {
+	if r != "R-new" || doc["keychainOverflow"] != nil || doc["mcpOAuth"] == nil {
 		t.Fatalf("the login, what the item kept, no pointer: %v", doc)
 	}
 	if got := deletes(k); !slices.Equal(got, sealedDeletes(svc)) {
@@ -538,8 +696,9 @@ func TestABlankedSealedItemIsUncoveredWithoutItsPointer(t *testing.T) {
 	}
 }
 
-// Taking a blanked login out of a sealed item writes no pointer into the file,
-// and the item goes with both slots.
+// Taking a blanked login out of a sealed item would take the item away: without
+// the person's word it is refused, and nothing is written or deleted. On it,
+// it writes no pointer into the file, and the item goes with both slots.
 func TestABlankTakenOutOfASealedItemLeavesNoPointer(t *testing.T) {
 	storedRouteHere(t)
 	claudeWorld(t)
@@ -554,6 +713,13 @@ func TestABlankTakenOutOfASealedItemLeavesNoPointer(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.claudeHome(a, false).dropBlank(); !errors.Is(err, errSealedKept) {
+		t.Fatalf("refused: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) || len(deletes(k)) != 0 || len(*words) != 0 {
+		t.Fatalf("nothing written, deleted or said: %v %v %q", err, deletes(k), *words)
+	}
+	agree(s, a)
 	if err := s.claudeHome(a, false).dropBlank(); err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +774,7 @@ func TestASlotThatWillNotGoIsSaidAndTheWriteGoesOn(t *testing.T) {
 		}
 	}
 	a.Extra["refresh_token_expires_at"] = "2000000000000"
-	s.signedIn(a)
+	agree(s, a)
 	if _, err := launchEnv(t, s, a); err != nil {
 		t.Fatal(err)
 	}
@@ -623,5 +789,90 @@ func TestASlotThatWillNotGoIsSaidAndTheWriteGoesOn(t *testing.T) {
 	}
 	if len(*words) != 2 || !strings.Contains((*words)[0], svc+"-overflow-a") || !strings.Contains((*words)[1], "MCP server sign-ins") {
 		t.Fatalf("the slot, then the sealed sections: %q", *words)
+	}
+}
+
+// A rescue would write over a sealed item, so none is made: a home whose sealed
+// item Claude Code blanked, or whose daemon gave up on the sealed login, is in
+// the hold instead. A sweep and a forced listing present nothing, and write,
+// delete and record nothing; the account is not dead.
+func TestARescueIsNotMadeOverASealedItem(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		item func(a *rota.Account) string
+		make func(t *testing.T, home string)
+	}{
+		{"blanked", func(*rota.Account) string { return sealedWith(clearedLogin) }, func(*testing.T, string) {}},
+		{"stranded", func(a *rota.Account) string {
+			return sealedWith(storeLogin(a.Token.Access, a.Token.Refresh, a.Token.ExpiresAt, "1999999999000"))
+		}, func(t *testing.T, home string) {
+			alive(t, home, "daemon.lock", os.Getpid())
+			gaveUp(t, home, later(-30*time.Minute))
+		}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			storedRouteHere(t)
+			claudeWorld(t)
+			k := fakeKeychain(t)
+			f := fakeAnthropic(t)
+			f.set(func(f *anthropic) { f.refresh = refreshesTo("A-new", "R-new") })
+			s := openTemp(t)
+			a := livingClaude(s, "u1")
+			a.Token.ExpiresAt = later(-time.Hour)
+			home := s.Home(a)
+			svc := service(t, home)
+			item := c.item(a)
+			k.items[svc] = item
+			overflowItems(k, svc)
+			a.StagedWritten()
+			seenInSync(a)
+			c.make(t, home)
+			if errs := s.Maintain(context.Background()); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			if errs := s.Refresh(context.Background(), true, a); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			if f.refreshes.Load() != 0 || a.Dead || a.Token.Refresh != "R-u1" {
+				t.Fatalf("nothing presented: %d %v %q", f.refreshes.Load(), a.Dead, a.Token.Refresh)
+			}
+			if got := deletes(k); len(got) != 0 {
+				t.Fatalf("nothing deleted: %v", got)
+			}
+			if v, _ := k.item(svc); v != item {
+				t.Fatal("the item is as it was")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) {
+				t.Fatal("nothing written")
+			}
+			if h := looked(t, s, a); !h.keptSealed || h.blanked || !strings.Contains(h.hold, "`rota login 1` says what goes") {
+				t.Fatalf("the hold, and why: %q %v", h.hold, h.blanked)
+			}
+		})
+	}
+}
+
+// A home held only because rota would write over its sealed item moves as any
+// home does: moving out takes the item with both slots, as it always has.
+func TestAHomeKeptForItsSealedItemStillMoves(t *testing.T) {
+	storedRouteHere(t)
+	claudeWorld(t)
+	k := fakeKeychain(t)
+	fakeAnthropic(t)
+	s := openTemp(t)
+	a := livingClaude(s, "u1")
+	svc := service(t, s.Home(a))
+	k.items[svc] = sealedAwayItem
+	overflowItems(k, svc)
+	a.StagedWritten()
+	s.signedIn(a) // owed, with no word
+	if h := looked(t, s, a); !h.keptSealed {
+		t.Fatalf("kept: %q", h.hold)
+	}
+	if err := s.MoveHome(context.Background(), a, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if got := deletes(k); !slices.Equal(got, sealedDeletes(svc)) {
+		t.Fatalf("the item, then both slots: %v", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/professor93/rota/internal/claudecode"
 	"github.com/professor93/rota/internal/logins"
 	rota "github.com/professor93/rota/lib"
 )
@@ -51,6 +52,13 @@ func (s *Store) BeginLongLogin(ctx context.Context, provider string) (*rota.Logi
 // in, and an account with neither a uuid nor an e-mail, which no approval could
 // be matched to. An account with an e-mail and no uuid is held to that e-mail.
 // An account unknown here is rota.ErrNoAccount.
+//
+// On macOS, writing the new login into a home whose keychain item Claude Code
+// has sealed part of its credential store out of would take that item and its
+// overflow with it, so it is written only on the person's own word, which
+// `rota login <id>` asks for before it begins the login and keeps with it. A
+// login begun anywhere else finishes as ever, and waits in the hold over such
+// an item until that word is given.
 func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) {
 	a := s.Find(id)
 	if a == nil {
@@ -67,6 +75,13 @@ func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) 
 			"`rota login %s` signs in whoever approves, as an account of its own, and `rota remove %d` drops this one",
 			a.ID, a.Provider, a.ID)
 	}
+	agreed := false
+	if ask, yes := claudecode.SealedWord(ctx); (ask || yes) && s.sealedHome(a) {
+		if ask {
+			return nil, &claudecode.SealedError{Account: a.ID, Kind: rota.ErrInvalidRequest}
+		}
+		agreed = true
+	}
 	l, err := rota.Begin(ctx, a.Provider)
 	if err != nil {
 		return nil, err
@@ -78,7 +93,7 @@ func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) 
 	case "delegated":
 		return nil, signsItselfIn(a)
 	}
-	return l, s.keep(l, a.ID)
+	return l, s.keep(l, binding{Account: a.ID, LetSealedGo: agreed})
 }
 
 func signsItselfIn(a *rota.Account) error {
@@ -89,23 +104,24 @@ func (s *Store) park(l *rota.Login, err error) (*rota.Login, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l, s.keep(l, 0)
+	return l, s.keep(l, binding{})
 }
 
-// keep parks l, begun for account (zero for none). The binding is written
-// before the login, so that a login is never parked unbound when it was
-// begun for an account.
-func (s *Store) keep(l *rota.Login, account int) error {
+// keep parks l, begun for the account bound names (zero for none). The
+// binding is written before the login, so that a login is never parked
+// unbound when it was begun for an account.
+func (s *Store) keep(l *rota.Login, bound binding) error {
 	m, err := s.loadPendings()
 	if err != nil {
 		return err
 	}
-	if account != 0 {
+	if bound.Account != 0 {
 		b, err := s.loadBound()
 		if err != nil {
 			return err
 		}
-		b[l.ID] = binding{Account: account, CreatedAt: l.CreatedAt}
+		bound.CreatedAt = l.CreatedAt
+		b[l.ID] = bound
 		if err := s.saveBound(b, m, l.ID); err != nil {
 			return err
 		}
@@ -187,6 +203,9 @@ func (s *Store) FinishLogin(ctx context.Context, id, code string) (a *rota.Accou
 	// replaces.
 	a.Quota, a.QuotaAt, a.QuotaWait = nil, 0, rota.QuotaWait{}
 	s.signedIn(a) // whatever is staged belongs to the previous login
+	if fp := a.Extra[signedInKey]; bound[id].LetSealedGo && bound[id].Account == a.ID && fp != "" {
+		setExtra(a, sealedAgreedKey, fp) // the person's word, given when it began (see sealed)
+	}
 	if err := s.Save(); err != nil {
 		return nil, false, err
 	}
@@ -444,6 +463,10 @@ func (s *Store) boundPath() string {
 type binding struct {
 	Account   int   `json:"account"`
 	CreatedAt int64 `json:"createdAt"`
+	// LetSealedGo is the person's word, given before the login began, that
+	// its login may go in over the account's sealed keychain item (see
+	// sealed). A rota from before it never reads it.
+	LetSealedGo bool `json:"letSealedGo,omitzero"`
 }
 
 // loadBound reads the bindings, dropping any older than a login is kept.
