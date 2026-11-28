@@ -97,8 +97,12 @@ func (claudeProvider) pasteLong(s string) (*Token, error) {
 
 // claudeKeyShaped reads the prefix alone: true for a Console API key, false
 // for a token from `claude setup-token`, and a refusal in a sentence for each
-// of claudeRefused and for anything that is neither.
+// of claudeRefused, whatever the case of its kind, for anything that is
+// neither, and for a paste that holds "sk-ant-" twice: two credentials run
+// together, which would go out as one key, or as a setup token carrying the
+// other.
 func claudeKeyShaped(s string) (bool, error) {
+	lower := strings.ToLower(s)
 	switch {
 	case s == "":
 		return false, failf(ErrInvalidRequest, "nothing was pasted; a Claude Console API key starts with %s, "+
@@ -106,6 +110,8 @@ func claudeKeyShaped(s string) (bool, error) {
 	case strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "":
 		return false, failf(ErrInvalidRequest,
 			"a key or a token is letters, digits, - and _ only, and what was pasted has something else in it")
+	case strings.Count(lower, claudeKeyPrefix) > 1:
+		return false, failf(ErrInvalidRequest, "that holds two keys; paste one")
 	case strings.HasPrefix(s, claudeSetupPrefix):
 		return false, nil
 	case !strings.HasPrefix(s, claudeKeyPrefix):
@@ -113,7 +119,7 @@ func claudeKeyShaped(s string) (bool, error) {
 			"`claude setup-token` with %s; what was pasted is neither", claudeKeyPrefix, claudeSetupPrefix)
 	}
 	for _, r := range claudeRefused {
-		if strings.HasPrefix(s, r.prefix) {
+		if strings.HasPrefix(lower, r.prefix) {
 			return false, failf(ErrInvalidRequest, "%s", r.why)
 		}
 	}

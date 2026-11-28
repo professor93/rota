@@ -242,15 +242,30 @@ func TestEveryKindOfConsoleKeyIsAKey(t *testing.T) {
 
 // A refresh token, a claude.ai session cookie and an Admin API key are none of
 // them a key Claude Code runs on nor a setup token, and each is refused by
-// its prefix, in a sentence that names it, wherever it is pasted, before it
-// goes anywhere.
+// its prefix, whatever the case of its kind, in a sentence that names it,
+// wherever it is pasted, before it goes anywhere. So is a paste of two
+// credentials run together.
 func TestWhatIsNeitherAKeyNorASetupTokenIsRefusedBeforeItGoesAnywhere(t *testing.T) {
 	f := newFakeServer(t, false)
 	setURL(t, &ClaudeModelsEndpoint, f.URL+"/v1/models")
+	refresh := "this is a refresh token, not a key or a setup token"
+	session := "this is a claude.ai session cookie, not a key or a setup token"
+	admin := "this is an Admin API key, which cannot run Claude Code; use a Console API key"
+	two := "that holds two keys; paste one"
 	for in, want := range map[string]string{
-		testRefresh:  "this is a refresh token, not a key or a setup token",
-		testSession:  "this is a claude.ai session cookie, not a key or a setup token",
-		testAdminKey: "this is an Admin API key, which cannot run Claude Code; use a Console API key",
+		testRefresh:  refresh,
+		testSession:  session,
+		testAdminKey: admin,
+		// Whatever the case of the kind.
+		"sk-ant-ORT01-TESTONLY-not-a-real-refresh-token-5555":  refresh,
+		"sk-ant-SID01-TESTONLY-not-a-real-session-cookie-6666": session,
+		"sk-ant-Admin01-TESTONLY-not-a-real-admin-key-7777":    admin,
+		// Two credentials run together, whichever comes first.
+		testUserKey + testKey:                    two,
+		testKey + "-" + testSetup:                two,
+		testSetup + "_" + testKey:                two,
+		testSetup + "SK-ANT-api03-TESTONLY-tail": two,
+		testRefresh + testKey:                    two,
 	} {
 		tok, _, pasteErr := Paste(context.Background(), "claude", " "+in+"\n")
 		long, longErr := PasteLong("claude", in)

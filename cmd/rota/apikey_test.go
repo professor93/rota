@@ -138,6 +138,9 @@ func TestWhatIsNotAKeyIsRefusedBeforeItLeavesTheMachine(t *testing.T) {
 		testRefresh:  "this is a refresh token, not a key or a setup token",
 		testSession:  "this is a claude.ai session cookie, not a key or a setup token",
 		testAdminKey: "this is an Admin API key, which cannot run Claude Code; use a Console API key",
+		// Whatever the case of the kind, and two run together.
+		"sk-ant-SID01-TESTONLY-not-a-real-session-cookie-6666": "this is a claude.ai session cookie, not a key or a setup token",
+		testUserKey + testSetup:                                "that holds two keys; paste one",
 	} {
 		for _, args := range [][]string{{"login", "--key"}, {"login", "1", "--token"}} {
 			out, errOut, code := runCLIStdin(t, in+"\n", args...)

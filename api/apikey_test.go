@@ -149,6 +149,9 @@ func TestWhatIsNotAKeySentToLoginNeverLeaves(t *testing.T) {
 		"sk-ant-ort01-TESTONLY-not-a-real-refresh-token-5555":  "this is a refresh token, not a key or a setup token",
 		"sk-ant-sid01-TESTONLY-not-a-real-session-cookie-6666": "this is a claude.ai session cookie, not a key or a setup token",
 		"sk-ant-admin01-TESTONLY-not-a-real-admin-key-7777":    "this is an Admin API key, which cannot run Claude Code; use a Console API key",
+		// Whatever the case of the kind, and two run together.
+		"sk-ant-ORT01-TESTONLY-not-a-real-refresh-token-5555": "this is a refresh token, not a key or a setup token",
+		testKey + "-" + testSetup:                             "that holds two keys; paste one",
 	} {
 		for _, body := range []map[string]any{{"provider": "claude", "key": in}, {"account": 1, "token": in}} {
 			resp, raw := h.do("POST", "/v1/login", body)

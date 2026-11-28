@@ -5595,9 +5595,11 @@ refresh token, `sk-ant-ort…` (`this is a refresh token, not a key or a setup
 token`), a claude.ai session cookie, `sk-ant-sid…` (`this is a claude.ai
 session cookie, not a key or a setup token`), and an Admin API key,
 `sk-ant-admin…` (`this is an Admin API key, which cannot run Claude Code; use
-a Console API key`). Any other `sk-ant-…` is taken as a Console key, as Claude
-Code itself takes it: Console personal and service-account keys are accepted
-as well as `sk-ant-api…` ones. rota reads the prefix only to refuse the wrong
+a Console API key`), whatever the case of the letters after `sk-ant-`. A
+paste with `sk-ant-` in it twice, two credentials run together, is refused the
+same way with `that holds two keys; paste one`. Any other `sk-ant-…` is taken
+as a Console key, as Claude Code itself takes it: Console personal and
+service-account keys are accepted as well as `sk-ant-api…` ones. rota reads the prefix only to refuse the wrong
 one with a sentence. The account is named by a fingerprint of the key, so
 pasting the same key again is the same account — a new `--label` renames it,
 and nothing else you chose about it changes.
