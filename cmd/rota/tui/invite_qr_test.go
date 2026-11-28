@@ -119,67 +119,114 @@ func qrAt(view string, rows []string) (line, col int, ok bool) {
 	return 0, 0, false
 }
 
-// TestTheInviteShowsItsCodeWhereItFits opens an invite with a link as long
-// as a real one at five sizes: the code stands beside the link where both
-// fit, under it where only that fits, and otherwise one line says why and
-// the link is shown alone. Closing the invite takes the code with it.
-func TestTheInviteShowsItsCodeWhereItFits(t *testing.T) {
+// inviteCode is an invite's code as a real one is: 32 random bytes in
+// unpadded base64url, 43 characters.
+const inviteCode = "Xq3o0Yd1Jz8PcVwL2mN5bR7tK9sF4hG6aE1uI0yT3wQ"
+
+// inviteOpen is a model at w×h with the invite for link open, its clock
+// ticks, and the code it should draw.
+func inviteOpen(t *testing.T, link string, w, h int) (*Model, *fakeTicks) {
+	t.Helper()
 	s := servicesRunning()
 	sv := servicesServing(&s)
-	// An invite's code is 32 random bytes in unpadded base64url: 43 characters.
-	code := "Xq3o0Yd1Jz8PcVwL2mN5bR7tK9sF4hG6aE1uI0yT3wQ"
-	if len(code) != 43 {
-		t.Fatalf("the code is %d characters", len(code))
-	}
-	link := "http://box:8787/invite/" + code
 	sv.InviteFn = func(context.Context, time.Duration) (Invite, error) {
 		return Invite{URL: link, Expires: servicesAt(9 * time.Minute)}, nil
 	}
+	m, ticks := servicesModel(t, sv, "control")
+	run(t, m, size(w, h))
+	run(t, m, press("v")...)
+	if len(m.stack) != 1 {
+		t.Fatalf("v opened %d overlays", len(m.stack))
+	}
+	return m, ticks
+}
+
+// inviteWhere is which of link's codes view draws and where: "M beside"
+// the link, "L under" it, or "" for none.
+func inviteWhere(view, link string) string {
+	for _, c := range []struct {
+		name  string
+		level qr.Level
+	}{{"M", qr.M}, {"L", qr.L}} {
+		rows := qrRowsAt(link, c.level)
+		if len(rows) == 0 {
+			continue
+		}
+		if _, col, drawn := qrAt(view, rows); drawn && col > 0 {
+			return c.name + " beside"
+		} else if drawn {
+			return c.name + " under"
+		}
+	}
+	return ""
+}
+
+// inviteWords is view with the code's blocks taken out and every space
+// closed up: the link reads whole in it however it is wrapped.
+func inviteWords(view string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if strings.ContainsRune("▀▄█", r) {
+			return ' '
+		}
+		return r
+	}, view)), "")
+}
+
+// inviteWhy is the line that says why no code is drawn, in this run's East
+// Asian mode.
+func inviteWhy() string {
+	if textEastAsian() {
+		return "this terminal draws block characters wide, so no QR code"
+	}
+	return "a larger terminal shows a QR code"
+}
+
+// TestTheInviteShowsItsCodeWhereItFits opens an invite with a link as long
+// as a real one at seven sizes: the code stands beside the link where both
+// fit, under it where only that fits, level L's where only that fits, and
+// otherwise one line says why and the link is shown alone. A toast leaves
+// the code where it was. Closing the invite takes the code with it.
+func TestTheInviteShowsItsCodeWhereItFits(t *testing.T) {
+	link := "http://box:8787/invite/" + inviteCode
 	want := qrRows(link)
-	if len(want) == 0 {
-		t.Fatal("the link has no code")
+	if len(want) != 21 {
+		t.Fatalf("the link's code is %d rows, want version 5's 21", len(want))
 	}
 	wide := textEastAsian()
-	m, _ := servicesModel(t, sv, "control")
 	for _, sz := range []struct {
 		w, h  int
-		where string // "beside", "under" or ""
-	}{{60, 14, ""}, {60, 24, ""}, {60, 40, "under"}, {80, 24, "beside"}, {120, 40, "beside"}} {
+		where string // as inviteWhere says it
+	}{
+		{60, 14, ""}, {60, 24, ""}, {60, 40, "M under"}, {80, 23, "L beside"}, {80, 24, "M beside"},
+		{100, 20, ""}, {120, 40, "M beside"},
+	} {
 		if wide {
 			sz.where = ""
 		}
-		run(t, m, size(sz.w, sz.h))
-		run(t, m, press("v")...)
+		m, _ := inviteOpen(t, link, sz.w, sz.h)
 		view := plain(m)
 		servicesFits(t, view, sz.w, sz.h)
-		_, col, drawn := qrAt(view, want)
-		where := ""
-		switch {
-		case drawn && col > 0:
-			where = "beside"
-		case drawn:
-			where = "under"
-		}
-		why := "a larger terminal shows a QR code"
-		if wide {
-			why = "this terminal draws block characters wide, so no QR code"
-		}
-		if where != sz.where || strings.Contains(view, why) != (sz.where == "") {
+		if where := inviteWhere(view, link); where != sz.where || strings.Contains(view, inviteWhy()) != (sz.where == "") {
 			t.Errorf("at %dx%d the code is %q, want %q:\n%s", sz.w, sz.h, where, sz.where, view)
 		}
-		words := strings.Map(func(r rune) rune {
-			if strings.ContainsRune("▀▄█", r) {
-				return ' '
-			}
-			return r
-		}, view)
-		if !strings.Contains(strings.Join(strings.Fields(words), ""), link) {
+		if !strings.Contains(inviteWords(view), link) {
 			t.Errorf("at %dx%d the link is not shown whole:\n%s", sz.w, sz.h, view)
 		}
 		// The goldens are drawn where ambiguous characters are narrow.
-		if sz.where == "beside" && !wide {
+		if strings.HasPrefix(sz.where, "M") && !wide {
 			golden(t, fmt.Sprintf("invite-%dx%d", sz.w, sz.h), accountsPlain(m.View().Content))
 		}
+
+		// c raises a toast, which takes a row from the body: the code
+		// stays where it was.
+		run(t, m, press("c")...)
+		if len(m.chrome.toasts) == 0 {
+			t.Fatalf("at %dx%d c raised no toast", sz.w, sz.h)
+		}
+		if view := plain(m); inviteWhere(view, link) != sz.where {
+			t.Errorf("at %dx%d with a toast up the code is %q, want %q:\n%s", sz.w, sz.h, inviteWhere(view, link), sz.where, view)
+		}
+
 		run(t, m, press("esc")...)
 		if len(m.stack) != 0 {
 			t.Fatalf("esc left %d overlays", len(m.stack))
@@ -191,6 +238,67 @@ func TestTheInviteShowsItsCodeWhereItFits(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestALongHostIsDrawnAtLevelL: a link on a tailnet name or an IPv6
+// address is too long for level M's code to fit 80×24, and level L's is
+// drawn instead; level M's still is where it fits.
+func TestALongHostIsDrawnAtLevelL(t *testing.T) {
+	for _, link := range []string{
+		"https://rota-box.tail1234ab.ts.net:8787/invite/" + inviteCode,
+		"https://[fd7a:115c:a1e0:ab12:4843:cd96:6258:b240]:8787/invite/" + inviteCode,
+	} {
+		m, l := qrRows(link), qrRowsAt(link, qr.L)
+		if len(m) <= 21 || len(l) > 21 {
+			t.Fatalf("%s: level M is %d rows and L %d, want more than 21 and at most 21", link, len(m), len(l))
+		}
+		want := map[[2]int]string{{80, 24}: "L beside", {120, 40}: "M beside"}
+		if textEastAsian() {
+			want = map[[2]int]string{{80, 24}: "", {120, 40}: ""}
+		}
+		for sz, where := range want {
+			model, _ := inviteOpen(t, link, sz[0], sz[1])
+			view := plain(model)
+			servicesFits(t, view, sz[0], sz[1])
+			if got := inviteWhere(view, link); got != where {
+				t.Errorf("%s at %dx%d is drawn %q, want %q:\n%s", link, sz[0], sz[1], got, where, view)
+			}
+			if !strings.Contains(inviteWords(view), link) {
+				t.Errorf("%s at %dx%d is not shown whole:\n%s", link, sz[0], sz[1], view)
+			}
+		}
+	}
+}
+
+// TestAnExpiredInviteDropsItsCode: once the invite has expired its code
+// opens nothing, so it goes, and the line that says so is whole.
+func TestAnExpiredInviteDropsItsCode(t *testing.T) {
+	link := "http://box:8787/invite/" + inviteCode
+	for _, w := range []int{60, 80, 120} {
+		m, ticks := inviteOpen(t, link, w, 40)
+		run(t, m, ticks.advance(10*time.Minute)...)
+		view := plain(m)
+		if inviteWhere(view, link) != "" || strings.Contains(view, inviteWhy()) {
+			t.Errorf("at %dx40 the expired invite still draws its code:\n%s", w, view)
+		}
+		if !strings.Contains(view, "expired; v asks for a new one") {
+			t.Errorf("at %dx40 the expired invite does not say so whole:\n%s", w, view)
+		}
+	}
+}
+
+// TestALinkTooLongForACodeIsShownAlone: a link no code holds is shown with
+// no code and no line about one.
+func TestALinkTooLongForACodeIsShownAlone(t *testing.T) {
+	link := "http://box:8787/invite/" + strings.Repeat("x", 300)
+	if qrRowsAt(link, qr.L) != nil {
+		t.Fatal("the link has a code")
+	}
+	m, _ := inviteOpen(t, link, 120, 40)
+	view := plain(m)
+	if strings.ContainsAny(view, "▀▄█") || strings.Contains(view, inviteWhy()) || !strings.Contains(inviteWords(view), link) {
+		t.Errorf("a link with no code is drawn as:\n%s", view)
 	}
 }
 
@@ -233,11 +341,14 @@ func TestTheCodeIsWhiteOnBlack(t *testing.T) {
 	if textEastAsian() {
 		return
 	}
-	p := colorprofile.TrueColor
-	e := newP4Env(t, Options{Profile: &p}, "control", Listing{})
+	// newP4Env draws without colour whatever it is asked, so the theme is
+	// set after it: bare rows then differ from painted ones.
+	e := newP4Env(t, Options{}, "control", Listing{})
+	e.th = NewTheme(colorprofile.TrueColor, false)
 	inv := Invite{URL: "HELLO", Expires: servicesAt(9 * time.Minute)}
 	view := servicesInviteOpen(e, inv).View(120, 40)
-	if want := qrPaint(e.th, rows); !strings.Contains(view, want[1]) {
+	want := qrPaint(e.th, rows)
+	if want[1] == rows[1] || !strings.Contains(view, want[1]) {
 		t.Errorf("the invite does not draw the code white on black:\n%q", view)
 	}
 }

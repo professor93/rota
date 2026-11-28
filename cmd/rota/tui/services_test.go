@@ -529,7 +529,7 @@ func TestAnInviteIsShownAndCopied(t *testing.T) {
 	// Once it has expired, the overlay says so and copies nothing.
 	run(t, m, press("v")...)
 	run(t, m, ticks.advance(10*time.Minute)...)
-	servicesHas(t, plain(m), "expired: esc closes it, and v asks for another")
+	servicesHas(t, plain(m), "expired; v asks for a new one")
 	_, seen = run(t, m, press("c")...)
 	if clips := loginWaitOf[clipboardMsg](seen); len(clips) != 0 {
 		t.Errorf("c on an expired invite copied %+v", clips)
@@ -997,7 +997,7 @@ func TestServicesInBothEastAsianModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := "^(TestTextModeIsTheOneAsked|TestTheServicesAtThreeSizes|TestTheSelectedSinkIsAlwaysOnScreen|" +
-		"TestAnInviteIsShownAndCopied)$"
+		"TestAnInviteIsShownAndCopied|TestTheInviteShowsItsCodeWhereItFits|TestALongHostIsDrawnAtLevelL)$"
 	mode := "wide"
 	if textEastAsian() {
 		mode = "narrow"
@@ -1018,7 +1018,7 @@ func TestServicesInBothEastAsianModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the %s run failed: %v\n%s", mode, err, out)
 	}
-	for _, name := range []string{"TestTextModeIsTheOneAsked", "TestTheServicesAtThreeSizes", "TestTheSelectedSinkIsAlwaysOnScreen", "TestAnInviteIsShownAndCopied"} {
+	for _, name := range []string{"TestTextModeIsTheOneAsked", "TestTheServicesAtThreeSizes", "TestTheSelectedSinkIsAlwaysOnScreen", "TestAnInviteIsShownAndCopied", "TestTheInviteShowsItsCodeWhereItFits", "TestALongHostIsDrawnAtLevelL"} {
 		if !strings.Contains(string(out), "--- PASS: "+name) {
 			t.Errorf("the %s run did not pass %s:\n%s", mode, name, out)
 		}

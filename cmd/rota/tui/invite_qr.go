@@ -30,8 +30,11 @@ var qrHalves = [2][2]rune{{' ', '▄'}, {'▀', '█'}}
 // half and a dark one the blank half, so qrPaint's white on black, or a
 // dark background where there is no colour, reads the right way round.
 // The half cell below the last module row is left blank.
-func qrRows(text string) []string {
-	code, err := qr.Encode(text, qr.M)
+func qrRows(text string) []string { return qrRowsAt(text, qr.M) }
+
+// qrRowsAt is qrRows at level l.
+func qrRowsAt(text string, l qr.Level) []string {
+	code, err := qr.Encode(text, l)
 	if err != nil || code.Size > qrLargest {
 		return nil
 	}
