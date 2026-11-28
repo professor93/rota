@@ -188,6 +188,11 @@ func (s *Server) prepareHeld(r *http.Request, kind string, req *termRequest, cwd
 			return nil, nil, err
 		}
 		hreq.Account = a.ID
+		// A claude session whose arguments name its conversation is on it
+		// from the start too (startTerminal).
+		if as == nil && hreq.Conversation == "" && rota.Flavor(a.Provider) == "claude" {
+			hreq.Conversation = req.conv
+		}
 	}
 	return hreq, a, nil
 }

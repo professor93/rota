@@ -79,6 +79,21 @@ func TestDetachHandsTheCLIToAHolder(t *testing.T) {
 	p.waitOut("got:x")
 }
 
+// A detached CLI handed --resume <id> holds that conversation as a resume
+// does: a second one on it is refused, saying which session is on it, and
+// one handed --continue, which names none, starts.
+func TestDetachOnANamedConversationClaimsIt(t *testing.T) {
+	r := newDaemonRig(t)
+	r.start()
+	const conv = "0b5c7f1e-6a2d-4e8b-9c3f-2d1a7e6b5c4d"
+	r.detach(r.cmd("run", "1", "--detach", "--label", "first", "--", "--resume", conv))
+	out, errb, code := r.rota("run", "1", "--detach", "--label", "second", "--", "--resume", conv)
+	if want := "session first is on conversation 0b5c7f1e; attach to it, or m moves it"; code == 0 || out != "" || !strings.Contains(errb, want) {
+		t.Fatalf("a second on the conversation: exit %d %q %q; want it refused with %q", code, out, errb, want)
+	}
+	r.detach(r.cmd("run", "1", "--detach", "--label", "third", "--", "--continue"))
+}
+
 // At a terminal, the session starts at that terminal's size: the one the
 // person typing --detach is looking at, rather than 120×40.
 func TestDetachStartsAtTheTerminalsSize(t *testing.T) {

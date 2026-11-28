@@ -384,3 +384,39 @@ func TestPicksConversationReadsFlagsAsClaudeCodeDoes(t *testing.T) {
 		}
 	}
 }
+
+// The conversation arguments name by its id is read where PicksConversation
+// finds the flag, in lower case; arguments that pick one without naming it,
+// a fork, or a value that is not a session id name none.
+func TestNamedConversationReadsTheIdTheArgumentsGive(t *testing.T) {
+	const id = "0b5c7f1e-6a2d-4e8b-9c3f-2d1a7e6b5c4d"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--resume", id}, id},
+		{[]string{"--resume=" + id}, id},
+		{[]string{"-r", id}, id},
+		{[]string{"-r" + id}, id},
+		{[]string{"-pr", id}, id},
+		{[]string{"-pr" + id}, id},
+		{[]string{"--session-id", id}, id},
+		{[]string{"--model", "opus", "--resume", strings.ToUpper(id)}, id},
+		{[]string{"--resume", id, "--fork-session"}, ""},
+		{[]string{"--fork-session", "-r", id}, ""},
+		{[]string{"-c"}, ""},
+		{[]string{"--continue"}, ""},
+		{[]string{"--resume"}, ""},
+		{[]string{"-r", "--model", "opus"}, ""},
+		{[]string{"--resume", "not-an-id!"}, ""},
+		{[]string{"--from-pr", "7"}, ""},
+		{[]string{"--append-system-prompt", "--resume " + id}, ""},
+		{[]string{"--", "--resume", id}, ""},
+		{[]string{"-xr", id}, ""},
+		{nil, ""},
+	} {
+		if got := NamedConversation(c.args); got != c.want {
+			t.Errorf("%q: names %q, want %q", c.args, got, c.want)
+		}
+	}
+}

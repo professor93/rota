@@ -427,6 +427,67 @@ func TestAServerRunTerminalHoldsItsConversation(t *testing.T) {
 	}
 }
 
+// A new terminal whose arguments name a conversation by its id is on it as
+// one asked to resume it is: claimed as it starts, so a second on it is
+// refused 409 conversation however either names it, and held while it
+// runs. Arguments that pick one without naming it, and a fork, which
+// writes a new conversation, claim none. A held session and one this
+// server runs itself take it alike.
+func TestArgumentsThatNameAConversationClaimIt(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) *terms{
+		"a holder":    func(t *testing.T) *terms { return withHeld(t, nil) },
+		"this server": func(t *testing.T) *terms { return withTerminals(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := open(t)
+			status, doc := terminalsResumePost(p.harness, map[string]any{"account": 1, "label": "first", "args": []string{"--model", "opus", "-r", "C1"}})
+			if status != http.StatusCreated {
+				t.Fatalf("the first: %d %v", status, doc)
+			}
+			first := doc["id"].(string)
+			if name == "a holder" && doc["conversation"] != terminalsResumeConv {
+				t.Fatalf("the first is not on its conversation from the start: %v", doc)
+			}
+			want := "session first is on conversation c1; attach to it, or m moves it"
+			for _, body := range []map[string]any{
+				{"account": 3, "resume": terminalsResumeConv},
+				{"account": 3, "args": []string{"--resume", terminalsResumeConv}},
+				{"account": 3, "args": []string{"--resume=" + terminalsResumeConv}},
+				{"account": 3, "args": []string{"-pr" + terminalsResumeConv}},
+				{"account": 3, "args": []string{"--session-id", terminalsResumeConv}},
+			} {
+				status, doc := terminalsResumePost(p.harness, body)
+				if status != http.StatusConflict || doc["reason"] != "conversation" || doc["error"] != want {
+					t.Errorf("%v while the first runs: %d %v, want 409 conversation %q", body, status, doc, want)
+				}
+			}
+			for _, args := range [][]string{{"-c"}, {"--continue"}, {"--resume"}, {"--resume", terminalsResumeConv, "--fork-session"}} {
+				status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "args": args})
+				if status != http.StatusCreated {
+					t.Errorf("%q, which names no conversation it runs on: %d %v", args, status, doc)
+					continue
+				}
+				if resp, raw := p.do("DELETE", "/v1/terminals/"+doc["id"].(string), nil); resp.StatusCode != http.StatusOK {
+					t.Fatalf("stopping %q: %d %s", args, resp.StatusCode, raw)
+				}
+			}
+			if resp, raw := p.do("DELETE", "/v1/terminals/"+first, nil); resp.StatusCode != http.StatusOK {
+				t.Fatalf("stopping the first: %d %s", resp.StatusCode, raw)
+			}
+			p.waitEnded(first)
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				status, doc := terminalsResumePost(p.harness, map[string]any{"account": 3, "args": []string{"--resume", terminalsResumeConv}})
+				if status == http.StatusCreated {
+					break
+				}
+				if status != http.StatusConflict || doc["reason"] != "conversation" || time.Now().After(deadline) {
+					t.Fatalf("a second once the first has ended: %d %v", status, doc)
+				}
+			}
+		})
+	}
+}
+
 // resume is for a claude account's CLI: a shell has no conversation, another
 // provider's CLI resumes with its own arguments, and an id that is not a
 // Claude Code session id is not put on a command line.

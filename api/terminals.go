@@ -79,6 +79,10 @@ type termRequest struct {
 	// whyResumed or whyMoved, set by the path that resumes or moves one, and
 	// "" for a request. No client sets it.
 	why string
+	// conv is the conversation the session is on from the start, which
+	// startTerminal claims: Resume, or the one a claude account's Args name
+	// by its id. No client sets it.
+	conv string
 }
 
 // remoteControl is a request's remote_control: true, or the name to give
@@ -464,28 +468,37 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	if err != nil {
 		return nil, err
 	}
+	// The conversation the session starts on, as far as is known before it
+	// starts: its resume, or the one a claude account's arguments name by
+	// its id (--resume <id>, --session-id <id>), which is claimed alike. One
+	// they pick without naming it (--continue) is known only once the CLI
+	// says so.
+	req.conv = req.Resume
+	if req.conv == "" && kind == termKindAccount {
+		req.conv = holdwire.NamedConversation(req.Args)
+	}
 	// claimed lets go of the conversation a resume claimed, unless a
 	// terminal has taken it over.
 	claimed := func() {}
 	defer func() { claimed() }()
-	if req.Resume != "" {
+	if req.conv != "" {
 		// The conversation is this request's from here on, so no other
 		// session starts on it meanwhile: a held session's until it is listed
 		// on it, and a terminal this server runs itself for its whole life.
-		if claimed, err = s.terminalsClaim(req.Resume, terminalsName(req, cwd)); err != nil {
+		if claimed, err = s.terminalsClaim(req.conv, terminalsName(req, cwd)); err != nil {
 			claimed = func() {}
 			return nil, err
 		}
-		if req.Account == 0 {
-			if req.Account, err = s.terminalsHolder(r, req.Resume); err != nil {
-				return nil, err
-			}
+	}
+	if req.Resume != "" && req.Account == 0 {
+		if req.Account, err = s.terminalsHolder(r, req.Resume); err != nil {
+			return nil, err
 		}
 	}
 	if s.opts.HoldCommand != nil {
 		ts, err := s.startHeld(r, kind, req, cwd, list)
-		if err == nil && req.Resume != "" {
-			terminalsOnConversation(ts, req.Resume)
+		if err == nil && req.conv != "" {
+			terminalsOnConversation(ts, req.conv)
 		}
 		return ts, err
 	}
@@ -1025,10 +1038,17 @@ func (s *Server) terminalsClaim(conv, name string) (release func(), err error) {
 
 // terminalsOnConversation is a held session that has just started on conv:
 // on it from the start, as a resumed one is, so its CLI's registry need not
-// have said so before the claim on conv is let go of.
+// have said so before the claim on conv is let go of. Only a claude
+// session is: another provider's CLI reads its arguments its own way.
 func terminalsOnConversation(ts *termSession, conv string) {
 	h, ok := heldChangeBack(ts)
 	if !ok {
+		return
+	}
+	ts.mu.Lock()
+	claude := rota.Flavor(ts.provider) == "claude"
+	ts.mu.Unlock()
+	if !claude {
 		return
 	}
 	h.mu.Lock()

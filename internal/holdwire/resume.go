@@ -141,19 +141,62 @@ var resumePicks = setOf("--resume", "-r", "--continue", "-c", "--session-id", "-
 // as picking one when it holds a c or an r: a short flag a later Claude Code
 // adds must not let one through. A new terminal asked to resume a
 // conversation is refused arguments that pick one.
-func PicksConversation(args []string) string {
+func PicksConversation(args []string) (flag string) {
+	resumePickWalk(args, func(name, _ string) bool {
+		flag = name
+		return false
+	})
+	return flag
+}
+
+// NamedConversation is the conversation a claude account's arguments name
+// by its id, in lower case, or "" when they name none: the value of
+// --resume, -r or --session-id, read as PicksConversation reads them
+// (--resume <id>, --resume=<id>, -r <id>, -pr<id>), when it looks like one
+// of Claude Code's session ids. A session started with them runs on that
+// conversation, so it is claimed as a resume's is. Arguments that pick one
+// without naming it (--continue, -c, a bare --resume) cannot be known
+// before the CLI says so, and --fork-session writes a new conversation,
+// leaving the one named alone: either names none.
+func NamedConversation(args []string) (conv string) {
+	fork := false
+	resumePickWalk(args, func(name, value string) bool {
+		switch name {
+		case "--fork-session":
+			fork = true
+		case "--resume", "-r", "--session-id":
+			if conv == "" && conversationID(value) {
+				conv = strings.ToLower(value)
+			}
+		}
+		return true
+	})
+	if fork {
+		return ""
+	}
+	return conv
+}
+
+// resumePickWalk calls pick, in order, for each flag of resumePicks that
+// args hold in a flag's position before the "--" that ends the options,
+// with its value ("" for none), until pick answers false. A bundle rota's
+// tables do not know that holds a c or an r is picked whole, with no value.
+func resumePickWalk(args []string, pick func(name, value string) bool) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--":
-			return ""
+			return
 		case len(a) < 2 || a[0] != '-':
 			continue
 		}
 		known, _, take := resumeFlag(args, i)
 		if !known {
 			if resumeBundle(a) && strings.ContainsAny(a[1:], "cr") {
-				return a
+				if !pick(a, "") {
+					return
+				}
+				continue
 			}
 			// As resumeWalk reads it: the word after it may be its value.
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
@@ -164,30 +207,46 @@ func PicksConversation(args []string) string {
 		if take > 0 && args[i+1] == "--" {
 			take = 0
 		}
-		name := a
+		next := ""
+		if take > 0 {
+			next = args[i+1]
+		}
 		if strings.HasPrefix(a, "--") {
-			name, _, _ = strings.Cut(a, "=")
-			if resumePicks[name] {
-				return name
+			name, value, inline := strings.Cut(a, "=")
+			if !inline {
+				value = next
 			}
-		} else if resumePicks[name] {
-			return name
+			if resumePicks[name] && !pick(name, value) {
+				return
+			}
+		} else if resumePicks[a] {
+			if !pick(a, next) {
+				return
+			}
 		} else {
 			// A bundle: its letters up to and including the first that
 			// takes a value, the rest being that value.
-			for j := 1; j < len(name); j++ {
-				flag := "-" + name[j:j+1]
+			for j := 1; j < len(a); j++ {
+				flag := "-" + a[j:j+1]
+				value := resumeRequires(flag) || resumeOptional(flag)
 				if resumePicks[flag] {
-					return flag
+					v := ""
+					if value {
+						if v = a[j+1:]; v == "" {
+							v = next
+						}
+					}
+					if !pick(flag, v) {
+						return
+					}
 				}
-				if resumeRequires(flag) || resumeOptional(flag) {
+				if value {
 					break
 				}
 			}
 		}
 		i += take
 	}
-	return ""
 }
 
 // resumeBundle reports whether a word is written as a bundle of short
