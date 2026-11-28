@@ -263,8 +263,8 @@ func DefaultConfig() *Config {
 // on the machine is not a thing to leave world-readable. Windows has neither
 // those bits nor that convention, so the rule is unix's.
 //
-// It must be a plain file of at most configMax bytes: a FIFO or a device
-// at path is refused at once rather than waited on.
+// It must be a plain file of at most 4 MiB: a FIFO or a device at path is
+// refused at once rather than waited on.
 func LoadConfig(path string) (*Config, error) {
 	data, mode, err := owner.ReadPlain(path, configMax)
 	if err != nil {
@@ -713,9 +713,9 @@ const tokenFileMax = 64 << 10
 // auth.token_file points at. The command line beats all three, and the
 // command applies that itself.
 //
-// The file must be a plain file of at most tokenFileMax bytes: a FIFO or a
-// device there is refused at once rather than waited on, and a larger file
-// is refused rather than cut short.
+// The file must be a plain file of at most 64 KiB: a FIFO or a device there
+// is refused at once rather than waited on, and a larger file is refused
+// rather than cut short.
 //
 // An empty token is not an error here. Refusing to serve without one is the
 // command's to say, in the words it has always said it in.

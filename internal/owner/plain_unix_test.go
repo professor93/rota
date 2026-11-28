@@ -42,7 +42,8 @@ func TestReadPlainRefusesAFIFOOrADeviceAtOnce(t *testing.T) {
 }
 
 // What was opened is what is checked: a FIFO opened without the look
-// before it is still refused, and the open does not wait for a writer.
+// before it is still refused, by ReadPlain and OpenPlain alike, and the open
+// does not wait for a writer.
 func TestReadPlainChecksWhatItOpened(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "token")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
@@ -51,19 +52,27 @@ func TestReadPlainChecksWhatItOpened(t *testing.T) {
 	was := statFirst
 	statFirst = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 	t.Cleanup(func() { statFirst = was })
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := ReadPlain(fifo, 64<<10)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err == nil || err.Error() != fifo+" is not a plain file" {
-			t.Fatalf("%v", err)
+	for name, read := range map[string]func() error{
+		"ReadPlain": func() error { _, _, err := ReadPlain(fifo, 64<<10); return err },
+		"OpenPlain": func() error {
+			f, _, err := OpenPlain(fifo)
+			if f != nil {
+				f.Close()
+			}
+			return err
+		},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- read() }()
+		select {
+		case err := <-done:
+			if err == nil || err.Error() != fifo+" is not a plain file" {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			unblockFIFO(fifo)
+			t.Fatalf("%s: the open waited for a writer", name)
 		}
-	case <-time.After(5 * time.Second):
-		unblockFIFO(fifo)
-		t.Fatal("the open waited for a writer")
 	}
 }
 

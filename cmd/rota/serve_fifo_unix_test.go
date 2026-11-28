@@ -32,6 +32,8 @@ func TestServeRefusesAFIFOForAFileItReadsAtOnce(t *testing.T) {
 			"auth.token_file: " + fifo + " is not a plain file"},
 		{"tls.cert", "[tls]\ncert = " + strconv.Quote(fifo) + "\nkey = " + strconv.Quote(key) + "\n", "t",
 			"tls: " + fifo + " is not a plain file"},
+		{"tls.key", "[tls]\ncert = " + strconv.Quote(key) + "\nkey = " + strconv.Quote(fifo) + "\n", "t",
+			"tls: " + fifo + " is not a plain file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ROTA_HOME", t.TempDir())
