@@ -381,6 +381,31 @@ func TestLBeginsAtOnceWhereNothingIsPicked(t *testing.T) {
 	}
 }
 
+// An l flow with nothing to pick that a refusal ended begins again on n
+// alone, once: the first n begins the login, and the next ones reach the
+// step it shows, which begins nothing.
+func TestNBeginsAnEndedLFlowAgainAtOnce(t *testing.T) {
+	m, b, _ := loginModel(t, loginRows())
+	b.FinishLoginFn = func(context.Context, string, string) (LoginEnd, error) {
+		return LoginEnd{}, &client.Refusal{Status: 404, Message: `no pending login "abc123" (expired?)`}
+	}
+	loginSelect(t, m, 6)
+	loginPress(t, m, "l", "enter")
+	run(t, m, tea.PasteMsg{Content: "CODE"})
+	if !strings.Contains(loginText(m), "(expired?); n begins another") {
+		t.Fatalf("the refusal did not end the flow:\n%s", plain(m))
+	}
+	loginPress(t, m, "n")
+	if got := loginBegins(b); !slices.Equal(got, []LoginBegin{{Account: 6}, {Account: 6}}) {
+		t.Fatalf("n began %+v, want a second login for account 6 with no enter", got)
+	}
+	loginCodeOf(t, loginFlowOf(t, m))
+	loginPress(t, m, "n", "n")
+	if got := loginBegins(b); len(got) != 2 {
+		t.Errorf("more n presses began %+v", got)
+	}
+}
+
 func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 	long := func(account int) LoginEnd {
 		return LoginEnd{Account: account, Provider: "claude", Status: "long", LongUntil: "2027-11-10T20:17:00Z"}

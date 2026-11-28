@@ -237,6 +237,11 @@ func (f *loginFlow) toStep(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	s, cmd := f.step.Update(msg)
+	if s != nil && s != f.step {
+		// One that comes back in place of the step shown, the field the page
+		// returns to, missed every resize meanwhile: it is told the size now.
+		s, _ = s.Update(tea.WindowSizeMsg{Width: f.e.width, Height: f.e.height})
+	}
 	if s != nil {
 		f.step = s
 	}

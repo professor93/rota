@@ -742,6 +742,31 @@ func TestThePageGoesBackToTheFieldOfTheFlow(t *testing.T) {
 	back("its time ran out")
 }
 
+// A resize while the page shows reaches the field it goes back to: back at
+// 60 columns, the field fits them, and its countdown is not cut off.
+func TestThePageGivesItsFieldTheWidthItReturnsTo(t *testing.T) {
+	loginPageOffer(t, nil, loginPageLo)
+	m, _, _ := loginModel(t, nil)
+	loginPress(t, m, "n", "enter", "enter")
+	f := loginFlowOf(t, m)
+	code := loginCodeOf(t, f)
+	loginPress(t, m, "w")
+	if _, ok := f.step.(*loginPageStep); !ok {
+		t.Fatalf("w shows %T, not the page", f.step)
+	}
+	run(t, m, size(60, 24))
+	loginPress(t, m, "esc")
+	if f.step != step(code) {
+		t.Fatalf("esc shows %T, not the field", f.step)
+	}
+	if w := code.in.Width(); w != loginInputWidth(60) {
+		t.Errorf("the field is %d wide at 60 columns, want %d", w, loginInputWidth(60))
+	}
+	if !strings.Contains(plain(m), "15m left") {
+		t.Errorf("the countdown is cut off at 60 columns:\n%s", plain(m))
+	}
+}
+
 // What is typed straight after w reaches the field before the page comes,
 // since w asks for it by a command. A paste the field sends is answered
 // there: the page never replaces a step awaiting its answer, so the login
