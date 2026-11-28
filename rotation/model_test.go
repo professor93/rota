@@ -152,7 +152,7 @@ func TestARequestForAModelGoesToAnAccountThatListsIt(t *testing.T) {
 		{"claude lists its own id", []*rota.Account{codex(1, 1), claude(2, 2, 0)}, "claude-fable-5", 2},
 		{"no model, the queue's order", []*rota.Account{codex(1, 1), claude(2, 2, 0)}, "", 1},
 		{"nobody lists it: the first, as before", []*rota.Account{codex(1, 1)}, "fable", 1},
-		{"a Claude id nobody lists stays on claude, not grok", []*rota.Account{claude(1, 1, 0), grok(2, 2)}, "claude-opus-5-5", 1},
+		{"a Claude id nobody lists stays on claude, not grok", []*rota.Account{claude(1, 1, 0), grok(2, 2)}, "claude-nobody-lists-1", 1},
 		{"codex's own catalog lists it: not passed by for grok", []*rota.Account{codex(11, 1, "gpt-5.7"), grok(2, 2)}, "gpt-5.7", 11},
 		{"one codex lacks it, the next lists it", []*rota.Account{codex(21, 1, "gpt-5.6-sol"), codex(22, 2, "gpt-5.5")}, "gpt-5.5", 22},
 	} {
