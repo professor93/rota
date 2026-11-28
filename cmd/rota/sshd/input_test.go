@@ -179,13 +179,22 @@ func TestAHoldTakesNothing(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Hold never returned")
 	}
+	// Hold returns once the Read has ended: nothing is under way any more.
+	// Its goroutine hands on what the Read said only after the Read has
+	// returned, which may come just after Hold does, so that is waited for.
+	r.in.mu.Lock()
+	reading := r.in.reading
+	r.in.mu.Unlock()
+	if reading != 0 {
+		t.Fatalf("Hold returned with %d Reads still under way", reading)
+	}
 	select {
 	case err := <-waiting:
 		if err != io.EOF {
 			t.Fatalf("the Read waiting at the hold: %v", err)
 		}
-	default:
-		t.Fatal("Hold returned with a Read still waiting")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Read waiting at the hold never returned")
 	}
 	if got, err := r.read(8); got != "" || err != io.EOF {
 		t.Fatalf("a Read while held: %q %v", got, err)
