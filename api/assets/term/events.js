@@ -24,6 +24,7 @@ const TERM_EVENTS_MAX = 64 << 10; // the most a frame may hold before its blank 
 
 let termEvAbort = null;  // the open stream's AbortController; there is never a second
 let termEvWith = "";     // the token it was opened with, "" for the cookie
+let termEvGen = 0;       // the sign-in it was opened in (signInGen)
 let termEvRun = 1;       // which following is current, across awaits and timers
 let termEvTries = 0;     // drops since the last stream that said anything
 let termEvMissed = false; // a stream dropped, so events may have gone unheard
@@ -104,8 +105,11 @@ function termEvSlowPoll() {
     const used = token;
     let r = null;
     try { r = await refreshTerminals(); } catch {}
+    // A refusal that signed the page out has ended this run, and what it
+    // refused is forgotten with it: a cookie is "" for the next sign-in too.
+    if (run !== termEvRun) return;
     if (r && termEvRefusal(r.status)) { termEvRefused = used; return; }
-    if (run === termEvRun) tick();
+    tick();
   }, TERM_EVENTS_HIDDEN);
   tick();
 }
@@ -116,6 +120,7 @@ async function termEvOpen(run) {
   const ctl = new AbortController();
   termEvAbort = ctl;
   termEvWith = token;
+  termEvGen = signInGen;
   const live = () => termEvAbort === ctl;
   let r;
   try {
@@ -142,7 +147,7 @@ async function termEvOpen(run) {
     termEvRefused = termEvWith;
     termEvAbort = null;
     try { ctl.abort(); } catch {}
-    termGone(r, termEvWith);
+    termGone(r, termEvGen);
     return;
   }
   if (!r.ok) { termEvDrop(ctl, run); return; }

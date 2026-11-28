@@ -468,6 +468,25 @@ const enc = new TextEncoder();
     await settle();
     assert(streams.length === k && open().length === 0, 'shown, no stream is asked for with that credential: ' + (streams.length - k));
   }
+  // Signed out by it, a page signed in again from the sign-in, with a cookie
+  // again, follows the stream: the cookie refused before is "" as the new
+  // one is, and is not taken for it.
+  {
+    await tp.signOut();
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    await show(true);
+    listRefuse = 401;
+    fire(30000);
+    await settle();
+    listRefuse = 0;
+    assert(tp.schema === null && page.nodes['#termshell'].hidden, 'a hidden page whose cookie its list refused is signed out');
+    await show(false);
+    const k = streams.length;
+    await tp.signIn('driver', 'right', () => {});
+    await settle();
+    assert(streams.length === k + 1 && open().length === 1, 'signed in again, it follows the stream: ' + (streams.length - k));
+  }
   await tp.signOut();
   await tp.signIn('driver', 'right', () => {});
   await settle();

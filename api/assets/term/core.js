@@ -73,6 +73,7 @@ let termHeld = false;       // from the description's held, or hello's holder_co
 let termHolderConn = null;  // which conn holds a held session's keyboard
 let termState = null;       // {status, waiting_for, title, name}, from state frames
 let termMissing = false;    // the description answered 404: there is no such session
+let termDescribed = false;  // the description has answered, for this selection
 const termHoldsHere = () => termIHold() && (!termHeld || termHolderConn === (termYou && termYou.conn));
 const termCanType = () => !!termYou && !watching() && !termWatcher() && !termLookOnly() && termEnded === null;
 const termWaiting = () => !!((termState && termState.waiting_for) || (termInfo && termInfo.status === "needs_you"));
@@ -106,8 +107,9 @@ function enterTerminal() {
   refreshTerminals();
   renderTerm();
   // A terminal this page had open is picked up from where it was shown to,
-  // rather than started again from the top.
-  if (termId && !termSock && termEnded === null) termConnect();
+  // rather than started again from the top. One whose description has not
+  // answered yet is attached to once it has, by the ask or its retry.
+  if (termId && termDescribed && !termSock && termEnded === null) termConnect();
   if (!termPolling) { termPolling = true; termPoll(++termPollRun); }
   termRouteBoot();
   termEvents();
@@ -137,15 +139,18 @@ function termPoll(run) {
 // 403, which a read, open to every role, is given for the credential alone.
 const termRefusal = status => status === 401 || status === 403 || status === 429;
 
-// termGone is r, the answer to a read asked with the credential used, and
-// says whether it refused that credential. When it did, and that credential
-// is still this page's, the page signs itself out here as the server already
-// has, and shows the sign-in: every poll, retry, socket and stream stops,
-// since each asks with this credential and each try would be counted
-// against this address, which locks everybody behind it out of signing in.
+// termGone is r, the answer to a read sent during sign-in used (signInGen),
+// and says whether it refused the credential it was asked with. When it
+// did, and that sign-in is still this page's, the page signs itself out
+// here as the server already has, and shows the sign-in: every poll,
+// retry, socket and stream stops, since each asks with this credential and
+// each try would be counted against this address, which locks everybody
+// behind it out of signing in. A sign-in is told by signInGen, not by its
+// token, which is "" for every cookie.
 function termGone(r, used) {
   if (!r || !termRefusal(r.status)) return false;
-  if (used !== token || !schema) return true;
+  if (used !== signInGen || !schema) return true;
+  signInGen++;
   token = "";
   try { sessionStorage.removeItem("rota.token"); } catch {}
   me = null; schema = null; accounts = [];
@@ -161,7 +166,7 @@ function termGone(r, used) {
 // A refusal is no list: it signs the page out rather than saying there are
 // no terminals.
 async function refreshTerminals() {
-  const used = token;
+  const used = signInGen;
   const r = await api("GET", "/v1/terminals");
   if (termGone(r, used)) return r;
   const list = (r.doc && r.doc.terminals) || [];
@@ -191,19 +196,29 @@ async function termSelect(id) {
   termCols = 80; termRows = 24;
   termKind = null; termMode = null;
   termHeld = false; termHolderConn = null; termState = null; termMissing = false;
+  termDescribed = false;
   termStatus = id ? "connecting" : "idle";
   renderTerm();
   if (!id) { termRoute(null); return; }
-  // The description carries what no frame does: the account, the folder, when
-  // it started, whether it is being recorded, and when the login inside it
-  // lapses. After this the panel lives on frames alone.
-  // A refusal signs the page out; no answer at all is tried again as a
-  // socket that dropped is.
-  const used = token;
+  await termDescribe(mine);
+}
+
+// termDescribe asks for the description of the terminal open in selection
+// mine, and then attaches to it. The description carries what no frame
+// does: the account, the folder, when it started, whether it is being
+// recorded, and when the login inside it lapses. After this the panel lives
+// on frames alone. A refusal signs the page out; no answer at all is tried
+// again as a socket that dropped is, and the retry asks for the description
+// again before any socket, so a session the server does not have is said
+// rather than attached to for ever.
+async function termDescribe(mine) {
+  const id = termId;
+  const used = signInGen;
   let r;
   try { r = await api("GET", "/v1/terminals/" + encodeURIComponent(id)); }
   catch { if (mine === termGen) termRetry(); return; }
   if (termGone(r, used) || mine !== termGen) return;
+  termDescribed = true;
   if (r.ok) termInfo = r.doc;
   else if (r.status === 404) termMissing = true;
   termHeld = !!(termInfo && termInfo.held);
@@ -213,6 +228,13 @@ async function termSelect(id) {
   await termScreen();
   if (mine !== termGen) return;
   termConnect();
+}
+
+// termTryAgain is the open terminal tried again: its socket, or, while its
+// description has not answered, the description first.
+function termTryAgain() {
+  if (termDescribed) termConnect();
+  else termDescribe(termGen);
 }
 
 // termScreen makes the emulator, once, for the terminal now open.
@@ -346,7 +368,7 @@ function termRetry() {
   termStatus = "reconnecting";
   renderTermStrip();
   const mine = termGen;
-  termLater(() => { if (mine === termGen) termConnect(); }, termWait * 1000);
+  termLater(() => { if (mine === termGen) termTryAgain(); }, termWait * 1000);
 }
 
 /* ============================================================= the frames == */

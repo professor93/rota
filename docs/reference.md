@@ -3455,8 +3455,11 @@ either, so a token taken out of `[[tokens]]`, the daemon restarted, is asked
 with at most three times, once each: an upgrade, the event stream and a
 read. A sign-in the restarted daemon
 has forgotten ends at the sign-in the same way, rather than at an empty
-list. A browser is shown a refused upgrade only as a socket that closed, so
-a socket that closes before its `hello` asks for the list once before it is
+list. A refusal is held against the sign-in its request was sent in, so
+one that answers after a sign-out and another sign-in leaves the new
+sign-in alone, a cookie's as much as a token's, and a cookie refused before
+is not taken for the next one. A browser is shown a refused upgrade only
+as a socket that closed, so a socket that closes before its `hello` asks for the list once before it is
 tried again. A server, or a proxy in front of it, that answers the stream `404`
 or `405`, or a success that is not an event stream, is not asked again while
 the page is open.
@@ -3601,10 +3604,13 @@ the screen names the session and says why, how it ended in the words of
 its list row: *interrupted: its holder went away; its screen is not kept*
 or *ended, exit 0; its screen is not kept*, *made by rota 1.4.0-beta.3, which this
 rota cannot attach to; stop it, or attach with that version*, or *no
-session 9a4c1e77b2d05f31 on this server*. A session the server lists keeps
-its information, from its description; an id it does not have has none,
-and the information says what the screen says. Once the list says a
-session shown so may be attached to, as after a resume from the TUI, the
+session 9a4c1e77b2d05f31 on this server*. A description that got no answer
+is tried again as a dropped socket is, and the retry asks for the
+description before any socket, so an id the server does not have is said
+as soon as the server answers, and nothing more is tried. A session the
+server lists keeps its information, from its description; an id it does
+not have has none, and the information says what the screen says. Once
+the list says a session shown so may be attached to, as after a resume from the TUI, the
 page attaches to it, from the top.
 
 **The information**, on the right: a held session's name, or another
