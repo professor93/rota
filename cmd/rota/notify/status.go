@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,8 +215,12 @@ func targetOf(s api.EventSink) string {
 // Test sends a test event to the sink called sink, or to every sink when
 // sink is "", through the daemon c talks to, and waits up to within for
 // each to answer in sinks.json. A sink the daemon does not have is refused
-// before anything is sent.
-func Test(c *client.Client, terminals, sink string, within time.Duration) ([]Outcome, error) {
+// before anything is sent. When ctx ends first, the wait does, with
+// ctx's error: the test may still be sent and answered.
+func Test(ctx context.Context, c *client.Client, terminals, sink string, within time.Duration) ([]Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := ReadStatus(terminals)
 	if err != nil {
 		return nil, err
@@ -234,8 +239,12 @@ func Test(c *client.Client, terminals, sink string, within time.Duration) ([]Out
 		}
 		want = []string{sink}
 	}
-	id, err := c.TestEvent(sink)
+	id, err := c.TestEvent(ctx, sink)
 	if err != nil {
+		// A post ctx cut short is ctx's error, as a wait it cuts short is.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	deadline := time.Now().Add(within)
@@ -244,7 +253,13 @@ func Test(c *client.Client, terminals, sink string, within time.Duration) ([]Out
 		if all || !time.Now().Before(deadline) {
 			return out, nil
 		}
-		time.Sleep(min(testPoll, time.Until(deadline)))
+		poll := time.NewTimer(min(testPoll, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			poll.Stop()
+			return nil, ctx.Err()
+		case <-poll.C:
+		}
 		// A read that fails keeps what was read last; the deadline ends it.
 		if g, err := ReadStatus(terminals); err == nil && g != nil {
 			f = g

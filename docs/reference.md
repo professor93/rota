@@ -957,7 +957,8 @@ itself. A daemon started with `--config` elsewhere reads another file.
 **`t`** waits up to 15 seconds for the sink's answer in `sinks.json`, as
 `rota serve status --test` does, and says how it went: *telegram: the test
 was delivered*, *webhook: the test failed: …*, or *webhook: no answer within
-15s*.
+15s*. Leaving the tab, or the TUI, ends that wait, and nothing is said of
+the test then, though the daemon may still send it.
 
 **`v`, an invite.** `v` asks the daemon for an invite link lasting ten
 minutes, and shows it, *An invite to this rota*, with how long it has left,

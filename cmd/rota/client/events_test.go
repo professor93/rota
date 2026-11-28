@@ -264,13 +264,13 @@ func TestTestEventPostsAndSaysTheID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, err := c.TestEvent("tg"); err != nil || id != 42 {
+	if id, err := c.TestEvent(context.Background(), "tg"); err != nil || id != 42 {
 		t.Fatalf("TestEvent: %d %v", id, err)
 	}
 	if b := <-bodies; b != `{"type":"test","sink":"tg"}` {
 		t.Fatalf("the body was %s", b)
 	}
-	if _, err := c.TestEvent(""); err != nil {
+	if _, err := c.TestEvent(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if b := <-bodies; b != `{"type":"test"}` {

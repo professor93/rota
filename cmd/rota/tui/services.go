@@ -74,11 +74,13 @@ type (
 		Invite Invite
 		Err    error
 	}
-	// testedMsg is how the sinks took a test sent to Sink.
+	// testedMsg is how the sinks took a test sent to Sink, or Left when
+	// the tab was left before they said, which ended the wait.
 	testedMsg struct {
 		Sink     string
 		Outcomes []SinkOutcome
 		Err      error
+		Left     bool
 	}
 )
 
@@ -140,6 +142,9 @@ type servicesTab struct {
 	// only in its overlay, and leaves nothing behind on the tab.
 	acting            string
 	inviting, testing bool
+	// untest ends the wait of the test that is out, when the tab is left
+	// or the program ends; nil when none is.
+	untest context.CancelFunc
 }
 
 // newServices makes the Services tab, at place 40.
@@ -149,8 +154,17 @@ func newServices(e *env) tab {
 
 func (t *servicesTab) Title() string           { return "Services" }
 func (t *servicesTab) Typing() bool            { return false }
-func (t *servicesTab) Leave(context.Context)   {}
+func (t *servicesTab) Leave(context.Context)   { t.stopTest() }
 func (t *servicesTab) backend() ServiceBackend { return t.e.o.Services }
+
+// stopTest ends the wait for the test that is out, if one is; the daemon
+// may still send the test.
+func (t *servicesTab) stopTest() {
+	if t.untest != nil {
+		t.untest()
+		t.untest = nil
+	}
+}
 
 // Busy is what quitting would cut short: a `rota serve` act that runs.
 func (t *servicesTab) Busy() string {
@@ -211,6 +225,7 @@ func (t *servicesTab) showing(place int) tea.Cmd {
 	t.started, t.shown = true, shown
 	t.gen++
 	if !shown {
+		t.stopTest()
 		return t.pollIn()
 	}
 	return tea.Batch(t.pollIn(), t.ask())
@@ -517,8 +532,17 @@ func (t *servicesTab) test() tea.Cmd {
 	}
 	t.testing = true
 	sv, sink := t.backend(), t.svc.Sinks[i].Name
+	here, untest := context.WithCancel(t.e.ctx)
+	t.untest = untest
 	return t.e.callOr(servicesTestWait, func(ctx context.Context) tea.Msg {
+		defer untest()
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(here, cancel)()
 		outs, err := sv.TestSink(ctx, sink)
+		if here.Err() != nil {
+			return testedMsg{Sink: sink, Left: true}
+		}
 		return testedMsg{Sink: sink, Outcomes: outs, Err: err}
 	}, func(err error) tea.Msg { return testedMsg{Sink: sink, Err: err} }, nil)
 }
@@ -526,10 +550,13 @@ func (t *servicesTab) test() tea.Cmd {
 // tested says how each sink took the test, at the worst level among them,
 // and reads the state again. A test its deadline cut may well have been
 // sent, so it is said as late; any other failure, a crash among them, is
-// said as what it was.
+// said as what it was. A test whose tab was left is said not at all,
+// though the daemon may still send it.
 func (t *servicesTab) tested(msg testedMsg) tea.Cmd {
-	t.testing = false
+	t.testing, t.untest = false, nil
 	switch {
+	case msg.Left:
+		return nil
 	case errors.Is(msg.Err, context.DeadlineExceeded):
 		return tea.Batch(toast(levelWarn, "the test of %s did not finish in %s; the sink's state says how it went", msg.Sink, servicesTestWait), t.ask())
 	case msg.Err != nil:

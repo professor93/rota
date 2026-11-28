@@ -1040,3 +1040,61 @@ func TestServicesWithoutABackendSaysWhy(t *testing.T) {
 		t.Errorf("with no backend the keys are %v", keys)
 	}
 }
+
+// A test that is out when the tab is left, or the program ends, is waited
+// for no longer: its call's context ends then, not at its deadline, and
+// what comes back is said as nothing.
+func TestATestEndsWhenItsTabIsLeft(t *testing.T) {
+	for _, leave := range []string{"the tab moves on", "the program ends"} {
+		t.Run(leave, func(t *testing.T) {
+			s := servicesRunning()
+			sv := servicesServing(&s)
+			began := make(chan struct{})
+			sv.TestSinkFn = func(ctx context.Context, _ string) ([]SinkOutcome, error) {
+				close(began)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			e := newP4Env(t, Options{Services: sv}, "control", Listing{})
+			var tb tab = newServices(e)
+			tb, _ = tb.Update(shownMsg{Place: tabsServices})
+			tb, _ = tb.Update(serviceMsg{Service: s})
+			tb, cmd := tb.Update(press("t")[0])
+			if cmd == nil {
+				t.Fatal("t gave no command")
+			}
+			got := make(chan tea.Msg, 1)
+			go func() { got <- cmd() }()
+			select {
+			case <-began:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the test was never sent")
+			}
+			at := time.Now()
+			if leave == "the tab moves on" {
+				tb, _ = tb.Update(shownMsg{Place: tabsAccounts})
+			} else {
+				tb.Leave(context.Background())
+			}
+			var msg tea.Msg
+			select {
+			case msg = <-got:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("the test was still waited for 5s after %s", leave)
+			}
+			if took := time.Since(at); took >= servicesTestWait/2 {
+				t.Fatalf("the test ended %s after %s", took, leave)
+			}
+			tested, ok := msg.(testedMsg)
+			if !ok || !tested.Left {
+				t.Fatalf("the test came back as %#v", msg)
+			}
+			if _, cmd := tb.Update(tested); cmd != nil {
+				t.Fatalf("a test whose tab was left said %v", cmd())
+			}
+			if tb.(*servicesTab).testing {
+				t.Fatal("the tab still says a test is out")
+			}
+		})
+	}
+}
