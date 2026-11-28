@@ -752,6 +752,10 @@ type termSession struct {
 	claims       []*termClaim
 	ended        bool
 	exit         int
+	// finishing is finish under way: its claims let go of, ended not yet
+	// set. run is finish's only caller, and calls it once; this keeps a
+	// second call from letting go of the claims twice all the same.
+	finishing bool
 	// idleAt is when the last connection left, and zero while somebody is
 	// attached. The idle timeout is measured from it.
 	idleAt  time.Time
@@ -1660,10 +1664,10 @@ func (ts *termSession) leave() {
 	back.detach()
 }
 
-// finish is the process having gone: everyone is told how, the account is
-// let go of, and the terminal stays listed for a while so a client that
-// reattaches a moment too late reads the exit rather than a 404 it cannot
-// tell from a wrong id.
+// finish is the process having gone: the account and any conversation it
+// claimed are let go of, everyone is told how, and the terminal stays
+// listed for a while so a client that reattaches a moment too late reads
+// the exit rather than a 404 it cannot tell from a wrong id.
 //
 // The exit frame is queued to every connection before anything is closed,
 // and each connection is then settled rather than simply stopped — it has to
@@ -1671,10 +1675,22 @@ func (ts *termSession) leave() {
 // client learns that the terminal is over without ever learning how.
 func (ts *termSession) finish(code int) {
 	ts.mu.Lock()
-	if ts.ended {
+	if ts.ended || ts.finishing {
 		ts.mu.Unlock()
 		return
 	}
+	ts.finishing = true
+	ts.mu.Unlock()
+	// Its CLI has gone, so the account and the conversation it was on are
+	// let go of before anybody can read it ended: whoever starts the next
+	// session on them the moment it does is not refused for this one.
+	// Outside ts.mu: release takes termsMu, and termsMu is taken before
+	// ts.mu (heldChangeOnLocked, heldAccounts), so letting go under ts.mu
+	// could deadlock against a claim being checked at the same moment.
+	if ts.release != nil {
+		ts.release()
+	}
+	ts.mu.Lock()
 	ts.ended, ts.exit = true, code
 	// A move that came while the CLI was ending by itself is answered with
 	// that ending first.
@@ -1706,9 +1722,6 @@ func (ts *termSession) finish(code int) {
 	// ring and in the recording; both are finished with here.
 	if ts.rec != nil {
 		ts.rec.close(ts.view())
-	}
-	if ts.release != nil {
-		ts.release()
 	}
 	back.close()
 	for _, tc := range conns {

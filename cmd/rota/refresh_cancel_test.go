@@ -108,7 +108,7 @@ func claudeExpiring(t *testing.T, home string, id int, rt string, expired int64)
 		Extra: map[string]string{"refresh_token_expires_at": "1999999999000", "subscription_type": "max", "route": "stored"}}
 	a.StagedWritten()
 	login, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": a.Token.Access,
-		"refreshToken": rt, "expiresAt": expired, "refreshTokenExpiresAt": 1999999999000, "scopes": []string{"user:inference"}}})
+		"refreshToken": rt, "expiresAt": expired, "refreshTokenExpiresAt": int64(1999999999000), "scopes": []string{"user:inference"}}})
 	dir := filepath.Join(home, "homes", "claude-"+strconv.Itoa(id))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

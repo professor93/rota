@@ -94,14 +94,20 @@ func TestThePreviewNeverWaitsOnTheScreen(t *testing.T) {
 	at := time.Now()
 	cmd := r.h.p.follow(nil)
 	away := time.Since(at)
-	if worst > 50*time.Millisecond {
-		t.Errorf("View waited %v for the screen", worst)
-	}
-	if away > 50*time.Millisecond {
-		t.Errorf("moving away waited %v for the screen", away)
-	}
-	if most := <-busy; most < 100*time.Millisecond {
+	most := <-busy
+	t.Logf("View took at most %v and moving away %v; the screen's lock waited at most %v", worst, away, most)
+	if most < 100*time.Millisecond {
 		t.Errorf("the screen was never busy (its lock waited at most %v): the test proves nothing", most)
+	}
+	// Whatever waits on the screen waits about as long as its lock is
+	// held, a second or more here; a pause a loaded machine puts anywhere
+	// is far shorter, and is not waiting on the screen.
+	bound := max(50*time.Millisecond, most/4)
+	if worst > bound {
+		t.Errorf("View waited %v for the screen, whose lock waited at most %v", worst, most)
+	}
+	if away > bound {
+		t.Errorf("moving away waited %v for the screen, whose lock waited at most %v", away, most)
 	}
 	run(t, r.h, tea.BatchMsg{cmd})
 }

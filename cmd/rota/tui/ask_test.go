@@ -486,6 +486,9 @@ func TestAskOverTheRealAPI(t *testing.T) {
 	register(tabsAsk, askNew)
 	m := shellModel(t, r.b, &fakeTicks{})
 	shellStart(t, m)
+	// A real server, which a loaded machine may answer after a round: the
+	// accounts and who is asking are known before the question goes.
+	settle(t, m)
 	run(t, m, askAsk("2+2?")...)
 	askSettle(t, m)
 	view := askView(t, m, 80, 20)

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/professor93/rota/api"
 	"github.com/professor93/rota/cmd/rota/attach"
@@ -28,6 +29,10 @@ const sshwireHostKey = "ssh_host_ed25519_key"
 // attach has no terminal to give the person.
 var sshwireNotHere = errors.New("the SSH server runs on linux and macOS")
 
+// sshwireCloseWait is the SSH server's Options.CloseWait: zero, its usual
+// second. A test knob, which a daemon the tests start may be told to raise.
+var sshwireCloseWait time.Duration
+
 // sshOptions is what the SSH server of the store at home, whose terminals
 // directory is terminals, runs with: [ssh] listen, as server.listen is read
 // (a bare port is every interface); [ssh] host_key, or the store's own
@@ -44,13 +49,14 @@ func sshOptions(cfg *api.Config, home, terminals string, srv *api.Server, log *s
 		return sshd.Options{}, fmt.Errorf("ssh.listen: %w", err)
 	}
 	o := sshd.Options{
-		Listen:  addr,
-		HostKey: cfg.SSH.HostKey,
-		Handler: srv.LocalHandler,
-		Log:     log,
-		Key:     attach.DaemonKey(terminals),
-		Taught:  attach.TaughtFile(terminals),
-		TUI:     sshTUIFor(cfg.Runs.Roots, home, terminals),
+		Listen:    addr,
+		HostKey:   cfg.SSH.HostKey,
+		Handler:   srv.LocalHandler,
+		Log:       log,
+		Key:       attach.DaemonKey(terminals),
+		Taught:    attach.TaughtFile(terminals),
+		TUI:       sshTUIFor(cfg.Runs.Roots, home, terminals),
+		CloseWait: sshwireCloseWait,
 	}
 	if o.HostKey == "" {
 		o.HostKey, o.NewHostKey = filepath.Join(home, sshwireHostKey), true

@@ -247,6 +247,25 @@ func run(t *testing.T, m tea.Model, msgs ...tea.Msg) (tea.Model, []tea.Msg) {
 	return harnessRun(t, m, 0, msgs)
 }
 
+// settle is run, again and again, until no command m started is still
+// running: for a model on a real server, whose answers a loaded machine may
+// give after a round has ended. Not for a model with a command that runs
+// for as long as it does (a stream); the test fails after twenty seconds.
+func settle(t *testing.T, m tea.Model) tea.Model {
+	t.Helper()
+	d := harnessDriverOf(t)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		m, _ = run(t, m)
+		left := d.leftover()
+		if len(left) == 0 {
+			return m
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still running after 20s:\n  %s", strings.Join(left, "\n  "))
+		}
+	}
+}
+
 // await is run, after first waiting up to five seconds for a command that
 // is still running (a stream, a page's end) to return. The test fails if
 // none does.

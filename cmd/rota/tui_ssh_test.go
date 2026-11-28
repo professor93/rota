@@ -140,18 +140,19 @@ func TestSSHRunsTheSameModel(t *testing.T) {
 			s, in, out := tsshSession(t, srv.LocalHandler(&c.p), cols, rows)
 			ended := make(chan error, 1)
 			go func() { ended <- sshTUI(context.Background(), s) }()
+			// The header says the daemon runs once the TUI has asked it,
+			// which is a call of its own that a loaded machine may answer
+			// after the accounts: until then it says what it knows, none.
 			var screen []string
 			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 				screen = tsshScreen(out.String(), cols, rows)
-				if strings.Contains(screen[0], c.header) && strings.HasPrefix(screen[1], "pos") && strings.Contains(strings.Join(screen, "\n"), "a@x") {
+				if strings.Contains(screen[0], c.header) && strings.Contains(screen[0], "● daemon") &&
+					strings.HasPrefix(screen[1], "pos") && strings.Contains(strings.Join(screen, "\n"), "a@x") {
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("the TUI over SSH never showed %q and the account:\n%s", c.header, strings.Join(screen, "\n"))
+					t.Fatalf("the TUI over SSH never showed %q, that the daemon runs, and the account:\n%s", c.header, strings.Join(screen, "\n"))
 				}
-			}
-			if !strings.Contains(screen[0], "● daemon") {
-				t.Errorf("the header does not say the daemon runs: %q", screen[0])
 			}
 			footer := screen[len(screen)-1]
 			for _, k := range []string{"⏎ run", "move up", "max usage", "x out of rotation", "u use first", "n add"} {

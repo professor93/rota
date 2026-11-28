@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,36 +204,48 @@ func (r *daemonRig) session(id string) *rotaclient.Session {
 }
 
 // reap kills the daemon and every holder and CLI the store's records name,
-// each only while it is still the process recorded, and waits for their
-// locks to go: nothing this test started may outlive it.
+// and every one the test saw start, each only while it is still the
+// process recorded, and waits for each of them to be gone and for their
+// locks to go: nothing this test started may outlive it, however it ended.
 func (r *daemonRig) reap() {
-	for _, p := range r.own {
-		_ = holdwire.Signal(p.pid, p.start, p.ticks, p.boot, syscall.SIGKILL)
-	}
+	procs := slices.Clone(r.own)
 	if d, ok := holdwire.RunningDaemon(r.terminals); ok {
-		_ = holdwire.Signal(d.PID, d.ProcStart, d.ProcStartTicks, d.BootID, syscall.SIGKILL)
+		procs = append(procs, rigProc{d.PID, d.ProcStart, d.ProcStartTicks, d.BootID})
 	}
 	recs := holdwire.Scan(r.terminals)
 	for _, rec := range recs {
 		if m := rec.Meta; m != nil {
-			_ = holdwire.Signal(m.HolderPID, m.HolderStart, m.HolderStartTicks, m.BootID, syscall.SIGKILL)
-			_ = holdwire.Signal(m.ChildPID, m.ChildStart, 0, m.BootID, syscall.SIGKILL)
+			procs = append(procs, rigProc{m.HolderPID, m.HolderStart, m.HolderStartTicks, m.BootID},
+				rigProc{m.ChildPID, m.ChildStart, 0, m.BootID})
 		}
+	}
+	for _, p := range procs {
+		_ = holdwire.Signal(p.pid, p.start, p.ticks, p.boot, syscall.SIGKILL)
 	}
 	locks := []string{holdwire.DaemonLock(r.terminals)}
 	for _, rec := range recs {
 		locks = append(locks, holdwire.LockPath(rec.Dir))
 	}
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		held := false
+	var left []string
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		left = left[:0]
 		for _, l := range locks {
-			held = held || holdwire.Locked(l)
+			if holdwire.Locked(l) {
+				left = append(left, "the lock "+l)
+			}
 		}
-		if !held {
-			return
+		for _, p := range procs {
+			if holdwire.SameProcess(p.pid, p.start, p.ticks, p.boot) && !gone(p.pid) {
+				left = append(left, "pid "+strconv.Itoa(p.pid))
+			}
+		}
+		if len(left) == 0 || time.Now().After(deadline) {
+			break
 		}
 	}
-	r.t.Errorf("something of this test's still holds a lock in %s", r.terminals)
+	if len(left) > 0 {
+		r.t.Errorf("this test's processes outlived it: %s still there", strings.Join(left, ", "))
+	}
 }
 
 // statusJSON is serve status --json as a consumer reads it, keys spelt out

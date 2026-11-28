@@ -147,7 +147,7 @@ func newCancelWorldWith(t *testing.T, every time.Duration, watch string, tune fu
 		a.StagedWritten()
 		accounts = append(accounts, a)
 		login, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": a.Token.Access,
-			"refreshToken": rt, "expiresAt": expired, "refreshTokenExpiresAt": 1999999999000, "scopes": []string{"user:inference"}}})
+			"refreshToken": rt, "expiresAt": expired, "refreshTokenExpiresAt": int64(1999999999000), "scopes": []string{"user:inference"}}})
 		home := filepath.Join(dir, "homes", "claude-"+strconv.Itoa(a.ID))
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)

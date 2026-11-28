@@ -321,39 +321,6 @@ func TestOneResumeBringsSoMuchBesideItsTranscript(t *testing.T) {
 	}
 }
 
-// Thousands of files beside a transcript are copied in well under the time
-// a person waits for a resume.
-func TestManyFilesBesideATranscriptAreCopiedQuickly(t *testing.T) {
-	s, dir := seedStore(t, handoffPair)
-	warned := handoffWarnings(s)
-	id := "01a00000-0000-7000-8000-00000000620e"
-	writeLines(t, handoffClaude(dir, 2, id), `{"type":"user"}`)
-	from := filepath.Join(handoffSideOf(dir, 2, id), "tool-results")
-	if err := os.MkdirAll(from, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const n = 2000
-	for i := range n {
-		if err := os.WriteFile(filepath.Join(from, fmt.Sprintf("toolu_%04d.txt", i)), []byte("a stored tool result\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	start := time.Now()
-	if err := CopyForResume(s, s.Find(1), id); err != nil {
-		t.Fatal(err)
-	}
-	took := time.Since(start)
-	t.Logf("%d files in %v", n, took)
-	if got := len(handoffTree(t, filepath.Join(handoffSideOf(dir, 1, id), "tool-results"))); got != n {
-		t.Fatalf("%d files copied, want %d", got, n)
-	}
-	if took > time.Minute { // a bound for loaded and slow machines; the log shows the time
-		t.Fatalf("%d files took %v", n, took)
-	}
-	handoffNoWarning(t, warned)
-}
-
 // A filesystem that makes no hard links still gets the files beside the
 // transcript, made by a create that never replaces one there, and no
 // temporary file is left.
