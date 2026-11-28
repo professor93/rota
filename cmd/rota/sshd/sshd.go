@@ -70,6 +70,10 @@ type Options struct {
 	// return once ctx is done, which it is when the person's channel or
 	// connection closes and when the server stops: Close waits for it.
 	TUI func(ctx context.Context, s TUISession) error
+	// CloseWait, when above zero, stands in for sshdCloseWait in Close: the
+	// bound on how long the commands running are given to end before each
+	// connection is cut. Zero is the usual second; only a test sets it.
+	CloseWait time.Duration
 }
 
 // TUISession is what Options.TUI is given: the person's terminal, its TERM
@@ -219,7 +223,7 @@ type Server struct {
 	every    time.Duration      // keepaliveEvery when it started
 	idle     time.Duration      // sshdIdleWait when it started
 	refusing time.Duration      // limitsRefusedEvery when it started
-	closing  time.Duration      // sshdCloseWait when it started
+	closing  time.Duration      // Options.CloseWait, or sshdCloseWait when it started
 	peer     func(net.Addr) string
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
@@ -274,11 +278,15 @@ func Listen(o Options) (*Server, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	closing := sshdCloseWait
+	if o.CloseWait > 0 {
+		closing = o.CloseWait
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Server{
 		o: o, log: log, ln: ln, key: key, fp: ssh.FingerprintSHA256(key.PublicKey()),
 		known: known, commands: maps.Clone(commands),
-		wait: handshakeWait, every: keepaliveEvery, idle: sshdIdleWait, refusing: limitsRefusedEvery, closing: sshdCloseWait,
+		wait: handshakeWait, every: keepaliveEvery, idle: sshdIdleWait, refusing: limitsRefusedEvery, closing: closing,
 		peer: sshdPeer, ctx: ctx, cancel: cancel,
 		conns: map[net.Conn]struct{}{}, peers: map[string]int{}, limits: limitsNew(),
 	}, nil

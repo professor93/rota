@@ -34,6 +34,23 @@ import (
 // the way a person reaches it: golang.org/x/crypto/ssh's client, with a key
 // made here, on a loopback port. Nothing here reads ~/.ssh or an agent.
 
+// sshwCloseWaitEnv names, for a daemon this test binary runs as rota, the
+// SSH server's close wait (sshwireCloseWait), as time.ParseDuration reads
+// it. A daemon run with -race on a full machine can need more than the
+// usual second to end an attach and see its client close the channel; the
+// test that watches that end gives it longer, and rota as shipped never
+// reads the variable.
+const sshwCloseWaitEnv = "ROTA_TEST_SSH_CLOSE_WAIT"
+
+func init() {
+	if os.Getenv("ROTA_AS_RUN") != "1" {
+		return
+	}
+	if d, err := time.ParseDuration(os.Getenv(sshwCloseWaitEnv)); err == nil {
+		sshwireCloseWait = d
+	}
+}
+
 /* ------------------------------------------------------------ the rig --- */
 
 // sshwRig is the daemon rig with a server.toml that turns SSH on for one
@@ -587,6 +604,9 @@ func sshwNoSSHKey(t *testing.T, r *daemonRig) {
 // alive and holding its lock.
 func TestStoppingTheDaemonEndsSSHFirst(t *testing.T) {
 	r := newSSHRig(t)
+	// The wait bounds the cut only: an attach that ends and is answered at
+	// once is not held to it, so a longer one costs a passing run nothing.
+	r.env = append(r.env, sshwCloseWaitEnv+"=20s")
 	r.start()
 	id := r.newSession("api")
 	a := sshwOpen(t, r.signIn(), "attach api", 120, 40)

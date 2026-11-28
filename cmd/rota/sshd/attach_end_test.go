@@ -317,6 +317,46 @@ func TestCloseWaitsOnlySoLongForACommand(t *testing.T) {
 	}
 }
 
+// Options.CloseWait, where it names one, is the bound Close keeps to instead
+// of sshdCloseWait: here a fifth of a second against a usual wait made far
+// longer, so a server that ignored it would keep the stuck command's
+// connection open for the long one.
+func TestCloseWaitsAsLongAsItsOptionsSay(t *testing.T) {
+	sshdKnob(t, &sshdCloseWait, 20*time.Second)
+	stuck := make(chan struct{})
+	commands["stuck"] = func(context.Context, *Channel, []string) int {
+		<-stuck
+		return 0
+	}
+	t.Cleanup(func() { delete(commands, "stuck") })
+	r := sshdStart(t, func(o *Options) { o.CloseWait = 200 * time.Millisecond })
+	var once sync.Once
+	release := func() { once.Do(func() { close(stuck) }) }
+	t.Cleanup(release)
+	sess, err := r.signIn(r.me).NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start("stuck"); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- sess.Wait() }()
+	closed := make(chan error, 1)
+	go func() { closed <- r.s.Close() }()
+	select {
+	case <-waited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close kept the connection past its options' wait")
+	}
+	release()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return")
+	}
+}
+
 // On a slow link a stopping server waits for each client to close its
 // channel, which says it has the attach's last line and its exit-status,
 // before it cuts the connection: a cut before then can lose both, as a
