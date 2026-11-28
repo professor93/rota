@@ -372,8 +372,10 @@ func TestAConversationMoveSaysTheThinkingCostItself(t *testing.T) {
 		t.Errorf("down left the dead #14 chosen or the note on another: #%d\n%s", o.sel, view)
 	}
 	_, msgs := run(t, h, press("enter")...)
-	if got := sessionsMoveCalls(f); !slices.Equal(got, []string{"Create(#12,80x24,cwd=/home/me/docs,resume=d0c5a55e-1111-4222-8333-444455556666)"}) {
-		t.Errorf("the calls are %q, want one Create resuming it on #12", got)
+	// The Create resumes it on #12, and the tab attaches to what it started
+	// (Task 12).
+	if got := sessionsMoveCalls(f); !slices.Equal(got, []string{"Create(#12,80x24,cwd=/home/me/docs,resume=d0c5a55e-1111-4222-8333-444455556666)", "Attach(t-docs)"}) {
+		t.Errorf("the calls are %q, want one Create resuming it on #12, then its attach", got)
 	}
 	if c := sessionsMoveChanged(msgs); len(c) != 1 || !c[0].Attach || c[0].Session.ID != "t-docs" {
 		t.Errorf("the move said %+v, want a change that attaches", c)

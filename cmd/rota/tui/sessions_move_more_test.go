@@ -76,8 +76,9 @@ func TestTheConversationNoteIsWholeAtTheFloor(t *testing.T) {
 			h.View()
 			run(t, h, press("enter")...)
 			want := fmt.Sprintf("Create(#%d,60x24,cwd=/home/me/docs,resume=d0c5a55e-1111-4222-8333-444455556666)", 20+n-1)
-			if got := sessionsMoveCalls(f); !slices.Equal(got, []string{want}) {
-				t.Errorf("the calls are %q, want %q", got, want)
+			// The Create, then the tab's attach to what it started (Task 12).
+			if got := sessionsMoveCalls(f); !slices.Equal(got, []string{want, "Attach(t-docs)"}) {
+				t.Errorf("the calls are %q, want %q and its attach", got, want)
 			}
 		})
 	}
