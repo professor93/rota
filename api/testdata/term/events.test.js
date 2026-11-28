@@ -405,6 +405,8 @@ const enc = new TextEncoder();
     let k = streams.length;
     assert(last().init.headers.authorization === 'Bearer ' + TOKEN + status && open().length === 0 && due(1000) === 0,
       'a ' + status + ' is not retried: ' + timers());
+    assert(tp.schema === null && tp.token === '' && page.nodes['#termshell'].hidden,
+      'and the page signs itself out, to the sign-in: ' + status);
     answer = { status: 200, type: 'text/event-stream' };
     tp.termEvents();
     const asked = lists();

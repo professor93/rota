@@ -18,7 +18,7 @@ onReady = () => { enterTerminal(); };
 onSignedOut = () => {
   termDetach(); termDrop(); termEventsStop();
   terms = []; termId = null; termGen++; termInfo = null; termStatus = "idle";
-  termPolling = false;
+  termPolling = false; termPollRun++;
   renderGate();
 };
 

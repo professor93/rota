@@ -35,8 +35,8 @@ let termEvHeard = false; // visibilitychange is listened for
 
 const termEvHidden = () => !!(typeof document !== "undefined" && document && document.hidden);
 // termEvRefusal is an answer saying the credential it was asked with is not
-// taken: a 401 or 403, or the 429 of an address blocked for wrong ones.
-const termEvRefusal = status => status === 401 || status === 403 || status === 429;
+// taken, as core's termRefusal says for every read.
+const termEvRefusal = termRefusal;
 
 // termEvents starts following the stream, unless it is followed already: a
 // second sign-in on one page opens no second stream, only a new one when the
@@ -136,11 +136,13 @@ async function termEvOpen(run) {
   }
   // A credential the server does not take will not be taken in a minute
   // either, and each try would be counted against this address: the
-  // stream is left until another credential, or another sign-in.
+  // stream is left until another credential, or another sign-in, and the
+  // page signs itself out, as termGone does for any read.
   if (termEvRefusal(r.status)) {
     termEvRefused = termEvWith;
     termEvAbort = null;
     try { ctl.abort(); } catch {}
+    termGone(r, termEvWith);
     return;
   }
   if (!r.ok) { termEvDrop(ctl, run); return; }

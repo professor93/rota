@@ -168,5 +168,20 @@ const foreign = { id: 'h-foreign', kind: 'account', label: '', cwd: '/src', star
     'and the stopped screen is gone, its actions in the panel alone: ' + screen().textContent + ' ' + resumes());
   assert(byId(nodes['#tinfo'], 'term_resume').textContent === 'Resume h-live', 'for this session');
 
+  // A session shown as stopped that the list later says may be attached to,
+  // as one resumed from the TUI, is attached to again at the next refresh.
+  await tp.termSelect('h-stop');
+  await page.settle();
+  assert(tp.termStatus === 'stopped', 'h-stop is shown as stopped again');
+  before = sockets.length;
+  Object.assign(stopped, { attachable: true, ended: false, exit: undefined, state: 'live', status: 'running' });
+  await tp.refreshTerminals();
+  await page.settle();
+  assert(sockets.length === before + 1 && tp.termStatus === 'connecting' && tp.termId === 'h-stop',
+    'once the list says it is live, it is attached to: ' + tp.termStatus + ' ' + (sockets.length - before));
+  await tp.refreshTerminals();
+  await page.settle();
+  assert(sockets.length === before + 1, 'and only once');
+
   kit.ok();
 })().catch(e => { console.error('FAILED:', e.stack); process.exit(1); });

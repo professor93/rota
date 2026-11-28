@@ -47,7 +47,8 @@ let termAsking = null;       // {by, id}: somebody asking this tab for it
 let termNote = "";           // the last thing the server refused
 let termNudge = false;       // a key pressed by somebody who may not type
 let termOpenNew = false;     // the New terminal form is unfolded
-let termPolling = false;
+let termPollRun = 0;         // which poll loop is current; a sign-out ends it
+let termPolling = false;     // one is
 const CLAIM_WAIT = 10000;    // the server's own wait before a force is allowed
 // The longest wait stays well under twice the server's viewer settle (20 s):
 // a page back later than that, after a daemon restart, is said to join again.
@@ -107,7 +108,7 @@ function enterTerminal() {
   // A terminal this page had open is picked up from where it was shown to,
   // rather than started again from the top.
   if (termId && !termSock && termEnded === null) termConnect();
-  if (!termPolling) { termPolling = true; termPoll(); }
+  if (!termPolling) { termPolling = true; termPoll(++termPollRun); }
   termRouteBoot();
   termEvents();
 }
@@ -121,16 +122,48 @@ function renderGate() {
   viewGate(gate);
 }
 
-function termPoll() {
+// termPoll is one poll loop, run: a loop a sign-out ended does nothing
+// more, even with a sign-in after it, which starts a loop of its own.
+function termPoll(run) {
+  if (run !== termPollRun) return;
   if (!schema) { termPolling = false; return; }
-  if (!document.hidden) refreshTerminals();
-  termLater(termPoll, 10000);
+  if (!document.hidden) refreshTerminals().catch(() => {});
+  termLater(() => termPoll(run), 10000);
+}
+
+/* ============================================================ refusals == */
+// termRefusal is an answer to a read saying the credential it was asked with
+// is not taken: a 401, the 429 of an address blocked for wrong ones, or a
+// 403, which a read, open to every role, is given for the credential alone.
+const termRefusal = status => status === 401 || status === 403 || status === 429;
+
+// termGone is r, the answer to a read asked with the credential used, and
+// says whether it refused that credential. When it did, and that credential
+// is still this page's, the page signs itself out here as the server already
+// has, and shows the sign-in: every poll, retry, socket and stream stops,
+// since each asks with this credential and each try would be counted
+// against this address, which locks everybody behind it out of signing in.
+function termGone(r, used) {
+  if (!r || !termRefusal(r.status)) return false;
+  if (used !== token || !schema) return true;
+  token = "";
+  try { sessionStorage.removeItem("rota.token"); } catch {}
+  me = null; schema = null; accounts = [];
+  $("#token").value = "";
+  setState(r.status === 429 ? "blocked" : "rejected", "bad");
+  renderWho(); renderLink();
+  onSignedOut();
+  return true;
 }
 
 /* ========================================================= what there is == */
 // It returns the answer, so that a caller can tell a refusal from a list.
+// A refusal is no list: it signs the page out rather than saying there are
+// no terminals.
 async function refreshTerminals() {
+  const used = token;
   const r = await api("GET", "/v1/terminals");
+  if (termGone(r, used)) return r;
   const list = (r.doc && r.doc.terminals) || [];
   terms = termOrder(list);
   renderTermList();
@@ -138,6 +171,9 @@ async function refreshTerminals() {
   // listing too, for the few things no frame carries.
   const mine = terms.find(t => t.id === termId);
   if (mine) { termInfo = mine; renderTermInfo(); }
+  // A session shown as stopped that the list now says may be attached to,
+  // as one resumed from the TUI, is attached to again, from the top.
+  if (mine && termStatus === "stopped" && !termWhyClosed()) { termSelect(null); termSelect(mine.id); }
   return r;
 }
 
@@ -161,8 +197,13 @@ async function termSelect(id) {
   // The description carries what no frame does: the account, the folder, when
   // it started, whether it is being recorded, and when the login inside it
   // lapses. After this the panel lives on frames alone.
-  const r = await api("GET", "/v1/terminals/" + encodeURIComponent(id));
-  if (mine !== termGen) return;
+  // A refusal signs the page out; no answer at all is tried again as a
+  // socket that dropped is.
+  const used = token;
+  let r;
+  try { r = await api("GET", "/v1/terminals/" + encodeURIComponent(id)); }
+  catch { if (mine === termGen) termRetry(); return; }
+  if (termGone(r, used) || mine !== termGen) return;
   if (r.ok) termInfo = r.doc;
   else if (r.status === 404) termMissing = true;
   termHeld = !!(termInfo && termInfo.held);
@@ -251,6 +292,11 @@ function termConnect() {
   catch (e) { termSay("no socket: " + e); return; }
   termSock = sock;
   sock.binaryType = "arraybuffer";
+  // heard is this socket having said hello. A browser is shown a refused
+  // upgrade only as a socket that closed, so one that closes without a
+  // hello asks the list first: a refusal there signs the page out, rather
+  // than the socket trying again, and again, with what was refused.
+  let heard = false;
   if (termStatus !== "reconnecting") { termStatus = "connecting"; renderTermStrip(); }
   sock.onopen = () => { termNote = ""; renderTermStrip(); };
   sock.onerror = () => {};
@@ -260,6 +306,7 @@ function termConnect() {
     if (typeof e.data === "string") {
       let doc;
       try { doc = JSON.parse(e.data); } catch { return; }
+      if (doc && doc.type === "hello") heard = true;
       termFrame(doc);
       return;
     }
@@ -277,8 +324,19 @@ function termConnect() {
     // 1013 is "you fell behind": the bytes are still there, so go back at
     // once for the ones this page has not been shown.
     if (ev && ev.code === 1013) { termConnect(); return; }
+    if (!heard) { termRecheck(); return; }
     termRetry();
   };
+}
+
+// termRecheck is a socket that closed before its hello: the list is asked
+// once, and the socket is tried again only if that was no refusal.
+async function termRecheck() {
+  const mine = termGen;
+  let r = null;
+  try { r = await refreshTerminals(); } catch {}
+  if (mine !== termGen || termSock || (r && termRefusal(r.status))) return;
+  termRetry();
 }
 
 function termRetry() {
