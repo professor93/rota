@@ -305,7 +305,10 @@ const remoteGuardKey = "disableRemoteControl"
 // Both copies are path, the file the caller writes the document (doc) to:
 // the document may hold what a person's settings file does, an env block
 // with a token say, and a command line is for anybody on the machine to read.
-// path "" puts the document itself in its place, which only a test does.
+// path "" puts the document itself in its place: arguments never to be
+// launched, for a test, or for a dry run that only asks whether the
+// arguments can be guarded at all (a move, before it asks to be confirmed).
+// Nothing is written either way.
 // When the last --settings cannot be read as one JSON object, the answer is
 // the error, and the session is never to be launched without its guard.
 func GuardRemoteControl(args []string, cwd, path string) (out []string, doc []byte, err error) {

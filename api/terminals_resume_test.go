@@ -876,6 +876,9 @@ func TestAResumeReadsItsSessionAgainOnceClaimed(t *testing.T) {
 		{"another account", func(t *testing.T, p *terms, id string) {
 			terminalsResumeMeta(t, p, id, func(m *holdwire.Meta) { m.Account = 3 })
 		}, http.StatusConflict, "moving", "session old moved to account 3 while the resume was asked for; ask again"},
+		{"no longer resumable", func(t *testing.T, p *terms, id string) {
+			terminalsResumeMeta(t, p, id, func(m *holdwire.Meta) { m.Args = []string{"--cloud", "a task"} })
+		}, http.StatusConflict, "moving", "session old is on another conversation now; ask again"},
 		{"unreadable", func(t *testing.T, p *terms, id string) {
 			if err := os.WriteFile(holdwire.MetaPath(holdwire.Dir(p.terminals(), id)), []byte("not a record"), 0o600); err != nil {
 				t.Fatal(err)

@@ -458,6 +458,7 @@ func heldMoveCounted(t *testing.T) (*terms, string, *atomic.Int32) {
 		}
 	})
 	heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+	heldMoveWrite(t, p, 1, heldChangeConv)
 	return p, heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv}), &started
 }
 
@@ -475,6 +476,11 @@ func TestAMoveReadsItsSessionAgainOnceClaimed(t *testing.T) {
 		}
 		if n := started.Load(); n != holders {
 			t.Fatalf("%d holders were started, want %d", n, holders)
+		}
+		// Refused once claimed, before its copy: the target's home is as it
+		// was, unless a move meanwhile brought it there.
+		if _, err := os.Stat(heldMoveTranscript(t, p, 3, heldChangeConv)); err == nil && holders == 0 {
+			t.Fatal("a move refused once claimed copied the transcript to the target's home")
 		}
 	}
 	t.Run("forgotten", func(t *testing.T) {
@@ -556,6 +562,61 @@ func TestAMoveReadsItsSessionAgainOnceClaimed(t *testing.T) {
 			t.Fatalf("the move handed #%d offset %d; the resume meanwhile got to %d", r.Account, r.Offset, end)
 		}
 	})
+	// A life in between that this server never held, as another daemon's
+	// would be: only its record says where it got to.
+	t.Run("a record that got further", func(t *testing.T) {
+		p, log := heldChangeRig(t, nil)
+		heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+		id := heldChangeRecord(t, p, holdwire.Meta{Name: "mv", Conversation: heldChangeConv})
+		heldMoveBetween(t, id, func() {
+			dir := holdwire.Dir(p.terminals(), id)
+			m, err := holdwire.ReadMeta(dir)
+			if err == nil {
+				m.End = 39
+				err = holdwire.WriteMeta(dir, m)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		if status, doc := heldChangePatch(p.harness, id, map[string]any{"account": 3}); status != http.StatusOK {
+			t.Fatalf("move: %d %v", status, doc)
+		}
+		if p.api.findTerminal(id) == nil {
+			t.Fatal("the moved session is not listed")
+		}
+		if r := heldRequest(t, log); r.Account != 3 || r.Offset != 39 {
+			t.Fatalf("the move handed #%d offset %d, want #3 from 39, where the record says the session got to", r.Account, r.Offset)
+		}
+	})
+}
+
+// A move over the control socket whose saved arguments ask for Remote
+// Control, beside a --managed-settings that would lift the guard, is
+// readied on the target as a launch readies it, not refused for the guard
+// it will not need: the target's setting is turned on, and the session
+// starts with no guard and its --remote-control.
+func TestAMoveThatAsksForRemoteControlIsReadied(t *testing.T) {
+	p, log := heldChangeRig(t, nil)
+	// Accounts 1 and 3 on logins kept in their homes, which Remote Control
+	// needs.
+	heldLogin(t, p, time.Now().Add(time.Hour))
+	heldMoveOrgs(t, p, map[int]string{1: "o1", 3: "o1"})
+	id := heldChangeRecord(t, p, holdwire.Meta{Name: "rc", Conversation: heldChangeConv,
+		Args: []string{"--remote-control", "--managed-settings", `{"disableRemoteControl":false}`}})
+	if p.storedRemoteControl(3) {
+		t.Fatal("account 3's Remote Control is on already, so this proves nothing")
+	}
+	status, doc := heldChangePatch(p.door(&localControl).harness, id, map[string]any{"account": 3})
+	if status != http.StatusOK || heldMoveOn(doc) != 3 {
+		t.Fatalf("a local move asking for Remote Control: %d %v, want 200 on account 3", status, doc)
+	}
+	if !p.storedRemoteControl(3) {
+		t.Fatal("the move did not ready account 3")
+	}
+	if r := heldRequest(t, log); r.Guard != "" || !slices.Contains(r.Args, "--remote-control") {
+		t.Fatalf("the holder was handed %q (guard %q), want --remote-control and no guard", r.Args, r.Guard)
+	}
 }
 
 /* ------------------------------------- what is refused before it is asked --- */
