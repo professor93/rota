@@ -83,12 +83,13 @@ func (t *sessionsTab) arm() {
 		enter = "why not"
 	}
 	k.Attach.SetHelp("⏎", enter)
-	k.Attach.SetEnabled(live || ctl && (stopped || conv))
+	resuming := stopped && r.S.State == "resuming" // on its way back: no actions
+	k.Attach.SetEnabled(live || ctl && (stopped && !resuming || conv))
 	k.Watch.SetEnabled(live)
 	k.Resume.SetEnabled(ctl && (stopped && r.S.Resumable || conv))
 	k.Stop.SetEnabled(ctl && live)
-	k.Forget.SetEnabled(ctl && stopped)
-	k.Move.SetEnabled(ctl && ok && sessionsMoves(r))
+	k.Forget.SetEnabled(ctl && stopped && !resuming)
+	k.Move.SetEnabled(ctl && ok && !resuming && sessionsMoves(r))
 	k.Copy.SetEnabled(ok && r.S != nil && sessionsFolder(*r.S) != "")
 	if t.e.o.Sessions == nil {
 		for _, b := range []*key.Binding{&k.Attach, &k.Watch, &k.New, &k.Resume, &k.Move, &k.Stop, &k.Forget, &k.Copy, &k.Filter} {

@@ -84,10 +84,13 @@ type Attachment interface {
 // host the daemon runs on and its store. OwnEnv says a session starts with
 // this terminal's environment rather than the daemon's, and RemoteControl
 // that Remote Control may be asked for, which only the control socket
-// takes.
+// takes. Inside is the id of the held session this TUI runs in, "" when
+// none: the Sessions tab never attaches to it, which would feed it its own
+// output.
 type Defaults struct {
 	Cwd, Host, Store      string
 	OwnEnv, RemoteControl bool
+	Inside                string
 }
 
 // NewSession is a session to start: on Account, or the rotation's choice
