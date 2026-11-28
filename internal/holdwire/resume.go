@@ -126,6 +126,43 @@ func ResumeArgs(stored []string, conversation string) (args []string, dropped in
 	return args, dropped
 }
 
+// resumePicks are the flags that pick, continue or fork a conversation, or
+// start a session elsewhere instead (resumeElsewhere).
+var resumePicks = setOf("--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr",
+	"--teleport", "--cloud", "--remote")
+
+// PicksConversation reports whether a claude account's arguments pick a
+// conversation themselves, read as ResumeArgs reads them: a flag of
+// resumePicks in a flag's position, written alone, as --flag=value, or
+// inside a bundle of short flags (-pc, -pr <id>, -pr<id>), before the "--"
+// that ends the options. A word that is another flag's value is not read
+// as a flag, so --append-system-prompt "-c is…" picks nothing. A new
+// terminal asked to resume a conversation is refused arguments that do.
+func PicksConversation(args []string) (found bool) {
+	resumeWalk(args, func(name string, _ []string, _ bool) {
+		if resumePicks[name] {
+			found = true
+			return
+		}
+		if strings.HasPrefix(name, "--") {
+			return
+		}
+		// A bundle: its letters up to and including the first that takes
+		// a value, the rest being that value.
+		for j := 1; j < len(name); j++ {
+			flag := "-" + name[j:j+1]
+			if resumePicks[flag] {
+				found = true
+				return
+			}
+			if resumeRequires(flag) || resumeOptional(flag) {
+				return
+			}
+		}
+	})
+	return found
+}
+
 // resumeElsewhere are the flags whose session's conversation runs or lives
 // somewhere other than this machine: --cloud and its alias --remote (a cloud
 // session), and --teleport (a teleport session). A session started with one

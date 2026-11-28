@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -452,14 +453,18 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	if err != nil {
 		return nil, err
 	}
+	// claimed lets go of the conversation a resume claimed, unless a
+	// terminal has taken it over.
+	claimed := func() {}
+	defer func() { claimed() }()
 	if req.Resume != "" {
-		// The conversation is this request's from here until its session
-		// is listed on it, so no other session starts on it meanwhile.
-		release, err := s.terminalsClaim(req.Resume, terminalsName(req, cwd))
-		if err != nil {
+		// The conversation is this request's from here on, so no other
+		// session starts on it meanwhile: a held session's until it is listed
+		// on it, and a terminal this server runs itself for its whole life.
+		if claimed, err = s.terminalsClaim(req.Resume, terminalsName(req, cwd)); err != nil {
+			claimed = func() {}
 			return nil, err
 		}
-		defer release()
 		if req.Account == 0 {
 			if req.Account, err = s.terminalsHolder(r, req.Resume); err != nil {
 				return nil, err
@@ -477,6 +482,14 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	if err != nil {
 		return nil, err
 	}
+	// The conversation goes with the plan's claim on the account: let go of
+	// when the terminal ends, or when it never starts (below).
+	release, unclaim := plan.release, claimed
+	plan.release = func() {
+		release()
+		unclaim()
+	}
+	claimed = func() {}
 	// The claim on the account is this function's until a running terminal
 	// takes it over. Whatever stops that from happening — an error, or a
 	// panic, which goes on as it was and which the server recovers from and
@@ -768,19 +781,14 @@ func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req 
 	}
 	args = slices.Clone(req.Args)
 	rc := req.RemoteControl
-	// Read before anything changes, so a refusal here copies nothing.
 	asks, err := remoteArgs(r, a, args, cwd)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if req.Resume != "" {
-		// The conversation may be in a sibling account's home: brought to
-		// this one's first, where its CLI looks for it.
-		if err := sessions.CopyForResume(st, a, req.Resume); err != nil {
-			s.log.Error("a conversation could not be copied for a terminal", "conversation", req.Resume, "account", a.ID, "err", err)
-			return nil, nil, nil, refuse(http.StatusInternalServerError, fmt.Sprintf(
-				"the conversation %s could not be copied to account %d", req.Resume[:min(len(req.Resume), 8)], a.ID))
-		}
+		// Its conversation first; the transcript is brought to this
+		// account's home last of all (terminalsBring), once nothing here
+		// can refuse the launch any more.
 		args = append([]string{"--resume", req.Resume}, args...)
 	}
 	if rc.on || asks {
@@ -795,7 +803,7 @@ func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req 
 		}
 	}
 	if rota.Flavor(a.Provider) != "claude" || a.RemoteControl {
-		return args, args, nil, nil
+		return args, args, nil, s.terminalsBring(st, a, req)
 	}
 	// The policy tier ranks above --settings, so one that turns
 	// disableRemoteControl off would lift the guard from above it.
@@ -808,6 +816,9 @@ func (s *Server) argsFor(r *http.Request, st *store.Store, a *rota.Account, req 
 	}
 	if args == nil {
 		args = []string{} // said, so the record keeps nothing rather than the guard
+	}
+	if err := s.terminalsBring(st, a, req); err != nil {
+		return nil, nil, nil, err
 	}
 	return guarded, args, guard, nil
 }
@@ -925,9 +936,12 @@ func (s *Server) recorderFor(id string, resume bool) (*recorder, error) {
 // terminalsResumeCheck is what a request's resume is refused for before
 // anything is chosen: a shell, which has no conversation; an id that is not
 // one of Claude Code's session ids, which would land on the command line as
-// a word of its own; and arguments that pick a conversation themselves. The
-// id is taken in lower case, as Claude Code writes its ids. Whether the
-// account is a claude one is argsFor's to say, once it is chosen.
+// a word of its own; and arguments that pick a conversation themselves, read
+// as Claude Code reads them (holdwire.PicksConversation), --teleport, --cloud
+// and --remote among them. The id is taken in lower case, so that one
+// conversation is one claim however it was typed: Claude Code writes its
+// ids, UUIDs, in lower case, and finds a transcript by that name. Whether
+// the account is a claude one is argsFor's to say, once it is chosen.
 func terminalsResumeCheck(kind string, req *termRequest) error {
 	if kind == termKindShell {
 		return refuse(http.StatusBadRequest, heldChangeShell)
@@ -937,35 +951,26 @@ func terminalsResumeCheck(kind string, req *termRequest) error {
 		return refuse(http.StatusBadRequest, fmt.Sprintf(
 			"resume is a Claude Code session id, and %q is not one", req.Resume))
 	}
-	if terminalsPicksConversation(req.Args) {
+	if holdwire.PicksConversation(req.Args) {
 		return refuse(http.StatusBadRequest, resumeTwice)
 	}
 	return nil
 }
 
-// terminalsConversationFlags are Claude Code's flags that pick, continue or
-// fork a conversation.
-var terminalsConversationFlags = []string{"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr"}
-
-// terminalsPicksConversation reports whether arguments pick a conversation
-// themselves, before the "--" that ends the options: one of
-// terminalsConversationFlags, alone or as flag=value, or -r or -c with its
-// value or the rest of a bundle written onto it.
-func terminalsPicksConversation(args []string) bool {
-	for _, w := range args {
-		if w == "--" {
-			return false
-		}
-		for _, f := range terminalsConversationFlags {
-			if w == f || strings.HasPrefix(w, f+"=") {
-				return true
-			}
-		}
-		if len(w) > 2 && w[0] == '-' && (w[1] == 'r' || w[1] == 'c') {
-			return true
-		}
+// terminalsBring brings a resume's conversation to account a's home, from a
+// sibling account's where it is not there or is older (CopyForResume): last
+// of what argsFor does, so a launch refused for anything else leaves the
+// home as it was. Nothing for a request with no resume.
+func (s *Server) terminalsBring(st *store.Store, a *rota.Account, req *termRequest) error {
+	if req.Resume == "" {
+		return nil
 	}
-	return false
+	if err := sessions.CopyForResume(st, a, req.Resume); err != nil {
+		s.log.Error("a conversation could not be copied for a terminal", "conversation", req.Resume, "account", a.ID, "err", err)
+		return refuse(http.StatusInternalServerError, fmt.Sprintf(
+			"the conversation %s could not be copied to account %d", req.Resume[:min(len(req.Resume), 8)], a.ID))
+	}
+	return nil
 }
 
 // terminalsName is what a session that is starting is called while it is
@@ -1023,15 +1028,20 @@ func terminalsOnConversation(ts *termSession, conv string) {
 }
 
 // terminalsHolder is the claude account a conversation is resumed on when
-// the request names none (I9): of the accounts whose home holds it, the one
-// with the newest copy, of copies equally new the first in the store's
-// order, that can be launched and is under its limit. 0 is none of them,
-// which leaves the choice to the rotation, as for any terminal.
+// the request names none (I9). Of the accounts whose own home holds it, it
+// is the one with the newest copy, of copies equally new the first in the
+// store's order, that can take it now (terminalsCanTake). A home that
+// sessions.ConfigHome says is shared, the person's own ~/.claude above all,
+// is nobody's, as sessions.Scan files it under no account: a conversation
+// there, or in no home, or whose holders cannot take it, goes to the
+// rotation's first claude account that can (terminalsRotation), never to
+// another provider's.
 //
-// The homes are where sessions.Scan reads each account's conversations
-// (sessions.ConfigHome), each looked in once however many accounts share
-// it, and only for the one file (terminalsTranscript): sessions.In would
-// open every transcript in the home.
+// The homes are where sessions.Scan reads each account's conversations, each
+// looked in once however many accounts name it, and only for the one file
+// (terminalsTranscript): sessions.In would open every transcript in the
+// home. Usage is as the store last read it; the rotation's own choice reads
+// it afresh first.
 func (s *Server) terminalsHolder(r *http.Request, conv string) (int, error) {
 	st, err := s.openStore()
 	if err != nil {
@@ -1051,8 +1061,8 @@ func (s *Server) terminalsHolder(r *http.Request, conv string) (int, error) {
 		if rota.Flavor(a.Provider) != "claude" {
 			continue
 		}
-		home, _ := sessions.ConfigHome(a, st.Home(a))
-		if home == "" {
+		home, shared := sessions.ConfigHome(a, st.Home(a))
+		if home == "" || shared {
 			continue
 		}
 		key := home
@@ -1080,17 +1090,53 @@ func (s *Server) terminalsHolder(r *http.Request, conv string) (int, error) {
 		return 0
 	})
 	for _, h := range found {
-		if !rotation.Spent(h.a) && st.Launchable(ctx, h.a) == nil {
+		if terminalsCanTake(ctx, st, h.a) {
 			return h.a.ID, nil
 		}
 	}
-	return 0, nil
+	return terminalsRotation(ctx, st, conv)
+}
+
+// terminalsCanTake reports whether a claude account can take a session now,
+// by the rotation's own rule but for its queue: under its limit, with credit
+// left, not running already where that would be refused (Store.Busy), and
+// launchable by the store's rule.
+func terminalsCanTake(ctx context.Context, st *store.Store, a *rota.Account) bool {
+	return !rotation.Spent(a) && !a.OutOfCredit() && !st.Busy(a) && st.Launchable(ctx, a) == nil
+}
+
+// terminalsRotation is the rotation's choice for a conversation, made among
+// its claude accounts alone: no other provider's CLI resumes a Claude Code
+// conversation. As chooseTerminal and rotation.Choose do, a store written
+// before the rotation is put into it, the queue's usage is read first, and
+// the first account in it that is available and not running already is
+// taken; none is the rotation's own refusal, saying why.
+func terminalsRotation(ctx context.Context, st *store.Store, conv string) (int, error) {
+	rotation.Backfill(st)
+	var claude []*rota.Account
+	for _, a := range rotation.Queue(st.Accounts) {
+		if rota.Flavor(a.Provider) == "claude" {
+			claude = append(claude, a)
+		}
+	}
+	if len(claude) > 0 {
+		st.Refresh(store.WithCaller(ctx, "choose"), false, claude...)
+	}
+	for _, a := range claude {
+		if rotation.Available(a) && !st.Busy(a) {
+			return a.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: no claude account in the rotation can resume conversation %s now; "+
+		"each is spent, out of credit, running already or needs signing in again, or none is in the rotation: name one with account",
+		rotation.ErrNone, conv[:min(len(conv), 8)])
 }
 
 // terminalsTranscript is the newest copy of the claude conversation conv a
-// home holds, as sessions.In lists them (<home>/projects/<folder>/<id>.jsonl),
-// or nil for none. A project folder that is a link is not followed, as In
-// does not follow one. conv is a session id already, so it names one file.
+// home holds, found as sessions.In lists them: <home>/projects/<folder>/
+// <id>.jsonl, the name matched whatever its case, and nil for none. A
+// project folder that is a link is not followed, as In does not follow one.
+// Only the folders' names are read, never a transcript.
 func terminalsTranscript(home, conv string) fs.FileInfo {
 	projects := filepath.Join(home, "projects")
 	dirs, err := os.ReadDir(projects)
@@ -1102,13 +1148,23 @@ func terminalsTranscript(home, conv string) fs.FileInfo {
 		if !d.IsDir() {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(projects, d.Name(), conv+".jsonl"))
-		if err != nil || info.IsDir() {
+		files, err := os.ReadDir(filepath.Join(projects, d.Name()))
+		if err != nil {
 			continue
 		}
-		if newest == nil || info.ModTime().After(newest.ModTime()) ||
-			(info.ModTime().Equal(newest.ModTime()) && info.Size() > newest.Size()) {
-			newest = info
+		for _, f := range files {
+			name := f.Name()
+			if f.IsDir() || !strings.HasSuffix(name, ".jsonl") || !strings.EqualFold(strings.TrimSuffix(name, ".jsonl"), conv) {
+				continue
+			}
+			info, err := os.Stat(filepath.Join(projects, d.Name(), name))
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if newest == nil || info.ModTime().After(newest.ModTime()) ||
+				(info.ModTime().Equal(newest.ModTime()) && info.Size() > newest.Size()) {
+				newest = info
+			}
 		}
 	}
 	return newest

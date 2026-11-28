@@ -338,3 +338,43 @@ func TestResumableMeansStoppedOnAKnownConversation(t *testing.T) {
 		}
 	}
 }
+
+// Arguments that pick a conversation are found wherever Claude Code would
+// read one as a flag: alone, as --flag=value, inside a bundle of short
+// flags, and the flags that start a session elsewhere; never in another
+// flag's value or after "--".
+func TestPicksConversationReadsFlagsAsClaudeCodeDoes(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"-c"}, true},
+		{[]string{"--continue"}, true},
+		{[]string{"-r"}, true},
+		{[]string{"--resume", "x"}, true},
+		{[]string{"--resume=x"}, true},
+		{[]string{"-rx"}, true},
+		{[]string{"--session-id", "x"}, true},
+		{[]string{"--fork-session"}, true},
+		{[]string{"--from-pr", "7"}, true},
+		{[]string{"-pc"}, true},
+		{[]string{"-pr", "other"}, true},
+		{[]string{"-prother"}, true},
+		{[]string{"--teleport"}, true},
+		{[]string{"--teleport", "x"}, true},
+		{[]string{"--cloud", "task"}, true},
+		{[]string{"--remote", "task"}, true},
+		{[]string{"--model", "opus", "-c"}, true},
+		{nil, false},
+		{[]string{"--model", "opus"}, false},
+		{[]string{"--append-system-prompt", "-c is a flag"}, false},
+		{[]string{"--model", "-rfoo"}, false},
+		{[]string{"--", "-c"}, false},
+		{[]string{"-p", "fix it"}, false},
+		{[]string{"-c is cool"}, false},
+	} {
+		if got := PicksConversation(c.args); got != c.want {
+			t.Errorf("%q: picks a conversation %v, want %v", c.args, got, c.want)
+		}
+	}
+}
