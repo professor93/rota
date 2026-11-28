@@ -290,6 +290,9 @@ func TestTextKeysInEveryArrangement(t *testing.T) {
 		{"the key as an OSC 8 link's text", "\x1b]8;;https://e.com\x1b\\" + key + "\x1b]8;;\x1b\\"},
 		{"the key in an OSC 8 link's URL", "\x1b]8;;https://e.com/?k=" + key + "\x1b\\link\x1b]8;;\x1b\\"},
 		{"DCS holding the key, ST as C1", "\u0090q" + key + "\u009cafter"},
+		// Two sequences inside the prefix, the second after its dash: what
+		// is read with the characters put back starts sk- all the same.
+		{"C1 CSI takes the s, an OSC after sk-a", "x \u009b" + key[:4] + "\x1b]8;;u\x07" + key[4:]},
 		{"ZWSP inside the prefix", "refused sk-​ant-api03-" + textBody},
 		{"VS16 inside the prefix", "refused sk-️ant-api03-" + textBody},
 	} {
@@ -299,13 +302,68 @@ func TestTextKeysInEveryArrangement(t *testing.T) {
 	}
 }
 
+// TestTextTakesOutEveryProvidersKey: a line in the TUI loses an OpenAI key
+// and an xAI key, which codex and grok accounts use, as it loses an
+// Anthropic one, standing as a word, glued to a sequence or after a dropped
+// character; an Anthropic key glued to a letter goes too. Words, flags, hex
+// ids and UUIDs that hold a prefix's letters stay as they were.
+func TestTextTakesOutEveryProvidersKey(t *testing.T) {
+	for _, k := range []string{"sk-" + textBody + "AB12", "sk-proj-" + textBody, "sk-svcacct-" + textBody, "xai-" + textBody} {
+		prefix := k[:strings.IndexByte(k, '-')+1]
+		for _, c := range []struct{ name, in, want string }{
+			{"a word", "refused " + k, "refused " + prefix + "[not repeated]"},
+			{"after =", "OPENAI_API_KEY=" + k, "OPENAI_API_KEY=" + prefix + "[not repeated]"},
+			{"glued to an SGR", "x\x1b[1m" + k, "x " + prefix + "[not repeated]"},
+			{"after ZWSP", "x\u200b" + k, "x" + prefix + "[not repeated]"},
+			{"wrapped in an OSC 8 link", "\x1b]8;;https://e.com\x1b\\" + k + "\x1b]8;;\x1b\\", prefix + "[not repeated]"},
+		} {
+			if out := clean(c.in); out != c.want {
+				t.Errorf("%s: clean(%q) = %q, want %q", c.name, c.in, out, c.want)
+			}
+		}
+	}
+	if out := clean("token" + "sk-ant-api03-" + textBody); out != "tokensk-ant-[not repeated]" {
+		t.Errorf("a key glued to a letter: %q", out)
+	}
+	// A key of a service that copies OpenAI's shape, or one in lower case,
+	// is marked by a digit; an sk-… glued to a letter by OpenAI's marker.
+	// Built from pieces, so that no whole fake key stands in the source for
+	// a secret scanner to take for a real one.
+	hex, marker := "0f3a9c2d"+"4e5b6a7f"+"8091", "T3Blbk"+"FJ"
+	project := "sk-" + "proj-TESTONLY_abc123" + marker + "xyz789-not-a-real-key"
+	for in, want := range map[string]string{
+		"key sk-" + hex + hex[:12] + " refused":                                                           "key sk-[not repeated] refused",
+		"sk-" + "or-v1-" + hex + hex + hex + "aabbccdd":                                                   "sk-[not repeated]",
+		"OPENAI_API_KEY=sk-" + "proj-testonly-abc123" + strings.ToLower(marker) + "xyz789-not-a-real-key": "OPENAI_API_KEY=sk-[not repeated]",
+		`"line\n` + project + `"`:                                                                         `"line\nsk-[not repeated]"`,
+		"Bearer%20" + project:                                                                             "Bearer%20sk-[not repeated]",
+		"token" + project:                                                                                 "tokensk-[not repeated]",
+		"x%0Axai-TESTONLYabcdefghijklmnop0123":                                                            "x%0Axai-TESTONLYabcdefghijklmnop0123",
+		"mxai-a" + marker + "-xsk-bb" + marker + "cccccccccccc":                                           "mxai-a" + marker + "-xsk-[not repeated]",
+	} {
+		if out := clean(in); out != want {
+			t.Errorf("clean(%q) = %q, want %q", in, out, want)
+		}
+	}
+	for _, s := range []string{
+		"risk-free", "task-ant-colony-with-a-long-enough-tail", "--disk-cache-size-limit-in-bytes",
+		"desk-550e8400-e29b-41d4-a716-446655440000", "task-ant-0f3a9c2d4e5b6a7f80910f3a9c2d4e5b",
+		"sk-learn-notes-for-the-team", "xai-grok-integration-tests", "a key starts sk-ant-api…",
+	} {
+		if out := clean(s); out != s {
+			t.Errorf("clean(%q) = %q", s, out)
+		}
+	}
+}
+
 // TestTextKeyFuzzLeaksNothingNew: of 20,000 random arrangements of a key
 // (textKeyFuzz, a fixed seed), none shows its body that clean at da8b9bb
 // took out, and none shows 12 of its body characters after a marker.
 // testdata/text-key-fuzz-da8b9bb.txt lists the ones that showed there: a
-// key glued to a letter, which wire.Unsecret leaves by design, a key split
-// before a control after enough of it to be taken out by itself, and the
-// residue clean's comment names.
+// key glued to a letter, which wire.Unsecret then left (it takes one out
+// now, its body holding capitals), a key split before a control after
+// enough of it to be taken out by itself, and the residue clean's comment
+// names.
 func TestTextKeyFuzzLeaksNothingNew(t *testing.T) {
 	data, err := os.ReadFile("testdata/text-key-fuzz-da8b9bb.txt")
 	if err != nil {
@@ -380,14 +438,16 @@ func textKeyFuzz(n int) []string {
 
 // TestTextKeyResidue pins what clean's comment says it does not stop: two
 // sequences inside "sk-ant-", one taking a character of it and the other
-// putting characters of its own in. Should these ever be taken out, change
-// the comment, then this test.
+// putting characters of its own in before its first dash. (Put in after
+// it, they leave sk- and a body that is taken out as an OpenAI key
+// would be: TestTextKeysInEveryArrangement.) Should these ever be taken
+// out, change the comment, then this test.
 func TestTextKeyResidue(t *testing.T) {
 	key := "sk-ant-api03-" + textBody
 	for _, in := range []string{
 		"x \x1b" + key[:1] + "\x1b[0m" + key[1:],
 		"x \x1b[" + key[:2] + "\x1b[1;2m" + key[2:],
-		"x \u009b" + key[:4] + "\x1b]8;;u\x07" + key[4:],
+		"x \u009b" + key[:2] + "\x1b]8;;u\x07" + key[2:],
 	} {
 		if out := clean(in); !textLeaks(out) {
 			t.Errorf("clean(%q) = %q: the residue clean's comment names is taken out now", in, out)
@@ -399,7 +459,7 @@ func TestTextKeyResidue(t *testing.T) {
 // wire.Unsecret's, on labels built at random with a fixed seed from what a
 // key and its edges are made of. Should wire's shape change, this fails.
 func TestTextRedactIsWireUnsecret(t *testing.T) {
-	alpha := []string{"s", "k", "-", "a", "n", "t", "_", "A", "z", "9", " ", ".", "é", "sk-ant-", "sk-ant-api03-", "AAAAAAAA", "/", "\t"}
+	alpha := []string{"s", "k", "-", "a", "n", "t", "x", "i", "_", "A", "z", "9", " ", ".", "é", "sk-", "sk-ant-", "sk-ant-api03-", "sk-proj-", "xai-", "AAAAAAAA", "abcdefgh", "/", "\t", "0", "T3BlbkFJ", "%20"}
 	r := rand.New(rand.NewPCG(7, 9))
 	for range 50000 {
 		var b strings.Builder

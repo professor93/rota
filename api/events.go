@@ -72,11 +72,6 @@ const (
 
 /* ------------------------------------------------------------ publishing --- */
 
-// otherSecret is the shape of a credential of the other providers rota
-// knows, standing as a word of its own: an OpenAI key (sk-, sk-proj-…) and
-// an xAI key (xai-…). wire.Unsecret takes out Anthropic's.
-var otherSecret = regexp.MustCompile(`(^|[^A-Za-z0-9])(sk|xai)-[A-Za-z0-9_-]{16,}`)
-
 // escapeSeq is a whole terminal escape sequence: a CSI (ESC [, or U+009B)
 // with its parameters and final byte, or an OSC up to its BEL or ST. Clean
 // alone would blank only a CSI's ESC, and a key right after "\x1b[1m" would
@@ -92,8 +87,7 @@ var escapeSeq = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|\x1b\][^\
 func cleanEventString(s string, max int) string {
 	s = escapeSeq.ReplaceAllString(s, " ")
 	s = events.Clean(s, 0)
-	s = wire.Unsecret(s)
-	s = otherSecret.ReplaceAllString(s, "${1}${2}-[not repeated]")
+	s = wire.Unsecret(s) // Anthropic's, OpenAI's and xAI's
 	return events.Clean(s, max)
 }
 

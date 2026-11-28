@@ -932,7 +932,8 @@ error with when, or *none: [[events.sink]] in server.toml adds one*.
 **Audit** is the daemon's audit tail: the 20 newest lines of the last 64
 KiB of its log whose message starts with `terminal `, `keyboard `,
 `invite `, `signed ` or `remote control`, each as `HH:MM message
-key=value…`, cleaned; the older ones are not shown. On a short terminal the
+key=value…`, cleaned, with anything shaped like an Anthropic, OpenAI or xAI
+key taken out; the older ones are not shown. On a short terminal the
 files go first, then the viewers become a count, then the lines that
 wrap.
 

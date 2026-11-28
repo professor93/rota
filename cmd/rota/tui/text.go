@@ -24,8 +24,9 @@ import (
 //     were glued to then stands as a word, a key a sequence split is read
 //     whole, and a key whose characters a sequence took is read with them
 //     put back (textRedact); each is taken out. What is not: a key with two
-//     sequences inside its "sk-ant-", one taking a character of it and the
-//     other putting characters of its own in, as x ESC s ESC [0m k-ant-….
+//     sequences inside its "sk-", before the first dash, one taking a
+//     character of it and the other putting characters of its own in, as
+//     x ESC s ESC [0m k-ant-….
 //     Whoever can place those can as well print the key without its
 //     prefix, which no redaction by shape stops; redaction is for a key
 //     echoed by accident, and no accident puts sequences inside a prefix.
@@ -50,9 +51,9 @@ import (
 //     Tamil, Malayalam) its first consonant, its vowel signs and conjuncts
 //     dropped, as F9 rules. No other way keeps such a word one width to
 //     both the renderer and a terminal counting graphemes.
-//   - Whatever is shaped like an Anthropic key is taken out, as
-//     wire.Unsecret has it, but only in the cleaned text: a key a dropped
-//     character split is whole there, and goes whole.
+//   - Whatever is shaped like an Anthropic, OpenAI or xAI key is taken
+//     out, as wire.Unsecret has it, but only in the cleaned text: a key a
+//     dropped character split is whole there, and goes whole.
 //
 // clean of what clean gave is the same text.
 func clean(s string) string {

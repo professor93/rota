@@ -33,8 +33,9 @@ var loginKeyStart = regexp.MustCompile(`(^|[^A-Za-z0-9])(sk|xai)-`)
 const loginNoCode = "that is not a code: it looks like a key or a token, or holds characters no code has; nothing was sent"
 
 // loginSecretLike says v, as it would be sent (trimmed), is no code: clean
-// would change it (an Anthropic key or token anywhere in it, or anything a
-// terminal acts on), or it holds the start of another provider's key.
+// would change it (an Anthropic key or token in it, an OpenAI or xAI key
+// standing as a word, or anything a terminal acts on), or it holds the
+// start of another provider's key.
 func loginSecretLike(v string) bool {
 	v = strings.TrimSpace(v)
 	return clean(v) != v || loginKeyStart.MatchString(v)
