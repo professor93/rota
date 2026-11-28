@@ -36,6 +36,11 @@ function termAsksWorktree(list) {
 const TERM_WORKTREE_ON = "Claude Code makes a git worktree for the session; files git ignores, such as .env, are not in it.";
 const TERM_WORKTREE_OFF = "a worktree is Claude Code's: choose a claude account";
 
+// termRemoteHere is where Remote Control is started instead, for account id,
+// or the rotation's choice for none: both ways are this machine's own.
+const termRemoteHere = id =>
+  `Remote Control starts only from this machine: rota run ${id ? id + " " : ""}--detach --remote-control, or n in rota's Sessions tab.`;
+
 // newTerminalForm is what starts one: which account pays, what to call it,
 // and the things a terminal is besides: arguments, a folder, a worktree,
 // and whether it is an account's CLI at all. These are the TUI's New
@@ -58,6 +63,18 @@ function newTerminalForm() {
     el("span", { class: "switch" }, [wt, el("i")]),
     el("span", { class: "t-text" }, [el("b", { text: "Worktree" }), wtHelp]),
   ]);
+  // Remote Control acts as whoever a claude account's .claude.json names,
+  // which only this machine's own user may decide, so the server takes it
+  // over the control socket alone. New shows it where the TUI's New does,
+  // for a claude account or the rotation's choice, never to be turned on,
+  // with where it is started instead; nothing about it is ever sent.
+  const rc = el("input", { type: "checkbox", id: "nt_rc", disabled: true });
+  rc.disabled = true;
+  const rcHelp = el("span", { id: "nt_rc_help" });
+  const rcRow = el("label", { class: "toggle", for: "nt_rc", id: "nt_rc_row", style: "opacity:.55" }, [
+    el("span", { class: "switch" }, [rc, el("i")]),
+    el("span", { class: "t-text" }, [el("b", { text: "Remote Control" }), rcHelp]),
+  ]);
   const claude = () => {
     if (shell.checked || !acct.value) return false;
     const a = accounts.find(x => String(x.id) === acct.value);
@@ -72,6 +89,11 @@ function newTerminalForm() {
     if (!on) wt.checked = false;
     wtHelp.textContent = on ? TERM_WORKTREE_ON : TERM_WORKTREE_OFF;
     wtRow.style.opacity = on ? "" : ".55";
+    // .toggle is display:flex, which hidden alone would not override.
+    const remote = !shell.checked && (!acct.value || on);
+    hide(rcRow, !remote);
+    rcRow.style.display = remote ? "" : "none";
+    rcHelp.textContent = termRemoteHere(on ? acct.value : "");
   };
   acct.addEventListener("change", sync);
   shell.addEventListener("change", sync);
@@ -109,6 +131,7 @@ function newTerminalForm() {
       cwd,
     ]),
     wtRow,
+    rcRow,
     // Only where the server file allowed one: a terminal running an
     // account's CLI is what this is, and a general remote shell is a
     // different offer that has to be asked for.

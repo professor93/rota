@@ -241,3 +241,31 @@ func TestARunSocketsArgsCarryingRemoteControl(t *testing.T) {
 		t.Fatal("a refused socket turned remote control on")
 	}
 }
+
+// A run that leaves the account to the rotation, POST /v1/run, is held to
+// the rule as one that names it: from a bearer token, arguments that ask for
+// Remote Control, and --settings rota cannot read, are refused in the same
+// sentences, and the claude account the rotation chooses is left as it was.
+func TestTheRotationsRunIsHeldToTheRemoteControlRule(t *testing.T) {
+	h := newHarness(t, Options{AllowRawFlags: true})
+	run := func(body map[string]any) (int, string) {
+		body["prompt"] = "hi"
+		resp, raw := h.do("POST", "/v1/run", body)
+		return resp.StatusCode, string(raw)
+	}
+	for _, args := range remoteSpellings {
+		if code, raw := run(map[string]any{"args": args}); code != http.StatusForbidden || errorOf(raw) != tcpRefusal(args) {
+			t.Errorf("a token's run on the rotation's choice with args %q answers %d %s, want 403 %q", args, code, raw, tcpRefusal(args))
+		}
+	}
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	if code, raw := run(map[string]any{"args": []string{"--settings", missing}}); code != http.StatusForbidden || errorOf(raw) != wantSettingsLocal {
+		t.Errorf("a token's run on the rotation's choice with unreadable --settings answers %d %s, want 403 %q", code, raw, wantSettingsLocal)
+	}
+	if code, raw := run(map[string]any{"args": []string{"--model", "opus"}}); code != http.StatusOK {
+		t.Errorf("a token's plain run on the rotation's choice answers %d %s, want 200", code, raw)
+	}
+	if h.storedRemoteControl(1) {
+		t.Fatal("a token's run on the rotation's choice turned remote control on")
+	}
+}

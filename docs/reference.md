@@ -3483,8 +3483,15 @@ offered only for a claude account chosen by id and never with a plain
 shell: it adds `--worktree` to the arguments unless they ask for one already,
 as `-w`, `--worktree` or `--worktree=…`, and its note says that Claude Code
 makes a git worktree for the session, in which the files git ignores, such
-as `.env`, are not. New sends no size, so a terminal starts at 80×24 until
-it is fitted. What is typed into New stays while it is open, through every
+as `.env`, are not. **Remote Control** is shown where the TUI's New shows
+it, for a claude account chosen by id or the rotation's choice, and never
+for another provider or a plain shell; but the server takes it over the
+control socket alone, so here it is always off and cannot be turned on, and
+its line says where it is started instead: *Remote Control starts only from
+this machine: rota run 1 --detach --remote-control, or n in rota's Sessions
+tab.*, with the chosen account's id, or none for the rotation's choice.
+Nothing about Remote Control is ever sent from the page. New sends no size,
+so a terminal starts at 80×24 until it is fitted. What is typed into New stays while it is open, through every
 redraw and every poll.
 
 **The terminal**, in the middle, with one strip above it: whether the socket
