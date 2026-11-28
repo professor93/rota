@@ -192,8 +192,8 @@ func TestThePreviewClosesWhileAttached(t *testing.T) {
 		t.Errorf("while attached: attached %q, following %q", s.act.attached, s.following)
 	}
 	for _, st := range before {
-		if st.Closes() == 0 {
-			t.Errorf("the preview's stream of %s was not closed before the hand-off", st.Hi.ID)
+		if !st.ClosedWithin(5 * time.Second) {
+			t.Errorf("the preview's stream of %s was not closed on the hand-off", st.Hi.ID)
 		}
 	}
 	run(t, host, ticks.advance(1500*time.Millisecond)...)
@@ -208,7 +208,7 @@ func TestThePreviewClosesWhileAttached(t *testing.T) {
 	after := opened()
 	sessionsActDrain(t, host)
 	if len(before) == 0 {
-		t.Skip("the preview is Task 11's stub: it opens no stream, so its closing and reopening are not seen until Task 11 is merged")
+		t.Fatal("the preview opened no stream of t-refactor before the attach")
 	}
 	if len(after) != len(before)+1 || after[len(after)-1].Hi.ID != "t-refactor" {
 		t.Errorf("after the attach the preview opened %d streams, not one of t-refactor; watches %q",
@@ -811,7 +811,7 @@ func TestResumeThenAttachOpensNoPreview(t *testing.T) {
 	after := watches()
 	sessionsActDrain(t, host)
 	if !opens {
-		t.Skip("the preview is Task 11's stub: it opens no stream, so a preview opened while attached is not seen until Task 11 is merged")
+		t.Fatal("the preview opened no stream of t-refactor before the resume")
 	}
 	if slices.Contains(during, "t-fix") {
 		t.Errorf("a preview of t-fix opened while attached to it: %q", during)

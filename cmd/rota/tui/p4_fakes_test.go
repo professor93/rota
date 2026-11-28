@@ -277,6 +277,18 @@ func (f *fakeStream) fail(err error) {
 // Closes is how many times Close was called.
 func (f *fakeStream) Closes() int { return int(f.closes.Load()) }
 
+// ClosedWithin reports whether Close is called within d. The preview
+// closes its stream on a goroutine of its own, so a test waits for it.
+func (f *fakeStream) ClosedWithin(d time.Duration) bool {
+	f.init()
+	select {
+	case <-f.closed:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
 func (f *fakeStream) Hello() client.Hello { return f.Hi }
 
 func (f *fakeStream) Next() (client.Frame, error) {
