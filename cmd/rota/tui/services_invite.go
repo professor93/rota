@@ -27,16 +27,27 @@ func servicesInviteKeys() servicesInviteBindings {
 // servicesInvite shows an invite: its link, wrapped whole, how long it
 // lasts, and its QR code when there is one and it fits.
 type servicesInvite struct {
-	e      *env
-	keys   servicesInviteBindings
-	inv    Invite
-	qr     []string
-	closed bool
+	e    *env
+	keys servicesInviteBindings
+	inv  Invite
+	// qr is the code's rows as text, to measure, and painted the same rows
+	// in the code's own colours, to draw.
+	qr, painted []string
+	closed      bool
 }
+
+const (
+	// servicesInviteGap is the space between the link and its code.
+	servicesInviteGap = 2
+	// servicesInviteText is the narrowest the link's column may be for the
+	// code to stand beside it: as wide as "expires in 9m · c copies it".
+	servicesInviteText = 28
+)
 
 // servicesInviteOpen makes the overlay for inv, its QR code drawn once.
 func servicesInviteOpen(e *env, inv Invite) overlay {
-	return &servicesInvite{e: e, keys: servicesInviteKeys(), inv: inv, qr: qrRows(inv.URL)}
+	qr := qrRows(inv.URL)
+	return &servicesInvite{e: e, keys: servicesInviteKeys(), inv: inv, qr: qr, painted: qrPaint(e.th, qr)}
 }
 
 func (o *servicesInvite) About() (string, int) { return "invite", 0 }
@@ -68,25 +79,55 @@ func (o *servicesInvite) Update(msg tea.Msg) (overlay, tea.Cmd) {
 	return o, nil
 }
 
+// View draws the code beside the link where both fit, under it where only
+// that fits, and otherwise one line saying why, with the link alone.
 func (o *servicesInvite) View(w, h int) string {
+	if len(o.qr) == 0 {
+		return strings.Join(servicesViewCut(o.text(w), h), "\n")
+	}
+	why := "a larger terminal shows a QR code"
+	if cw, ok := qrWidth(o.qr); !ok {
+		// Where the blocks are drawn two columns wide and a space one,
+		// the code's columns no longer line up, and no size helps.
+		why = "this terminal draws block characters wide, so no QR code"
+	} else {
+		if tw := w - cw - servicesInviteGap; tw >= servicesInviteText {
+			if text := o.text(tw); len(text) <= h && len(o.qr) <= h {
+				return strings.Join(o.beside(text, tw), "\n")
+			}
+		}
+		if text := o.text(w); cw <= w && len(text)+1+len(o.qr) <= h {
+			return strings.Join(append(append(text, ""), o.painted...), "\n")
+		}
+	}
+	text := append(o.text(w), o.e.th.Muted.Render(servicesViewLine(why, w)))
+	return strings.Join(servicesViewCut(text, h), "\n")
+}
+
+// text is the invite's words in w columns: the title, the link, and how
+// long it lasts.
+func (o *servicesInvite) text(w int) []string {
 	th := o.e.th
 	out := []string{servicesViewHead(th, "An invite to this rota", w), ""}
 	out = append(out, servicesViewWrap(th.Accent, clean(o.inv.URL), w, 0)...)
 	if o.lasts() {
-		out = append(out, th.Muted.Render(servicesViewLine("expires in "+timeLeft(o.inv.Expires, o.e.now())+" · c copies it", w)))
-	} else {
-		out = append(out, th.Warn.Render(servicesViewLine("expired: esc closes it, and v asks for another", w)))
+		return append(out, th.Muted.Render(servicesViewLine("expires in "+timeLeft(o.inv.Expires, o.e.now())+" · c copies it", w)))
 	}
-	if len(o.qr) > 0 {
-		fits := len(out)+1+len(o.qr) <= h
-		for _, r := range o.qr {
-			fits = fits && textWidth(r) <= w
+	return append(out, th.Warn.Render(servicesViewLine("expired: esc closes it, and v asks for another", w)))
+}
+
+// beside is text, in a column tw wide, with the code to its right.
+func (o *servicesInvite) beside(text []string, tw int) []string {
+	out := make([]string, max(len(text), len(o.painted)))
+	for i := range out {
+		l := ""
+		if i < len(text) {
+			l = text[i]
 		}
-		if fits {
-			out = append(append(out, ""), o.qr...)
-		} else {
-			out = append(out, th.Muted.Render(servicesViewLine("a larger terminal shows a QR code", w)))
+		if i < len(o.painted) {
+			l += strings.Repeat(" ", max(tw-textWidth(l), 0)+servicesInviteGap) + o.painted[i]
 		}
+		out[i] = l
 	}
-	return strings.Join(servicesViewCut(out, h), "\n")
+	return out
 }

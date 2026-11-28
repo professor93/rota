@@ -6,7 +6,10 @@ package tui
 
 import (
 	"strings"
+	"unicode/utf8"
 
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"rsc.io/qr"
 )
 
@@ -23,10 +26,10 @@ const (
 var qrHalves = [2][2]rune{{' ', '▄'}, {'▀', '█'}}
 
 // qrRows is text as a QR code at level M, drawn in rows of block characters,
-// or none where it does not fit version 10. A light module is drawn and a
-// dark one is left to the terminal, so on a dark background the code reads
-// the right way round, with a drawn quiet zone; scanners read the inverse
-// on a light one. The half cell below the last module row is left blank.
+// or none where it does not fit version 10. A light module is the drawn
+// half and a dark one the blank half, so qrPaint's white on black, or a
+// dark background where there is no colour, reads the right way round.
+// The half cell below the last module row is left blank.
 func qrRows(text string) []string {
 	code, err := qr.Encode(text, qr.M)
 	if err != nil || code.Size > qrLargest {
@@ -53,4 +56,43 @@ func qrRows(text string) []string {
 		rows = append(rows, b.String())
 	}
 	return rows
+}
+
+// qrWidth is how many columns each of rows takes, and whether every cell
+// takes one: where ambiguous characters are drawn wide, a block takes two
+// and a space one, and the code's columns no longer line up.
+func qrWidth(rows []string) (int, bool) {
+	if len(rows) == 0 {
+		return 0, false
+	}
+	for _, r := range rows {
+		if textWidth(r) != utf8.RuneCountInString(r) {
+			return 0, false
+		}
+	}
+	return textWidth(rows[0]), true
+}
+
+// qrPaint is rows in the code's own colours, light modules white and dark
+// ones black, so the code reads the right way round on a light background
+// as on a dark one. The last row's lower half is below the code, so it
+// keeps the terminal's background. Below 16 colours (NO_COLOR, Ascii) rows
+// are drawn as they are, which assumes a dark background: on a light one
+// the code reads inverted.
+func qrPaint(th Theme, rows []string) []string {
+	if th.Profile < colorprofile.ANSI {
+		return rows
+	}
+	complete := lipgloss.Complete(th.Profile)
+	light := complete(lipgloss.Color("15"), lipgloss.Color("231"), lipgloss.Color("#FFFFFF"))
+	dark := complete(lipgloss.Color("0"), lipgloss.Color("16"), lipgloss.Color("#000000"))
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		s := lipgloss.NewStyle().Foreground(light)
+		if i < len(rows)-1 {
+			s = s.Background(dark)
+		}
+		out[i] = s.Render(r)
+	}
+	return out
 }
