@@ -119,15 +119,30 @@ func TestEnterAttachesAndComesBack(t *testing.T) {
 	sessionsSelect(t, host.tab(), "audit")
 	_, seen = run(t, host, press("enter")...)
 	sessionsActHand(t, seen)
-	// A failed attach is said once: its last line, else its error.
-	_, seen = run(t, host, attachedMsg{ID: "t-audit", Said: "the session went away\x1b[2J", Err: errors.New("the session went away")})
-	if got := sessionsActToasts(seen); !slices.Equal(got, []string{"the session went away"}) {
-		t.Errorf("an attach that failed said %q", got)
+	// A failed attach is said once, as an error: its last line, else its
+	// error. A clean end says its line as information.
+	levels := func(seen []tea.Msg) []toastMsg {
+		var out []toastMsg
+		for _, m := range seen {
+			if ts, ok := m.(toastMsg); ok {
+				out = append(out, ts)
+			}
+		}
+		return out
+	}
+	_, seen = run(t, host, attachedMsg{ID: "t-audit", Said: "the session went away\x1b[2J", Err: errors.New("attach: read: connection reset")})
+	if got, want := levels(seen), []toastMsg{{Text: "the session went away", Level: levelErr}}; !slices.Equal(got, want) {
+		t.Errorf("an attach that failed said %+v, not %+v", got, want)
 	}
 	run(t, host, press("enter")...)
 	_, seen = run(t, host, attachedMsg{ID: "t-audit", Err: errors.New("the terminal did not come back")})
-	if got := sessionsActToasts(seen); !slices.Equal(got, []string{"the terminal did not come back"}) {
-		t.Errorf("an attach that failed with no line said %q", got)
+	if got, want := levels(seen), []toastMsg{{Text: "the terminal did not come back", Level: levelErr}}; !slices.Equal(got, want) {
+		t.Errorf("an attach that failed with no line said %+v, not %+v", got, want)
+	}
+	run(t, host, press("enter")...)
+	_, seen = run(t, host, attachedMsg{ID: "t-audit", Said: "left session audit; it keeps running"})
+	if got, want := levels(seen), []toastMsg{{Text: "left session audit; it keeps running", Level: levelInfo}}; !slices.Equal(got, want) {
+		t.Errorf("an attach that ended well said %+v, not %+v", got, want)
 	}
 	// An attach that cannot be made is said, and the next ⏎ attaches.
 	f.AttachFn = func(string, bool) (Attachment, error) { return nil, client.ErrNoDaemon }
