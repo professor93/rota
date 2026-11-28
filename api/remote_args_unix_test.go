@@ -87,9 +87,10 @@ func TestArgsCarryingRemoteControlAreReadied(t *testing.T) {
 
 // A terminal that leaves the account to the rotation is held to the rule as
 // one that names it, whether this server runs it or a holder does: from a
-// bearer token, remote_control and arguments that ask for Remote Control are
-// refused in their own sentences, and the claude account the rotation
-// chooses is left as it was.
+// bearer token, with terminal.remote_control off as it is by default,
+// remote_control and arguments that ask for Remote Control are refused in
+// their own sentences, and the claude account the rotation chooses is left
+// as it was.
 func TestTheRotationsTerminalIsHeldToTheRemoteControlRule(t *testing.T) {
 	const wantRemoteLocal = "remote_control is taken only over the control socket"
 	for name, open := range map[string]func(*testing.T) *terms{

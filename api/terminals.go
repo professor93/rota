@@ -62,10 +62,12 @@ type termRequest struct {
 	// Control on, for whichever account is chosen, as `rota run
 	// --remote-control` does: the account's setting turned on first, and
 	// Claude Code's flag added last. It changes the account, so it too is
-	// taken only on the control socket — as are a claude account's Args that
-	// ask for Remote Control themselves (remoteArgs), which are readied the
-	// same way, and a change to an account's remote_control setting
-	// (patchAccount).
+	// taken only on the control socket, unless the server file lets a
+	// control principal on TCP ask for it (Terminal.RemoteControl), when it
+	// is readied in exactly the same way. A claude account's Args that ask
+	// for Remote Control themselves (remoteArgs), and a change to an
+	// account's remote_control setting (patchAccount), stay the control
+	// socket's alone either way.
 	RemoteControl remoteControl `json:"remote_control"`
 	// Resume is a Claude Code conversation, by its session id, that the
 	// session takes up: its transcript brought to the account's home first
@@ -237,13 +239,16 @@ func (s *Server) createTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// What only this machine's own user hands a daemon, refused from
-	// anybody else before anything is chosen or started.
+	// anybody else before anything is chosen or started: env always, and
+	// remote_control unless the server file let a control principal on TCP
+	// ask for it (Terminal.RemoteControl), which then readies the account
+	// exactly as the control socket does.
 	if !localPrincipal(r) {
 		switch {
 		case req.Env != nil:
 			fail(w, http.StatusForbidden, envLocal)
 			return
-		case req.RemoteControl.on:
+		case req.RemoteControl.on && !s.opts.Terminal.RemoteControl:
 			fail(w, http.StatusForbidden, remoteLocal)
 			return
 		}
@@ -262,6 +267,12 @@ func (s *Server) createTerminal(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.report(w, r, err)
 		return
+	}
+	// Who started a session with Remote Control on, by name, whether or not
+	// the account's setting had to be turned on for it.
+	if req.RemoteControl.on {
+		account, _, _ := ts.on()
+		ts.audit("terminal remote control", "account", account, "by", who(r).Name)
 	}
 	writeJSON(w, http.StatusCreated, ts.view())
 }

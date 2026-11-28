@@ -1339,6 +1339,7 @@ terminal   = false          # /v1/terminals, GET /terminal; off until asked for
 
 [terminal]                  # nothing here means anything unless routes.terminal
 shell            = false    # also allow a plain login shell, not only CLIs
+remote_control   = false    # take a new terminal's remote_control from the port
 max_sessions     = 8
 scrollback_bytes = 2097152  # output kept per terminal, for whoever attaches
 idle_timeout     = "12h"    # a terminal nobody is attached to ends after this
@@ -1441,7 +1442,7 @@ see *Who is asking, and what they may do*.
 | `GET` | `/v1/session` | open | who this request is: `{name, role, via, expires}`, or `401` |
 | `POST` | `/v1/session` | open | `{"name":"…","password":"…"}` → the same, and the session cookie |
 | `DELETE` | `/v1/session` | open | end this session |
-| `GET` | `/v1/schema` | watch | every provider, its models, efforts, defaults and fields |
+| `GET` | `/v1/schema` | watch | every provider, its models, efforts, defaults and fields; and what the pages offer by it, among them `terminal`, `shell` and `remote_control`, each true where the file turned it on |
 | `GET` | `/v1/accounts` | watch | accounts in rotation order, with usage, status, order, threshold, `long_until`, `login_until`, `no_credit_until`, `remote_control` and when limits were read, and `usage_wait_until` while the provider has asked rota to wait; `default` names the one a bare run would use. `?refresh=stale` reads first what is stale, as `rota list` does: a reading older than five minutes or taken before a reset it reports, and none younger. `?refresh=1` reads every account again, each at most once a minute |
 | `GET` | `/v1/accounts/{id}/schema` | watch | the models *that* account may actually use |
 | `POST` | `/v1/run` | control | run a prompt on whichever account the rotation picks |
@@ -1459,7 +1460,7 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/events` | control | publish a test event: `{"type":"test","sink":"…"}` → `202 {"id":N}`, for that sink or, with no `sink`, for every one; `429` for a second one for the same sink within a second; `rota serve status --test` is what waits for each sink's outcome |
 | `GET` | `/v1/terminals` | watch | the terminals running right now, and the ones that have just ended; a held session, in a process of its own under the rota daemon, adds `"held":true`, `state` (`live`, `ended`, `interrupted`, `broken`, or `resuming` while one is started again or moved), `attachable`, `reachable`, `pid` (its holder), `name`, `title`, `conversation`, `conversation_cwd`, `resumable` (a stopped claude session on a known conversation), `ended_at` once it has stopped, `made_by` for a holder this rota cannot attach to (`unknown` when its record does not say), `status` (`running`, `needs_you`, `quiet` or `stopped`), and `waiting_for` (what the CLI's own registry says it waits on its person for, `""` while it waits for nothing and once it has stopped), which only a session the daemon holds carries: one described from its record alone has none. The daemon also lists the held sessions its store's records describe: the stopped ones, for `keep_stopped`, and the running ones it is not linked to |
 | `GET` | `/v1/terminals/{id}` | watch | one of them: what it runs, who is watching, who holds the keyboard, and the same held fields, for a stopped held session too |
-| `POST` | `/v1/terminals` | control | `{"account":1,"args":[],"cwd":"…","cols":120,"rows":40,"label":"…"}` — start one, with `"resume":"<conversation id>"` on a Claude Code conversation (*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*); `503` when the server is stopping as it starts, and a held session started by then goes on running for the next daemon to take up. Over the control socket alone, `"env":["NAME=value",…]` is the environment a held session starts from in place of the daemon's, which its holder keeps the variables that describe another terminal out of, and `"remote_control":true`, or the session's name, starts an account's CLI with Claude Code's Remote Control on for whichever account is chosen, turning its setting on first and refusing what could not work, by the same rule and in the same words as `rota run --remote-control`. So are a claude account's `args` that ask for Remote Control themselves, in the spellings *[Remote Control](#remote-control)* lists, which are handed over as they are once the account is readied. An empty `env` is `400`, since it would start the session with no `PATH`. From a token or a page's user each is `403`: *env is taken only over the control socket*, *remote_control is taken only over the control socket*, or *--remote-control and the remote-control subcommand are taken only over the control socket, as remote_control is*, and a `--settings` rota cannot read is *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on*. Another provider's `args` and a shell's are not read for it. A claude account whose remote control setting is off is launched behind Claude Code's own `disableRemoteControl`, in a file readable by this user alone that `--settings` names at both ends of the arguments, with the session's own one in a flag's position folded in and one that is another flag's value left as it is; over the socket one rota cannot read is `400` *--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; name a settings file rota can read, or give the settings inline* |
+| `POST` | `/v1/terminals` | control | `{"account":1,"args":[],"cwd":"…","cols":120,"rows":40,"label":"…"}` — start one, with `"resume":"<conversation id>"` on a Claude Code conversation (*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*); `503` when the server is stopping as it starts, and a held session started by then goes on running for the next daemon to take up. Over the control socket alone, `"env":["NAME=value",…]` is the environment a held session starts from in place of the daemon's, which its holder keeps the variables that describe another terminal out of, and `"remote_control":true`, or the session's name, starts an account's CLI with Claude Code's Remote Control on for whichever account is chosen, turning its setting on first and refusing what could not work, by the same rule and in the same words as `rota run --remote-control`. So are a claude account's `args` that ask for Remote Control themselves, in the spellings *[Remote Control](#remote-control)* lists, which are handed over as they are once the account is readied. An empty `env` is `400`, since it would start the session with no `PATH`. Where `terminal.remote_control` is true, a control principal on the port may send `remote_control` too, readied the same way, and the audit log's `terminal remote control` names who did; the rest stay the socket's. From a token or a page's user each is otherwise `403`: *env is taken only over the control socket*, *remote_control is taken only over the control socket*, or *--remote-control and the remote-control subcommand are taken only over the control socket, as remote_control is*, and a `--settings` rota cannot read is *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on*. Another provider's `args` and a shell's are not read for it. A claude account whose remote control setting is off is launched behind Claude Code's own `disableRemoteControl`, in a file readable by this user alone that `--settings` names at both ends of the arguments, with the session's own one in a flag's position folded in and one that is another flag's value left as it is; over the socket one rota cannot read is `400` *--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; name a settings file rota can read, or give the settings inline* |
 | `DELETE` | `/v1/terminals/{id}` | control | end one: a hangup, then a kill three seconds later, or five for a held session, whose holder kills its own CLI at three and records how it ended; a running held session the daemon is not linked to is hung up by signal, once however often it is asked, and only while its pid is still the holder its record names: `409` when it is not, or when its record names no process this rota can check. A stopped held session being resumed or moved is stopped by stopping that, `200 {"ok":true}` |
 | `PATCH` | `/v1/terminals/{id}` | control | a held session changed, on the rota daemon: `{"resume":true,"cols":120,"rows":40}` starts a stopped claude one again under its own id on its conversation, `{"account":13}` moves its chat to another claude account, live or stopped, asking first with `409` `reason` `confirm` when that costs something and made with `"confirm":true`, and `{"forget":true}` forgets a stopped one; `env` over the control socket alone, as `POST`'s. The answer is the description, `{"ok":true}` for a forget, or the error with a `reason`: `not_found`, `running`, `moving`, `conversation`, `provider`, `confirm`, `not_held` or `foreign` — see *[Resuming, moving and forgetting](#resuming-moving-and-forgetting)* |
 | `GET` | `/v1/terminals/{id}/ws` | watch | attach to one, `?since=N` in bytes and `?mode=watch` to look without taking the keyboard; what may be sent *back* in is decided per frame. A held session the daemon is not linked to answers `409`, saying why |
@@ -2180,7 +2181,9 @@ WebSockets, and the terminals with their `send` — whatever `[routes]` says:
 routes choose what a port opens, and this is not a port. A new terminal's
 `env` and `remote_control`, a claude account's `args` of a terminal or a
 run that ask for Remote Control themselves, and a change to an account's
-`remote_control` setting are taken here alone. Beside those it
+`remote_control` setting are taken here alone, except that
+`terminal.remote_control` lets a control principal on the port send a new
+terminal's `remote_control` too, readied in the same way. Beside those it
 answers `GET /v1/health`, and `GET /v1/session` with
 `{"name":"local","role":…,"via":"local"}`, so a client can ask whether it
 may change anything before it tries. There is no page, asset or invite
@@ -2888,7 +2891,8 @@ the one route group that is. Turning it on takes one line:
 terminal = true   # needs api and websocket
 ```
 
-The `[terminal]` section then governs it: the login shell, how many terminals
+The `[terminal]` section then governs it: the login shell, whether a
+control sign-in may start one with Remote Control, how many terminals
 may run at once, how much scrollback is kept, how long an unattended one
 lives, whether output is recorded, and whether terminals offered from this
 machine are taken. Every key and its default is in
@@ -2994,6 +2998,20 @@ runs `$SHELL -l` (or `/bin/sh`) with the server's environment instead, and is
 refused with a plain sentence unless `terminal.shell` is true. `cwd` is
 resolved and confined by the same rule, and refused in the same words, as a
 run's working directory.
+
+`remote_control`, `true` or the name to give the session, starts an
+account's CLI with Claude Code's Remote Control on. It is taken over the
+control socket, and from a control principal on the port only where
+`terminal.remote_control` is true: it is off by default, because it turns
+the account's remote control setting on first, which decides whose
+claude.ai identity the account's Remote Control acts as. On, it is readied
+exactly as over the socket, refused in the same words for what could not
+work, and the audit log says who did it, `terminal remote control` with the
+account and `by`. Off, it is `403` *remote_control is taken only over the
+control socket*. Either way `env`, arguments that ask for Remote Control
+themselves, a `--settings` rota cannot read and `--managed-settings` stay
+the socket's alone, and so does a change to the account's setting with
+`PATCH /v1/accounts/{id}`.
 
 The answer is the description, which is also what `GET` returns and what the
 page's information panel is built from:
@@ -3488,12 +3506,18 @@ as `-w`, `--worktree` or `--worktree=…`, and its note says that Claude Code
 makes a git worktree for the session, in which the files git ignores, such
 as `.env`, are not. **Remote Control** is shown where the TUI's New shows
 it, for a claude account chosen by id or the rotation's choice, and never
-for another provider or a plain shell; but the server takes it over the
-control socket alone, so here it is always off and cannot be turned on, and
-its line says where it is started instead: *Remote Control starts only from
-this machine: rota run 1 --detach --remote-control, or n in rota's Sessions
-tab.*, with the chosen account's id, or none for the rotation's choice.
-Nothing about Remote Control is ever sent from the page. New sends no size,
+for another provider or a plain shell. Where `terminal.remote_control` is
+true it is a switch, *Claude Code's Remote Control, so the session can be
+driven from claude.ai; the account's remote control setting is turned on
+first.*, and turned on it offers a name for the session in Remote Control:
+New sends `"remote_control":true`, or the name. Where it is not, the server
+takes Remote Control over the control socket alone, so the switch is off
+and cannot be turned on, and its line says where it is started instead and
+how to start it here: *Remote Control starts only from this machine: rota
+run 1 --detach --remote-control, or n in rota's Sessions tab. To start it
+here, set remote_control = true under [terminal] in server.toml.*, with the
+chosen account's id, or none for the rotation's choice; then nothing about
+Remote Control is sent from the page. New sends no size,
 so a terminal starts at 80×24 until it is fitted. What is typed into New stays while it is open, through every
 redraw and every poll.
 

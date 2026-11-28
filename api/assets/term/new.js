@@ -37,9 +37,12 @@ const TERM_WORKTREE_ON = "Claude Code makes a git worktree for the session; file
 const TERM_WORKTREE_OFF = "a worktree is Claude Code's: choose a claude account";
 
 // termRemoteHere is where Remote Control is started instead, for account id,
-// or the rotation's choice for none: both ways are this machine's own.
+// or the rotation's choice for none, on a server that does not take it from
+// here: both ways are this machine's own, and the file can let it start here.
 const termRemoteHere = id =>
-  `Remote Control starts only from this machine: rota run ${id ? id + " " : ""}--detach --remote-control, or n in rota's Sessions tab.`;
+  `Remote Control starts only from this machine: rota run ${id ? id + " " : ""}--detach --remote-control, or n in rota's Sessions tab. ` +
+  "To start it here, set remote_control = true under [terminal] in server.toml.";
+const TERM_REMOTE_ON = "Claude Code's Remote Control, so the session can be driven from claude.ai; the account's remote control setting is turned on first.";
 
 // newTerminalForm is what starts one: which account pays, what to call it,
 // and the things a terminal is besides: arguments, a folder, a worktree,
@@ -64,17 +67,24 @@ function newTerminalForm() {
     el("span", { class: "t-text" }, [el("b", { text: "Worktree" }), wtHelp]),
   ]);
   // Remote Control acts as whoever a claude account's .claude.json names,
-  // which only this machine's own user may decide, so the server takes it
-  // over the control socket alone. New shows it where the TUI's New does,
-  // for a claude account or the rotation's choice, never to be turned on,
-  // with where it is started instead; nothing about it is ever sent.
-  const rc = el("input", { type: "checkbox", id: "nt_rc", disabled: true });
-  rc.disabled = true;
+  // so the server takes it from here only where its file says so
+  // (schema.remote_control), and otherwise over the control socket alone.
+  // New shows it where the TUI's New does, for a claude account or the
+  // rotation's choice: a toggle with an optional name where it is taken,
+  // and where it is not, off for good, with where it is started instead.
+  const rcTaken = !!(schema && schema.remote_control === true);
+  const rc = el("input", { type: "checkbox", id: "nt_rc", disabled: !rcTaken });
+  rc.disabled = !rcTaken;
   const rcHelp = el("span", { id: "nt_rc_help" });
-  const rcRow = el("label", { class: "toggle", for: "nt_rc", id: "nt_rc_row", style: "opacity:.55" }, [
+  const rcRow = el("label", { class: "toggle", for: "nt_rc", id: "nt_rc_row", style: rcTaken ? null : "opacity:.55" }, [
     el("span", { class: "switch" }, [rc, el("i")]),
     el("span", { class: "t-text" }, [el("b", { text: "Remote Control" }), rcHelp]),
   ]);
+  const rcName = rcTaken
+    ? el("input", { class: "ctl", id: "nt_rc_name", placeholder: "its name in Remote Control, if not the default", spellcheck: "false" })
+    : null;
+  const rcField = rcName ? el("div", { class: "field", id: "nt_rc_field" }, [rcName]) : null;
+  const remoteShown = () => !shell.checked && (!acct.value || claude());
   const claude = () => {
     if (shell.checked || !acct.value) return false;
     const a = accounts.find(x => String(x.id) === acct.value);
@@ -90,13 +100,21 @@ function newTerminalForm() {
     wtHelp.textContent = on ? TERM_WORKTREE_ON : TERM_WORKTREE_OFF;
     wtRow.style.opacity = on ? "" : ".55";
     // .toggle is display:flex, which hidden alone would not override.
-    const remote = !shell.checked && (!acct.value || on);
+    // Remote Control no longer on offer is unchecked, as a worktree is.
+    const remote = remoteShown();
     hide(rcRow, !remote);
     rcRow.style.display = remote ? "" : "none";
-    rcHelp.textContent = termRemoteHere(on ? acct.value : "");
+    if (!remote || !rcTaken) rc.checked = false;
+    rcHelp.textContent = rcTaken ? TERM_REMOTE_ON : termRemoteHere(on ? acct.value : "");
+    if (rcField) {
+      const named = remote && rc.checked;
+      hide(rcField, !named);
+      rcName.disabled = !named;
+    }
   };
   acct.addEventListener("change", sync);
   shell.addEventListener("change", sync);
+  rc.addEventListener("change", sync);
   sync();
   const start = el("button", { class: "btn primary", id: "nt_start", text: "Start", onclick: async () => {
     const body = {};
@@ -107,6 +125,8 @@ function newTerminalForm() {
     if (wt.checked && claude() && !termAsksWorktree(list)) list.push("--worktree");
     if (list.length) body.args = list;
     if (cwd.value.trim()) body.cwd = cwd.value.trim();
+    // true, or the name given: what POST /v1/terminals takes.
+    if (rcTaken && rc.checked && remoteShown()) body.remote_control = (rcName && rcName.value.trim()) || true;
     const r = await api("POST", "/v1/terminals", body);
     if (!r.ok) { termSay((r.doc && r.doc.error) || "that terminal could not be started"); return; }
     termOpenNew = false;
@@ -132,6 +152,7 @@ function newTerminalForm() {
     ]),
     wtRow,
     rcRow,
+    rcField,
     // Only where the server file allowed one: a terminal running an
     // account's CLI is what this is, and a general remote shell is a
     // different offer that has to be asked for.
