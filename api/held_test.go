@@ -556,3 +556,15 @@ func TestTheHolderIsToldWhoAskedForTheSession(t *testing.T) {
 		}
 	}
 }
+
+// A Server that New did not make, as a test may build one, has the beat
+// rota ships with, so pinging its holders never asks for a ticker of none.
+func TestAServerNewDidNotMakeStillHasABeat(t *testing.T) {
+	s := &Server{}
+	if got := s.linkBeat(); got != holdBeatUsual {
+		t.Fatalf("beat %v, want %v", got, holdBeatUsual)
+	}
+	stop := make(chan struct{})
+	close(stop)
+	(&heldTerm{s: s}).ping(stop)
+}

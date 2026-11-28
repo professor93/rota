@@ -106,7 +106,7 @@ func (s *Server) startHeld(r *http.Request, kind string, req *termRequest, cwd s
 	if m, err := holdwire.ReadMeta(h.dir); err == nil && m.HolderPID == ready.PID {
 		h.start, h.ticks, h.boot = m.HolderStart, m.HolderStartTicks, m.BootID
 	}
-	conn, w, err := linkHolder(h.dir, s.beat, func(w *holdwire.WelcomeMsg) int64 { return w.Oldest })
+	conn, w, err := linkHolder(h.dir, s.linkBeat(), func(w *holdwire.WelcomeMsg) int64 { return w.Oldest })
 	if err != nil {
 		// Nothing can be served from it, so it is told to stop rather than
 		// left holding the account for nobody.
