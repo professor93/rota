@@ -68,13 +68,19 @@ func (r *ctlLoopRig) attach(inside, to string) (leave func()) {
 // fails the test unless it was a 409.
 func (r *ctlLoopRig) refused(inside, to string) string {
 	r.t.Helper()
+	return r.refusedBy("GET", inside, to)
+}
+
+// refusedBy is refused for a request of method.
+func (r *ctlLoopRig) refusedBy(method, inside, to string) string {
+	r.t.Helper()
 	// One served instead is held only a moment.
 	ctx, cancel := context.WithTimeout(ctlFrom(inside), 100*time.Millisecond)
 	defer cancel()
 	w := httptest.NewRecorder()
-	r.h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/terminals/"+to+"/ws", nil).WithContext(ctx))
+	r.h.ServeHTTP(w, httptest.NewRequest(method, "/v1/terminals/"+to+"/ws", nil).WithContext(ctx))
 	if w.Code != nethttp.StatusConflict {
-		r.t.Fatalf("inside %q, the attach to %s was answered %d, want 409", inside, to, w.Code)
+		r.t.Fatalf("inside %q, the %s of the attach to %s was answered %d, want 409", inside, method, to, w.Code)
 	}
 	var doc struct {
 		Error string `json:"error"`
@@ -99,11 +105,7 @@ func TestTwoSessionsAttachedIntoEachOtherAreRefused(t *testing.T) {
 		t.Errorf("the refusal says %q, want %q", got, want)
 	}
 	// HEAD is routed to the attach as GET is, and refused the same.
-	w := httptest.NewRecorder()
-	head := httptest.NewRequest("HEAD", "/v1/terminals/a/ws", nil).WithContext(ctlFrom("b"))
-	if r.h.ServeHTTP(w, head); w.Code != nethttp.StatusConflict {
-		t.Errorf("HEAD of the attach inside b to a was answered %d, want 409", w.Code)
-	}
+	r.refusedBy("HEAD", "b", "a")
 	// A longer loop: c shows a, which shows b; inside b, c is refused.
 	leaveCA := r.attach("c", "a")
 	r.refused("b", "c")
