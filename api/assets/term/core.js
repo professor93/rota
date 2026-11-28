@@ -83,6 +83,8 @@ const termWaiting = () => !!((termState && termState.waiting_for) || (termInfo &
 function termWhyNot(d) {
   if (!d || d.attachable !== false) return null;
   if (d.made_by) return `made by rota ${d.made_by}, which this rota cannot attach to; stop it, or attach with that version`;
+  // One on its way back is said as the server refuses an attach to it.
+  if (d.state === "resuming") return "this session is being resumed";
   if (d.ended) return `this session has stopped: ${termEnding(d)}; its screen is not kept`;
   return "this session cannot be attached to here";
 }
@@ -371,10 +373,11 @@ function termFrame(doc) {
       refreshTerminals();
       break;
     case "moved":
-      // A held session moved to another account in place: the panel and the
-      // list say the account it is on now. The screen is left as it is,
-      // for the repaint the server sends next.
-      if (termInfo && doc.account && typeof doc.account === "object") {
+      // A held session moved to another account in place: the panel says
+      // the account it is on now, and the list does once it has been asked
+      // again. The screen is left as it is, for the repaint the server sends
+      // next. An account with no numeric id is no account to say.
+      if (termInfo && doc.account && typeof doc.account === "object" && typeof doc.account.id === "number") {
         const a = doc.account;
         termInfo.account = { id: a.id, label: typeof a.label === "string" ? a.label : "",
           provider: typeof a.provider === "string" ? a.provider : "" };

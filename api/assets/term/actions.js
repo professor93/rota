@@ -23,11 +23,16 @@ function termMoveTargets(d) {
 
 // termCanMove: a held claude session on a conversation rota knows, neither
 // on its way somewhere already nor one the server would refuse to move for
-// what it is — live and this rota's, or stopped and resumable.
+// what it is. That is a stopped one that can be resumed, or a live one this
+// daemon holds: the server moves a live session only in place, so one it
+// lists from its record alone — a holder it is not linked to, or one made
+// by a rota it cannot speak to — is refused as running. Only a session the
+// daemon holds carries waiting_for, and only a record says made_by.
 function termCanMove(d) {
   if (!d.held || !d.account || d.account.provider !== "claude" || !d.conversation) return false;
   if (d.state === "resuming") return false;
-  return d.ended ? !!d.resumable : !d.made_by;
+  if (d.ended) return !!d.resumable;
+  return typeof d.waiting_for === "string" && !d.made_by;
 }
 
 // termActions is the controls for the session d describes, or null: Resume,
@@ -73,6 +78,10 @@ function termResumeSize() {
   return p ? { cols: p.cols, rows: p.rows } : { cols: 120, rows: 40 };
 }
 
+// termRelist asks for the list again; a list that does not come is the
+// poll's to put right.
+const termRelist = () => refreshTerminals().catch(() => {});
+
 // termChange sends one change of the session id and says what came of it:
 // the answer, or null when none came. One whose answer was lost is never
 // sent again by the page: the list is asked what became of it instead.
@@ -81,7 +90,7 @@ async function termChange(id, body) {
   try { r = await api("PATCH", "/v1/terminals/" + encodeURIComponent(id), body); }
   catch {
     termSay("no answer came; the session list shows what became of it");
-    refreshTerminals().catch(() => {});
+    termRelist();
   }
   return r;
 }
@@ -96,25 +105,33 @@ function termRefused(r, fallback) {
 // still attached, as through a live move, stays attached and is told the
 // rest by its frames. A page that has opened another meanwhile stays there.
 async function termAgain(id, attached) {
-  if (termId !== id) { refreshTerminals(); return; }
-  if (attached && termSock && termEnded === null) { await refreshTerminals(); return; }
+  if (termId !== id) { termRelist(); return; }
+  if (attached && termSock && termEnded === null) { await termRelist(); return; }
   await termSelect(null);
   await termSelect(id);
-  refreshTerminals();
+  termRelist();
 }
 
 // termActOn runs one change of the session id, and none while another is
-// out: its controls are drawn disabled meanwhile, wherever they are.
+// out: the controls are drawn disabled meanwhile, wherever they are, and
+// drawn again once it is answered, for whatever session is open by then.
 async function termActOn(id, what, fn) {
   if (termActing !== null) return;
   termActing = id; termActingWhat = what;
   termNote = "";
-  renderTermInfo(); if (termStatus === "stopped") termStopped();
+  termActsRedraw();
   try { await fn(); }
   finally {
     termActing = null; termActingWhat = "";
-    if (termId === id) { renderTermInfo(); if (termStatus === "stopped") termStopped(); }
+    termActsRedraw();
   }
+}
+
+// termActsRedraw draws the open session's controls again, where they are.
+function termActsRedraw() {
+  if (!termId) return;
+  renderTermInfo();
+  if (termStatus === "stopped") termStopped();
 }
 
 // termResume starts the stopped session id again under its own id.
@@ -123,29 +140,33 @@ async function termResume(id) {
     const size = termResumeSize();
     const r = await termChange(id, { resume: true, cols: size.cols, rows: size.rows });
     if (!r) return;
-    if (!r.ok) { termRefused(r, "the session was not resumed"); refreshTerminals(); return; }
+    if (!r.ok) { termRefused(r, "the session was not resumed"); termRelist(); return; }
     await termAgain(id, false);
   });
 }
 
 // termMove moves the session id to the account given. A move that costs
 // something is answered 409 confirm, in a sentence that says what; it is
-// asked in that sentence, and made only on a yes, with confirm.
+// asked in that sentence, and made only on a yes, with confirm. A stopped
+// session starts again on the target as a resume does, at this window's
+// size; a live one keeps its own, so none is sent for it.
 async function termMove(id, account) {
   if (!account) return;
   await termActOn(id, "move", async () => {
+    const d = (termId === id && termInfo) || terms.find(t => t.id === id) || { id };
     const attached = termId === id && !!termSock && termEnded === null;
-    let r = await termChange(id, { account });
+    const size = d.ended ? termResumeSize() : null;
+    const body = sure => Object.assign({ account }, sure ? { confirm: true } : {},
+      size ? { cols: size.cols, rows: size.rows } : {});
+    let r = await termChange(id, body(false));
     if (!r) return;
     if (r.status === 409 && r.doc && r.doc.reason === "confirm") {
-      const d = terms.find(t => t.id === id) || termInfo || { id };
-      const ask = typeof r.doc.error === "string" && r.doc.error ? r.doc.error
-        : `Move ${termName(d)} to #${account}? Its CLI is stopped and the conversation goes on under #${account}; whatever it is doing in this turn is lost.`;
+      const ask = typeof r.doc.error === "string" && r.doc.error ? r.doc.error : `Move ${termName(d)} to #${account}?`;
       if (!confirm(ask)) return;
-      r = await termChange(id, { account, confirm: true });
+      r = await termChange(id, body(true));
       if (!r) return;
     }
-    if (!r.ok) { termRefused(r, "the session was not moved"); refreshTerminals(); return; }
+    if (!r.ok) { termRefused(r, "the session was not moved"); termRelist(); return; }
     if (termMoveChoice && termMoveChoice.id === id) termMoveChoice = null;
     await termAgain(id, attached);
   });

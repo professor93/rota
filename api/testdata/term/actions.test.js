@@ -74,6 +74,17 @@ const going = Object.assign({}, base, { id: 'a000000000000006', name: 'going', s
     'a session on its way somewhere is offered nothing more');
   assert(tp.termActions(Object.assign({}, broke, { resumable: false })) === null,
     'nor is a stopped one that cannot be resumed');
+  // The server moves a live session only in place, so a live one it lists
+  // from its record alone, made by another rota or not linked to, is
+  // refused as running: it is not offered. Only one the daemon holds
+  // carries waiting_for.
+  assert(!byId(tp.termActions(Object.assign({}, work, { made_by: '1.5.0' })), 'term_move'),
+    'a live session made by another rota is not offered Move');
+  const unlinked = Object.assign({}, work, { reachable: false });
+  delete unlinked.waiting_for;
+  assert(tp.termActions(unlinked) === null, 'nor is a live one the daemon is not linked to');
+  assert(byId(tp.termActions(Object.assign({}, work, { reachable: false })), 'term_move'),
+    'while one it holds whose link is down for a moment is');
   tp.accounts = tp.accounts.filter(a => a.id !== 3);
   assert(!byId(tp.termActions(work), 'term_move'), 'with no other claude account to go to, there is no Move');
   tp.accounts = [{ id: 1, provider: 'claude', status: 'ok', name: 'one' }, { id: 2, provider: 'codex', status: 'ok', name: 'two' },
@@ -139,9 +150,39 @@ const going = Object.assign({}, base, { id: 'a000000000000006', name: 'going', s
   assert(tp.termNote === said && strip().textContent.includes(said), 'a 409 shows its sentence: ' + tp.termNote);
   assert(byId(screen(), 'term_resume') && !byId(screen(), 'term_resume').disabled, 'and Resume can be pressed again');
 
-  // 4. A stopped session's move between accounts of one organization costs
-  //    nothing: no confirmation, and attached again.
+  // A move refused for any reason but confirm asks nothing, and says why.
   let n = patches().length;
+  asked = [];
+  byId(screen(), 'term_move').dispatch('click');
+  await page.settle(); await page.settle();
+  assert(!asked.length && patches().length === n + 1 && tp.termNote === said,
+    'a move answered 409 moving is said, not asked: ' + JSON.stringify(asked) + ' ' + (patches().length - n) + ' ' + tp.termNote);
+
+  // A session opened while a change of another is out has its controls
+  // disabled only until that change is answered, and the page stays on it.
+  const sa = Object.assign({}, broke2, { id: 'a000000000000008', name: 'sa', conversation: 'c0ffee88-0000' });
+  const sb = Object.assign({}, broke2, { id: 'a000000000000009', name: 'sb', conversation: 'c0ffee99-0000' });
+  page.terminals.push(sa, sb);
+  let release = null;
+  page.route('PATCH', '/v1/terminals/' + sa.id, () => new Promise(ok => { release = ok; }));
+  await tp.refreshTerminals();
+  await open(sa.id);
+  byId(screen(), 'term_resume').dispatch('click');
+  await page.settle();
+  await open(sb.id);
+  assert(tp.termId === sb.id && byId(screen(), 'term_resume').disabled && byId(screen(), 'term_move').disabled,
+    'while the change of another is out, this session\'s controls are disabled');
+  before = sockets.length;
+  release({ status: 200, doc: Object.assign(sa, { state: 'live', status: 'running', ended: false, attachable: true, resumable: false }) });
+  await page.settle(); await page.settle();
+  assert(tp.termId === sb.id && sockets.length === before, 'once it is answered the page stays on the session opened meanwhile');
+  assert(!byId(screen(), 'term_resume').disabled && !byId(screen(), 'term_move').disabled,
+    'and that session\'s controls can be pressed again');
+  await open(broke2.id);
+
+  // 4. A stopped session's move between accounts of one organization costs
+  //    nothing: no confirmation, a stopped session's size, and attached again.
+  n = patches().length;
   page.route('PATCH', '/v1/terminals/' + broke2.id, (p, b) => (b && b.account === 5
     ? { status: 200, doc: Object.assign(broke2, { state: 'live', status: 'running', ended: false, attachable: true,
       resumable: false, account: { id: 5, label: 'five', provider: 'claude' } }) } : undefined));
@@ -153,7 +194,7 @@ const going = Object.assign({}, base, { id: 'a000000000000006', name: 'going', s
   before = sockets.length;
   byId(screen(), 'term_move').dispatch('click');
   await page.settle(); await page.settle();
-  assert(JSON.stringify(patches()[n].body) === '{"account":5}' && patches().length === n + 1,
+  assert(JSON.stringify(patches()[n].body) === '{"account":5,"cols":120,"rows":40}' && patches().length === n + 1,
     'a move sends the account: ' + JSON.stringify(patches().slice(n).map(f => f.body)));
   assert(!asked.length, 'a move that costs nothing asks nothing: ' + JSON.stringify(asked));
   assert(sockets.length === before + 1, 'and the page attaches again');
@@ -195,6 +236,10 @@ const going = Object.assign({}, base, { id: 'a000000000000006', name: 'going', s
   await page.settle();
   assert(page.fetches.slice(fetched).some(f => f.method === 'GET' && f.path === '/v1/terminals'), 'and the list is asked again');
   assert(view.writes.length === writes && !view.disposed && tp.termView === view, 'the screen is left for the repaint');
+  tp.termInfo.account = { id: 1, label: 'one', provider: 'claude' };
+  sock.feed({ type: 'moved', account: { id: '3', label: 'three', provider: 'claude' } });
+  assert(tp.termInfo.account.id === 1, 'a moved frame whose account has no numeric id changes nothing');
+  await page.settle();
 
   // A live move's 504, 502 and 503 are said as the server words them.
   for (const [code, words] of [[504, 'the move is still under way; the session list shows how it ends'],
@@ -219,6 +264,8 @@ const going = Object.assign({}, base, { id: 'a000000000000006', name: 'going', s
 
   // 6. A resuming session is said so, in the group its ended puts it in.
   assert(tp.termEnding(back) === 'resuming', 'a session on its way back ended as resuming: ' + tp.termEnding(back));
+  assert(tp.termWhyNot(back) === 'this session is being resumed',
+    'and its screen says so as the server refuses an attach to it: ' + tp.termWhyNot(back));
   assert(tp.termStatusOf(back).word === 'resuming' && tp.termStatusOf(back).key === 'stopped',
     'and is stopped until it runs: ' + JSON.stringify(tp.termStatusOf(back)));
   assert(tp.termStatusOf(going).word === 'resuming' && tp.termStatusOf(going).key !== 'stopped',
