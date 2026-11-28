@@ -1164,7 +1164,7 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/terminals/{id}/messages` | control | `{"text":"…","force":false}` — type a message into a held session the way a person would, once it is ready for one: the text, then Enter. It is typing, so the keyboard must be free or held by the sender's own person, and until it is typed nobody else types into the session but one Esc or Ctrl-C. `200 {"ok":true}` once typed; `409` with `reason` `waiting` (the CLI waits on its person, where Enter may approve something; `"force":true` types anyway), `keyboard` (with `holder`), `ended`, or `not_held` (a terminal that is not a held session, or one the daemon is not linked to); `504` with `reason` `timeout` when it never became ready in 30 seconds |
 | `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token. A `remote_control` that changes the setting, on or off, is taken over the control socket alone, since it decides whose claude.ai identity the account's Remote Control acts as: from anybody else the whole request is `403` *remote_control is taken only over the control socket*, and nothing is changed. One that is what the setting already is changes nothing and is taken from anybody, so a client may send back what it read |
 | `DELETE` | `/v1/accounts/{id}` | control | forget it, and delete the home rota made for it, staged credentials included; a `config_dir` somebody chose holds their memory and skills and stays, but for the account's login in it. A claude account's daemon is stopped first, and its macOS keychain item removed before its home |
-| `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, provider, url, kind, createdAt}`, with `long`, `delegated` and `account` when they are set, and never the login's state: the PKCE verifier stays with the parked login. `"long":true` asks for a long-lived token instead. `{"account":1}` begins a login for account 1 that only its approval finishes, as `rota login 1` does for an account whose login rota holds; it takes no `long` or `provider`, an unknown account is `404`, and an API key, or an account its own CLI signs in, is `400`, since rota has no sign-in to start for either; the second adds `"reason":"delegated"`, for a client to send the person to that CLI. Check `account` in the reply: it is there only when the login is bound, and a misspelled field, or a server from before `account` was read here, begins an unbound login instead. `{"key":"sk-ant-api…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere. Neither comes back or is logged |
+| `POST` | `/v1/login` | control | `{"provider":"claude","long":false}` → `{id, provider, url, kind, createdAt}`, with `long`, `delegated` and `account` when they are set, and never the login's state: the PKCE verifier stays with the parked login. `"long":true` asks for a long-lived token instead. `{"account":1}` begins a login for account 1 that only its approval finishes, as `rota login 1` does for an account whose login rota holds; it takes no `long` or `provider`, an unknown account is `404`, and an API key, or an account its own CLI signs in, is `400`, since rota has no sign-in to start for either; the second adds `"reason":"delegated"`, for a client to send the person to that CLI. Check `account` in the reply: it is there only when the login is bound, and a misspelled field, or a server from before `account` was read here, begins an unbound login instead. `{"key":"sk-ant-…","label":"…"}` makes an account on an API key at once → `{id, status, credential, order, label}`, with `warning` when the key could not be checked; `{"account":1,"token":"sk-ant-oat…"}` stores a `claude setup-token` token as that account's long-lived one → `{"long_until":"...","status":"long"}`, and an API key sent as `token` is refused with `400` by its prefix, without being sent anywhere, as is a refresh token (`sk-ant-ort…`), a claude.ai session cookie (`sk-ant-sid…`) or an Admin API key (`sk-ant-admin…`) sent as either. Neither comes back or is logged |
 | `POST` | `/v1/login/{id}` | control | `{"code":"..."}` → the account, or `{"status":"pending"}`; a long login answers `{"long_until":"...","status":"long"}`; a login begun for an account, by `{"account":1}` or `rota login <account-id>`, is refused unless that account approved it, and stays parked. A refusal no approval can put right, the account removed meanwhile or its e-mail approved under another of the provider's ids, is `400` with `"reason":"unfinishable"`. A code the provider does not accept is `400` in the provider's words, and the login stays parked for the right code. If the store's record of which logins were begun for an account (`pending-for.json`, beside the parked logins) cannot be read, this and `{"account":N}` answer `409` with what to remove, and nothing is finished until it is |
 | `POST` | `/v1/auth` | control | what `POST /v1/login` was called before the API and the command agreed on one word; kept working for anything already calling it |
 | `POST` | `/v1/auth/{id}` | control | likewise for `POST /v1/login/{id}` |
@@ -5987,11 +5987,21 @@ and the last four characters exist in the table alone. It is stored in `accounts
 every other credential, mode 0600. It is checked once, at login, with one
 request to the API's model list: a `401` or `403` refuses it, and nothing is
 stored; anything else — no network, a timeout, a server error — takes it with a
-warning. A key starts `sk-ant-api` and a `claude setup-token` token
-`sk-ant-oat`, which is how Claude Code itself tells them apart; rota reads the
-prefix only to refuse the wrong one with a sentence. The account is named by a
-fingerprint of the key, so pasting the same key again is the same account — a
-new `--label` renames it, and nothing else you chose about it changes.
+warning. A `claude setup-token` token starts `sk-ant-oat`. Three kinds of
+Anthropic credential are neither a key Claude Code runs on nor a setup token,
+and each is refused here and by `--token`, without being sent anywhere: a
+refresh token, `sk-ant-ort…` (`this is a refresh token, not a key or a setup
+token`), a claude.ai session cookie, `sk-ant-sid…` (`this is a claude.ai
+session cookie, not a key or a setup token`), and an Admin API key,
+`sk-ant-admin…` (`this is an Admin API key, which cannot run Claude Code; use
+a Console API key`), whatever the case of the letters after `sk-ant-`. A
+paste with `sk-ant-` in it twice, two credentials run together, is refused the
+same way with `that holds two keys; paste one`. Any other `sk-ant-…` is taken
+as a Console key, as Claude Code itself takes it: Console personal and
+service-account keys are accepted as well as `sk-ant-api…` ones. rota reads the prefix only to refuse the wrong
+one with a sentence. The account is named by a fingerprint of the key, so
+pasting the same key again is the same account — a new `--label` renames it,
+and nothing else you chose about it changes.
 
 **It starts out of the rotation** (order 0), because every run on it costs
 money: it runs when you name it, and `rota set <id> --order <place>` puts it in
@@ -6100,9 +6110,11 @@ fmt.Println(res.Result, res.SessionID, res.CostUSD)
 ```
 
 A credential somebody pasted needs no `Begin`. `Paste(ctx, "claude", s)` tells
-the two kinds apart by shape and says which in `Token.Credential`. A Console
-API key (`"apikey"`) is checked once against `ClaudeModelsEndpoint` (within
-five seconds, or the context's own deadline when that is sooner) and named by
+the two kinds apart by shape and says which in `Token.Credential`, and refuses
+a refresh token (`sk-ant-ort…`), a session cookie (`sk-ant-sid…`) and an Admin
+API key (`sk-ant-admin…`) by their prefix, asking nobody. A Console API key
+(`"apikey"`), any other `sk-ant-…`, is checked once against
+`ClaudeModelsEndpoint` (within five seconds, or the context's own deadline when that is sooner) and named by
 a fingerprint of the key; only the API's `401`/`403` is an error, and any other
 failure to ask comes back as `unverified` beside the token. `NewAccount` makes
 it an account whose `APIKey()` is true, which `Usage` never asks about and
@@ -6118,9 +6130,9 @@ written by a goroutine, so a program about to exit calls `Store.Wait` after
 its last session. A `claude setup-token`
 token (`"setup-token"`) comes back as the one `BeginLong` would have obtained,
 good for a year from now, for `Account.ApplyLong` on whichever account the
-caller knows it belongs to. `PasteLong(provider, s)` takes that token alone and
-refuses an API key by its prefix, asking nobody. Every other provider refuses
-both.
+caller knows it belongs to. `PasteLong(provider, s)` takes that token alone,
+`sk-ant-oat…`, and refuses anything else, each kind above and an API key by
+name, by its prefix, asking nobody. Every other provider refuses both.
 
 `Run` is one question and one answer. `Start` is the same request left open:
 set `Spec.Input` alongside `Stream` and the CLI keeps its standard input, so
