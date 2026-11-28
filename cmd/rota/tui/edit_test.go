@@ -324,11 +324,16 @@ func TestEditShowsTheRefusalBesideItsField(t *testing.T) {
 		shellRegistry(t)
 		register(tabsAccounts, newAccounts)
 		m := shellModel(t, rig.b, &fakeTicks{clock: accountsNow})
+		// A real server: its list and its refusal are waited for, however
+		// long past a round a loaded machine takes to answer.
 		run(t, m, tea.BatchMsg{m.Init()}, size(120, 40))
+		settle(t, m)
 		run(t, m, press("e")...)
+		settle(t, m)
 		run(t, m, press("tab", "tab", "tab")...)
 		// The store's own directory is no account's configuration.
 		run(t, m, tea.PasteMsg{Content: dir}, press("enter")[0])
+		settle(t, m)
 		lines := editScreen(m)
 		if len(m.stack) != 1 {
 			t.Fatalf("the form closed on a refusal")
