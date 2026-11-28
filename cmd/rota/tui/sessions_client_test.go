@@ -63,8 +63,8 @@ type sessionsClientRig struct {
 	// handler for one returns only once the socket has ended. opened counts
 	// every one it was asked for.
 	sockets, opened atomic.Int32
-	// slow, when set, has a terminal socket answered 200 ms late.
-	slow atomic.Bool
+	// gate, when set, holds a terminal socket before it is answered.
+	gate atomic.Pointer[sessionsClientGate]
 }
 
 func sessionsClientServe(t *testing.T) *sessionsClientRig {
@@ -104,8 +104,8 @@ func sessionsClientServe(t *testing.T) *sessionsClientRig {
 	local := srv.LocalHandler(&api.Principal{Name: "local", Role: api.RoleControl, Via: "local"})
 	c, stop := client.InProcess(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasSuffix(req.URL.Path, "/ws") {
-			if r.slow.Load() {
-				time.Sleep(200 * time.Millisecond)
+			if g := r.gate.Load(); g != nil {
+				g.hold()
 			}
 			// In this order, so a socket counted as opened is already
 			// counted as served.
@@ -527,6 +527,59 @@ func sessionsClientSocketsEnd(t *testing.T, r *sessionsClientRig, opened int32) 
 	}
 }
 
+// sessionsClientGate holds whoever reaches it: entered is closed when the
+// first one gets there, and each goes on once the gate is opened. A test
+// that ends first opens it, so nothing is left held.
+type sessionsClientGate struct {
+	entered, release chan struct{}
+	in, out          sync.Once
+}
+
+func newSessionsClientGate(t *testing.T) *sessionsClientGate {
+	g := &sessionsClientGate{entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(g.open)
+	return g
+}
+
+func (g *sessionsClientGate) hold() {
+	g.in.Do(func() { close(g.entered) })
+	<-g.release
+}
+
+func (g *sessionsClientGate) open() { g.out.Do(func() { close(g.release) }) }
+
+// sessionsClientAwait waits for ch to close, and fails rather than hangs.
+func sessionsClientAwait(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s: not within 10s", what)
+	}
+}
+
+// sessionsClientGiveUp makes call and gives up on it while it is held at
+// g: the call must answer the context's error at once. Only then is g
+// opened, so what the call goes on to do is done for a caller already gone.
+func sessionsClientGiveUp(t *testing.T, g *sessionsClientGate, what string, call func(ctx context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- call(ctx) }()
+	sessionsClientAwait(t, g.entered, what+" reaching the gate")
+	cancel()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s given up on: %v", what, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s outlived its context", what)
+	}
+	g.open()
+}
+
 func TestAWatchGivenUpOnIsClosed(t *testing.T) {
 	r := sessionsClientServe(t)
 	s, _, err := r.b.Create(context.Background(), NewSession{Account: 1, Cols: 80, Rows: 24})
@@ -535,54 +588,73 @@ func TestAWatchGivenUpOnIsClosed(t *testing.T) {
 	}
 	// The socket answers after the caller gave up: the watch made all the
 	// same is closed, and no viewer nobody reads is left on the session.
-	r.slow.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if ts, err := r.b.Watch(ctx, s.ID); !errors.Is(err, context.DeadlineExceeded) || ts != nil {
-		t.Fatalf("Watch past its context: %v %v", ts, err)
-	}
+	g := newSessionsClientGate(t)
+	r.gate.Store(g)
+	sessionsClientGiveUp(t, g, "Watch", func(ctx context.Context) error {
+		ts, err := r.b.Watch(ctx, s.ID)
+		if ts != nil {
+			t.Errorf("a watch given up on was answered: %v", ts)
+		}
+		return err
+	})
 	sessionsClientSocketsEnd(t, r, 1)
+	r.gate.Store(nil)
 
 	// A dial that ends after the caller gave up asks for no socket at all.
-	r.slow.Store(false)
-	release, dialled := make(chan struct{}), make(chan struct{})
+	g, dialled := newSessionsClientGate(t), make(chan struct{})
 	b := NewSessions(SessionsConfig{Dial: func(bool) (*client.Client, bool, error) {
 		defer close(dialled)
-		<-release
+		g.hold()
 		return r.c, false, nil
 	}})
-	ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if ts, err := b.Watch(ctx, s.ID); !errors.Is(err, context.DeadlineExceeded) || ts != nil {
-		t.Fatalf("Watch past its context: %v %v", ts, err)
-	}
-	close(release)
-	<-dialled
+	sessionsClientGiveUp(t, g, "Watch", func(ctx context.Context) error {
+		_, err := b.Watch(ctx, s.ID)
+		return err
+	})
+	sessionsClientAwait(t, dialled, "the dial ending")
+	// What would be asked for goes at once; nothing is.
 	time.Sleep(300 * time.Millisecond)
+	if n := r.opened.Load(); n != 1 {
+		t.Fatalf("%d terminal sockets asked for, want only the first watch's", n)
+	}
 	sessionsClientSocketsEnd(t, r, 1)
 }
 
-func TestACancelledCreateSendsNothing(t *testing.T) {
+func TestACallGivenUpOnSendsNothing(t *testing.T) {
 	rec := &sessionsClientRecorder{}
 	c, stop := client.InProcess(rec)
 	t.Cleanup(stop)
-	release, dialled := make(chan struct{}), make(chan struct{})
-	b := NewSessions(SessionsConfig{Dial: func(bool) (*client.Client, bool, error) {
-		defer close(dialled)
-		<-release
-		return c, true, nil
-	}})
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if _, _, err := b.Create(ctx, NewSession{Label: "late"}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Create past its context: %v", err)
-	}
-	close(release)
-	<-dialled
-	// What would be sent goes at once; nothing does.
-	time.Sleep(300 * time.Millisecond)
-	if calls := rec.took(); len(calls) != 0 {
-		t.Fatalf("a create given up on reached the daemon: %+v", calls)
+	const id = "0123456789abcdef"
+	for _, call := range []struct {
+		what string
+		do   func(b SessionBackend, ctx context.Context) error
+	}{
+		{"Create", func(b SessionBackend, ctx context.Context) error {
+			_, _, err := b.Create(ctx, NewSession{Label: "late"})
+			return err
+		}},
+		{"Sessions", func(b SessionBackend, ctx context.Context) error { _, err := b.Sessions(ctx); return err }},
+		{"Resume", func(b SessionBackend, ctx context.Context) error { _, err := b.Resume(ctx, id, 80, 24); return err }},
+		{"Move", func(b SessionBackend, ctx context.Context) error {
+			_, err := b.Move(ctx, id, 2, true, 80, 24)
+			return err
+		}},
+		{"Forget", func(b SessionBackend, ctx context.Context) error { return b.Forget(ctx, id) }},
+		{"Stop", func(b SessionBackend, ctx context.Context) error { return b.Stop(ctx, id) }},
+	} {
+		g, dialled := newSessionsClientGate(t), make(chan struct{})
+		b := NewSessions(SessionsConfig{Dial: func(start bool) (*client.Client, bool, error) {
+			defer close(dialled)
+			g.hold()
+			return c, start, nil
+		}})
+		sessionsClientGiveUp(t, g, call.what, func(ctx context.Context) error { return call.do(b, ctx) })
+		sessionsClientAwait(t, dialled, call.what+"'s dial ending")
+		// What would be sent goes at once; nothing does.
+		time.Sleep(300 * time.Millisecond)
+		if calls := rec.took(); len(calls) != 0 {
+			t.Fatalf("%s given up on reached the daemon: %+v", call.what, calls)
+		}
 	}
 }
 
