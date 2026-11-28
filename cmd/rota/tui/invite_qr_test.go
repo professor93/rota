@@ -285,6 +285,23 @@ func TestAnExpiredInviteDropsItsCode(t *testing.T) {
 		if !strings.Contains(view, "expired; v asks for a new one") {
 			t.Errorf("at %dx40 the expired invite does not say so whole:\n%s", w, view)
 		}
+		// Nothing of the code is kept, either: only the link, still shown.
+		if o := m.stack[len(m.stack)-1].(*servicesInvite); o.codes != nil {
+			t.Errorf("at %dx40 the expired invite still holds %d codes", w, len(o.codes))
+		}
+	}
+}
+
+// TestACodeWiderThanTheTerminalIsNotDrawnUnder: level L's version-10 code
+// is 61 columns, wider than a 60-column terminal however tall it is.
+func TestACodeWiderThanTheTerminalIsNotDrawnUnder(t *testing.T) {
+	link := "http://box:8787/invite/" + strings.Repeat("x", 227)
+	if rows := qrRowsAt(link, qr.L); len(rows) == 0 || utf8.RuneCountInString(rows[0]) != 61 || qrRows(link) != nil {
+		t.Fatal("the link's only code is not level L's at version 10")
+	}
+	m, _ := inviteOpen(t, link, 60, 80)
+	if view := plain(m); strings.ContainsAny(view, "▀▄█") || !strings.Contains(view, inviteWhy()) {
+		t.Errorf("a code wider than the terminal is drawn as:\n%s", view)
 	}
 }
 

@@ -80,6 +80,11 @@ func (o *servicesInvite) Keys() []key.Binding {
 }
 
 func (o *servicesInvite) Update(msg tea.Msg) (overlay, tea.Cmd) {
+	// An expired invite's code opens nothing, so it is let go as soon as
+	// any message, a tick among them, finds the invite expired.
+	if !o.lasts() {
+		o.codes = nil
+	}
 	k, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return o, nil
