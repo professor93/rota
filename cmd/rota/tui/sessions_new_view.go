@@ -67,7 +67,7 @@ func (f *sessionsNewForm) row(fd sessionsNewField, w int) (lines []string, keep 
 	case sessionsNewAccount:
 		value, keep = f.accounts(on, vw)
 	case sessionsNewFolder:
-		value = []string{f.text(&f.folder, on, vw, "not set")}
+		value = []string{f.text(&f.folder, on, vw, "the daemon's own")}
 		under = editWrap(th.Muted, f.whose(), vw)
 	case sessionsNewName:
 		value = []string{f.text(&f.name, on, vw, "none")}
@@ -128,6 +128,12 @@ func (f *sessionsNewForm) accounts(on bool, w int) (out []string, chosen int) {
 		}
 		out = append(out, style.Render(sessionsViewFit(say, w)))
 	}
+	if f.gone() {
+		// Still chosen, after the rest: start refuses it.
+		a, _ := f.chosen()
+		chosen = len(out)
+		out = append(out, th.Over.Render(sessionsViewFit("(*) "+f.say(sessionsNewChoice{id: a.ID, acct: a})+" · gone", w)))
+	}
 	return out, chosen
 }
 
@@ -135,7 +141,11 @@ func (f *sessionsNewForm) accounts(on bool, w int) (out []string, chosen int) {
 // spend next; or #N label · provider.
 func (f *sessionsNewForm) say(c sessionsNewChoice) string {
 	if c.id != 0 {
-		return "#" + strconv.Itoa(c.id) + " " + accountsLabel(c.acct) + " · " + clean(c.acct.Provider)
+		s := "#" + strconv.Itoa(c.id) + " " + accountsLabel(c.acct)
+		if p := strings.TrimSpace(clean(c.acct.Provider)); p != "" {
+			s += " · " + p
+		}
+		return s
 	}
 	next := f.e.list.Default
 	if next == 0 {

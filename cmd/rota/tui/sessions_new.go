@@ -86,8 +86,11 @@ type sessionsNewForm struct {
 
 	at      sessionsNewField
 	account int // the one chosen, 0 for the rotation's choice
-	folder  textinput.Model
-	name    textinput.Model
+	// last is the chosen account as it was last listed: what the form
+	// still shows of it once a listing has dropped it.
+	last   wire.Account
+	folder textinput.Model
+	name   textinput.Model
 	// filled is what the folder was last filled with: while it still
 	// reads that, choosing another account fills in that one's.
 	filled           string
@@ -144,11 +147,14 @@ func (f *sessionsNewForm) choices() []sessionsNewChoice {
 	return out
 }
 
-// why is why a cannot be chosen (R17): a dead account, by its state; a
-// codex, grok or kimi account a live held session runs on, by that
-// session; "" for any other.
+// why is why a cannot be chosen (R17): a dead account, by its state and
+// why it died; a codex, grok or kimi account a live held session runs on,
+// by that session; "" for any other.
 func (f *sessionsNewForm) why(a wire.Account) string {
 	if a.Status == rota.StatusReauth {
+		if r := strings.TrimSpace(clean(a.DeadReason)); r != "" {
+			return "dead: " + r
+		}
 		return "dead"
 	}
 	if rota.Flavor(a.Provider) == "claude" {
@@ -162,21 +168,35 @@ func (f *sessionsNewForm) why(a wire.Account) string {
 	return ""
 }
 
-// chosen is the account chosen by id, and whether it is listed.
+// chosen is the account chosen by id, and whether it is listed: one a
+// listing dropped is as it was last listed.
 func (f *sessionsNewForm) chosen() (wire.Account, bool) {
+	if f.account == 0 {
+		return wire.Account{}, false
+	}
 	for _, a := range f.e.list.Accounts {
-		if a.ID == f.account && f.account != 0 {
+		if a.ID == f.account {
 			return a, true
 		}
 	}
-	return wire.Account{}, false
+	if f.last.ID == f.account {
+		return f.last, false
+	}
+	return wire.Account{ID: f.account}, false
+}
+
+// gone says the account chosen is no longer listed.
+func (f *sessionsNewForm) gone() bool {
+	_, ok := f.chosen()
+	return f.account != 0 && !ok
 }
 
 // claudeByID says a claude account is chosen by its id: the only choice a
-// worktree is offered for.
+// worktree is offered for. One a listing dropped keeps what it was offered,
+// so nothing the person set changes under them; start refuses it.
 func (f *sessionsNewForm) claudeByID() bool {
-	a, ok := f.chosen()
-	return ok && rota.Flavor(a.Provider) == "claude"
+	a, _ := f.chosen()
+	return f.account != 0 && rota.Flavor(a.Provider) == "claude"
 }
 
 // remoteShown says Remote Control is offered: where it may be asked for
@@ -222,18 +242,29 @@ func (f *sessionsNewForm) move(d int) {
 }
 
 // pick chooses the next account d places on that can be chosen, stopping
-// at either end, and fills in its folder.
+// at either end, and fills in its folder. From an account no longer
+// listed, ← chooses the rotation's choice and → the first after it.
 func (f *sessionsNewForm) pick(d int) {
 	cs := f.choices()
 	i := slices.IndexFunc(cs, func(c sessionsNewChoice) bool { return c.id == f.account })
-	for j := i + d; i >= 0 && j >= 0 && j < len(cs); j += d {
-		if cs[j].why == "" {
-			f.account = cs[j].id
-			f.err = ""
-			f.refill()
+	if i < 0 {
+		i = 0
+		if d < 0 {
+			f.choose(cs[0])
 			return
 		}
 	}
+	for j := i + d; j >= 0 && j < len(cs); j += d {
+		if cs[j].why == "" {
+			f.choose(cs[j])
+			return
+		}
+	}
+}
+
+func (f *sessionsNewForm) choose(c sessionsNewChoice) {
+	f.account, f.last, f.err = c.id, c.acct, ""
+	f.refill()
 }
 
 // home is the folder the choice starts in when none is typed: the chosen
@@ -258,21 +289,32 @@ func (f *sessionsNewForm) refill() {
 	if f.folder.Value() != f.filled {
 		return
 	}
-	f.filled = f.home()
-	f.folder.SetValue(f.filled)
+	// The field keeps what its sanitizer leaves, so that is what is
+	// compared next time.
+	f.folder.SetValue(f.home())
 	f.folder.CursorEnd()
+	f.filled = f.folder.Value()
 }
 
-// listed takes a new listing: a chosen account that is gone leaves the
-// rotation's choice chosen, and says so beside Start; the folder follows
-// the choice while it was not typed over; and focus leaves a field that no
-// longer takes it.
+// listed takes a new listing. A chosen account that is gone stays chosen,
+// with every field as it was, and is said beside Start, which refuses it:
+// nothing starts on an account the person did not choose. Otherwise the
+// folder follows the choice while it was not typed over. Either way focus
+// leaves a field that no longer takes it.
 func (f *sessionsNewForm) listed() {
-	if _, ok := f.chosen(); f.account != 0 && !ok {
-		f.err = editGone(f.account)
-		f.account = 0
+	gone := editGone(f.account)
+	switch a, ok := f.chosen(); {
+	case f.gone():
+		f.err = gone
+	case ok:
+		f.last = a
+		if f.err == gone {
+			f.err = ""
+		}
+		fallthrough
+	default:
+		f.refill()
 	}
-	f.refill()
 	if !f.can(f.at) {
 		f.move(1)
 	}
@@ -385,7 +427,7 @@ func (f *sessionsNewForm) start() tea.Cmd {
 	}
 	n := NewSession{
 		Account:       f.account,
-		Cwd:           strings.TrimSpace(f.folder.Value()),
+		Cwd:           f.folder.Value(),
 		Label:         strings.TrimSpace(f.name.Value()),
 		Worktree:      f.worktree && f.claudeByID(),
 		RemoteControl: f.remote && f.remoteShown(),
@@ -411,6 +453,10 @@ func (f *sessionsNewForm) done(msg sessionsNewDoneMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		f.err = msg.err.Error()
+		if errors.Is(msg.err, context.DeadlineExceeded) {
+			// The daemon may finish what was cut here.
+			f.err += "; it may have started, and the list shows it if it did"
+		}
 		if said != "" {
 			return toast(levelInfo, "%s", said)
 		}

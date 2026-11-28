@@ -245,6 +245,15 @@ func TestABusyAccountIsGreyedWithItsSession(t *testing.T) {
 	if dead := sessionsNewLine(h, "#14 old@example.com · claude · dead"); dead == "" || !strings.Contains(dead, "\x1b[2m") {
 		t.Errorf("#14 is not greyed as dead: %q", dead)
 	}
+	// No daemon runs no session: #3 is free until a poll lists audit again.
+	run(t, h, sessionsMsg{Err: client.ErrNoDaemon})
+	if l := ansi.Strip(sessionsNewLine(h, "#3 cdx@example.com")); strings.Contains(l, "busy") {
+		t.Errorf("with no daemon #3 is still busy: %q", l)
+	}
+	run(t, h, sessionsMsg{List: sessionsFixture()})
+	if l := ansi.Strip(sessionsNewLine(h, "#3 cdx@example.com")); !strings.Contains(l, "busy: held by session audit") {
+		t.Errorf("audit listed again leaves #3 free: %q", l)
+	}
 	// A claude account shares: refactor runs on #12, which is no reason.
 	if l := ansi.Strip(sessionsNewLine(h, "#12 work@example.com")); strings.Contains(l, "busy") || strings.Contains(l, "\x1b[2m") {
 		t.Errorf("#12 is greyed: %q", l)
