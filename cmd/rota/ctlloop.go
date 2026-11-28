@@ -81,9 +81,10 @@ func (g *ctlLoops) guard(next nethttp.Handler) nethttp.Handler {
 }
 
 // ctlAttachTo is the session r attaches to, when it is an attach: GET
-// /v1/terminals/{id}/ws.
+// /v1/terminals/{id}/ws, or HEAD, which the API's mux routes there too and
+// whose upgrade looks at no method.
 func ctlAttachTo(r *nethttp.Request) (string, bool) {
-	if r.Method != nethttp.MethodGet {
+	if r.Method != nethttp.MethodGet && r.Method != nethttp.MethodHead {
 		return "", false
 	}
 	id, ok := strings.CutPrefix(r.URL.Path, "/v1/terminals/")

@@ -98,6 +98,12 @@ func TestTwoSessionsAttachedIntoEachOtherAreRefused(t *testing.T) {
 		"attaching to a from inside b would feed both their own output without end"; got != want {
 		t.Errorf("the refusal says %q, want %q", got, want)
 	}
+	// HEAD is routed to the attach as GET is, and refused the same.
+	w := httptest.NewRecorder()
+	head := httptest.NewRequest("HEAD", "/v1/terminals/a/ws", nil).WithContext(ctlFrom("b"))
+	if r.h.ServeHTTP(w, head); w.Code != nethttp.StatusConflict {
+		t.Errorf("HEAD of the attach inside b to a was answered %d, want 409", w.Code)
+	}
 	// A longer loop: c shows a, which shows b; inside b, c is refused.
 	leaveCA := r.attach("c", "a")
 	r.refused("b", "c")

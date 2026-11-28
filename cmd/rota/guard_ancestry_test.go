@@ -121,15 +121,15 @@ func TestASetsidChildOfAHeldCLIOnlyWatches(t *testing.T) {
 	}
 	t.Cleanup(stop)
 	cli, ask := underSetsid(t, append(os.Environ(), "ROTA_CTL_SOCK="+holdwire.CtlSock(terminals)), "ROTA_CTL_PROBE=1")
-	if got := ask("go"); got != "400" {
+	if got, _, _ := strings.Cut(ask("go"), " "); got != "400" {
 		t.Fatalf("the probe outside every held session was answered %s, want the route's own 400", got)
 	}
 	release := heldRecord(t, terminals, "00000000000000c8", cli)
-	if got := ask("go"); got != "403" {
+	if got, _, _ := strings.Cut(ask("go"), " "); got != "403" {
 		t.Fatalf("the probe in a session of its own under a held CLI was answered %s, want 403", got)
 	}
 	release()
-	if got := ask("go"); got != "400" {
+	if got, _, _ := strings.Cut(ask("go"), " "); got != "400" {
 		t.Fatalf("the probe once the session was over was answered %s, want 400", got)
 	}
 }
