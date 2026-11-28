@@ -320,7 +320,7 @@ func (h *heldTerm) describe(doc map[string]any) {
 	doc["conversation_cwd"] = h.convCwd
 	doc["resumable"] = h.resumable()
 	if h.resuming {
-		doc["state"], doc["resumable"] = "resuming", false
+		doc["state"], doc["resumable"] = string(heldChangeResuming), false
 	}
 	doc["name"] = h.name()
 	doc["status"] = h.status()

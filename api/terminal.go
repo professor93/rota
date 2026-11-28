@@ -2023,8 +2023,7 @@ func termGone(w http.ResponseWriter, ts *termSession) {
 		resuming := h.resuming
 		h.mu.Unlock()
 		if resuming {
-			writeJSON(w, http.StatusConflict, map[string]any{"reason": "moving",
-				"error": "session " + heldChangeName(ts) + " is being resumed; stop it once it has started"})
+			heldChangeBeingResumed(w, heldChangeName(ts))
 			return
 		}
 	}

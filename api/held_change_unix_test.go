@@ -971,10 +971,137 @@ func TestASessionBeingForgottenIsNotResumed(t *testing.T) {
 	status, doc := heldChangePatch(p.harness, id, map[string]any{"resume": true})
 	cancelled := p.api.cancelPending(id, "alice")
 	p.api.heldChangeDone(id)
-	if status != 409 || doc["reason"] != "moving" || doc["error"] != "session "+id+" is being forgotten" {
+	if status != 409 || doc["reason"] != "moving" || doc["error"] != "session gone is being forgotten" {
 		t.Fatalf("a resume during a forget: %d %v", status, doc)
 	}
 	if cancelled {
 		t.Fatal("a forget's mark was taken for a resume on its way")
+	}
+}
+
+/* ------------------------------------------------------------ round 2 --- */
+
+// A session known only from its record, as every session is after a
+// restart or once keepEnded has passed, stays listed while it resumes, as
+// resuming, from the record it was claimed with; a stop is refused until
+// it has started. A resume of it that fails leaves it listed as it was.
+func TestARecordOnlySessionStaysListedWhileItResumes(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "fail")
+	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=1s", "FAKE_HOLDER_FAIL_IF=" + flag})
+	id := heldChangeRecord(t, p, holdwire.Meta{Name: "old", Conversation: heldChangeConv})
+	if p.api.findTerminal(id) != nil {
+		t.Fatal("the session is in memory, so this proves nothing")
+	}
+	answer := heldChangeLater(p.harness, id, map[string]any{"resume": true})
+	heldChangeOnItsWay(t, p, id)
+	wants(t, "GET while it resumes", p.describe(id), map[string]any{"state": "resuming", "resumable": false, "ended": true, "name": "old"})
+	if n := heldChangeListed(p, id); n != 1 {
+		t.Fatalf("listed %d times while it resumes", n)
+	}
+	if resp, raw := p.do("DELETE", "/v1/terminals/"+id, nil); resp.StatusCode != http.StatusConflict ||
+		heldChangeReason(string(raw)) != "moving" || errorOf(string(raw)) != "session old is being resumed; stop it once it has started" {
+		t.Fatalf("DELETE while it resumes: %d %s", resp.StatusCode, raw)
+	}
+	if doc := <-answer; doc["status"] != http.StatusOK || doc["state"] != "live" {
+		t.Fatalf("the resume answered %v", doc)
+	}
+	if n := heldChangeListed(p, id); n != 1 {
+		t.Fatalf("listed %d times once resumed", n)
+	}
+
+	failing := heldChangeRecord(t, p, holdwire.Meta{Name: "fails", Conversation: heldChangeConv2})
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, doc := heldChangePatch(p.harness, failing, map[string]any{"resume": true}); status != http.StatusInternalServerError {
+		t.Fatalf("a holder that fails: %d %v", status, doc)
+	}
+	if n := heldChangeListed(p, failing); n != 1 {
+		t.Fatalf("listed %d times after a failed resume", n)
+	}
+	wants(t, "after a failed resume", p.describe(failing), map[string]any{"state": "ended", "resumable": true})
+}
+
+// A session ended a moment ago stays listed while it resumes even when its
+// listing's time runs out meanwhile; a resume of it that fails leaves it
+// listed as it was, for keepEnded from then, after which it is described
+// from its record.
+func TestKeepEndedWaitsForAResume(t *testing.T) {
+	was := keepEnded
+	keepEnded = time.Second
+	t.Cleanup(func() { keepEnded = was })
+	flag := filepath.Join(t.TempDir(), "fail")
+	p, _ := heldChangeRig(t, []string{"FAKE_HOLDER_SLOW=2500ms", "FAKE_HOLDER_FAIL_IF=" + flag})
+	id := p.start(nil)["id"].(string)
+	old := p.api.findTerminal(id)
+	heldChangeStop(t, p, id)
+	ended := time.Now()
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answer := heldChangeLater(p.harness, id, map[string]any{"resume": true})
+	heldChangeOnItsWay(t, p, id)
+	if p.api.findTerminal(id) != old {
+		t.Fatal("the ended session left memory before its resume was claimed, so this proves nothing")
+	}
+	// Its listing's time runs out while the resume is on its way.
+	time.Sleep(time.Until(ended.Add(1500 * time.Millisecond)))
+	if p.api.findTerminal(id) != old {
+		t.Fatal("the ended session left memory while its resume was on its way")
+	}
+	wants(t, "while it resumes", p.describe(id), map[string]any{"state": "resuming"})
+	if doc := <-answer; doc["status"] != http.StatusInternalServerError {
+		t.Fatalf("the failing resume answered %v", doc)
+	}
+	if p.api.findTerminal(id) != old {
+		t.Fatal("the session is not in memory as it was after the failed resume")
+	}
+	wants(t, "after the failed resume", p.describe(id), map[string]any{"state": "ended", "resumable": true})
+	for deadline := time.Now().Add(5 * time.Second); p.api.findTerminal(id) != nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the session stays in memory for good after a failed resume")
+		}
+	}
+	if n := heldChangeListed(p, id); n != 1 {
+		t.Fatalf("listed %d times from its record", n)
+	}
+}
+
+// A forget lets go of the session last, once its directory is gone: one
+// refused because the session's lock is held elsewhere, and one whose
+// directory cannot be removed, leave the session listed as it was.
+func TestAForgetThatFailsUnlistsNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a directory whatever its mode")
+	}
+	p, _ := heldChangeRig(t, nil)
+	id := p.start(nil)["id"].(string)
+	heldChangeStop(t, p, id)
+	dir := holdwire.Dir(p.terminals(), id)
+	release, err := holdwire.Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, doc := heldChangePatch(p.harness, id, map[string]any{"forget": true})
+	release()
+	if status != 409 || doc["reason"] != "running" {
+		t.Fatalf("forget with the lock held elsewhere: %d %v, want 409 running", status, doc)
+	}
+	if p.api.findTerminal(id) == nil || heldChangeListed(p, id) != 1 {
+		t.Fatal("a refused forget unlisted the session")
+	}
+	stuck := filepath.Join(dir, "stuck")
+	if err := os.MkdirAll(filepath.Join(stuck, "in"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	if status, doc := heldChangePatch(p.harness, id, map[string]any{"forget": true}); status != http.StatusInternalServerError {
+		t.Fatalf("forget of a directory that cannot be removed: %d %v, want 500", status, doc)
+	}
+	if p.api.findTerminal(id) == nil {
+		t.Fatal("a forget that failed unlisted the session")
 	}
 }

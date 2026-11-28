@@ -351,6 +351,10 @@ func (s *Server) everySession() ([]*termSession, []holdwire.Record) {
 	}
 	var records []holdwire.Record
 	for _, r := range scanned {
+		if claimed, on := s.resumingRecords[r.ID]; on && s.terms[r.ID] == nil {
+			records = append(records, claimed) // on its way back
+			continue
+		}
 		if s.describedFrom(&r) {
 			records = append(records, r)
 		}
@@ -370,6 +374,9 @@ func (s *Server) lookup(id string) (*termSession, *holdwire.Record) {
 	defer s.termsMu.Unlock()
 	if ts := s.terms[id]; ts != nil {
 		return ts, nil // taken up while its record was being read
+	}
+	if claimed, on := s.resumingRecords[id]; on {
+		return nil, &claimed // on its way back
 	}
 	if !s.describedFrom(&r) {
 		return nil, nil
@@ -417,6 +424,10 @@ func recordRefusal(r *holdwire.Record) string {
 // pid is still the holder the record names. A stopped one has ended
 // already, and one a DELETE is stopping already is sent nothing more.
 func (s *Server) stopRecord(w http.ResponseWriter, r *http.Request, rec *holdwire.Record) {
+	if rec.State == heldChangeResuming {
+		heldChangeBeingResumed(w, rec.Name())
+		return
+	}
 	if !rec.Running() {
 		fail(w, http.StatusConflict, "terminal "+rec.ID+" has ended")
 		return

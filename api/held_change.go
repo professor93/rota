@@ -407,16 +407,25 @@ func (s *Server) takeStopped(id string) error { return s.heldChangeClaim(id, "",
 // it, so the id never goes missing and nothing it had got to is lost if the
 // resume fails. heldChangeDone lets go of the mark.
 func (s *Server) heldChangeClaim(id, conv string, resume bool) error {
-	var records []holdwire.Record
-	if conv != "" && s.terminals != "" {
-		records = holdwire.Scan(s.terminals)
+	var (
+		records []holdwire.Record
+		claimed holdwire.Record
+	)
+	if s.terminals != "" {
+		if conv != "" {
+			records = holdwire.Scan(s.terminals)
+		}
+		claimed = holdwire.Judge(s.terminals, id)
 	}
 	s.termsMu.Lock()
 	defer s.termsMu.Unlock()
 	ts := s.terms[id]
 	name := func() string {
-		if ts != nil {
+		switch {
+		case ts != nil:
 			return heldChangeName(ts)
+		case claimed.Meta != nil:
+			return claimed.Name()
 		}
 		return id
 	}
@@ -440,7 +449,28 @@ func (s *Server) heldChangeClaim(id, conv string, resume bool) error {
 		h.resuming = true
 		h.mu.Unlock()
 	}
+	// A session known only from its record is described from the record
+	// it was claimed with, as resuming, until heldChangeDone: its directory
+	// is the new holder's from early on, and reads live or half-written.
+	if resume && ts == nil && claimed.Meta != nil {
+		if s.resumingRecords == nil {
+			s.resumingRecords = map[string]holdwire.Record{}
+		}
+		claimed.State = heldChangeResuming
+		s.resumingRecords[id] = claimed
+	}
 	return nil
+}
+
+// heldChangeResuming is the state a session on its way back is described
+// in, in memory and from its record alike.
+const heldChangeResuming holdwire.RecordState = "resuming"
+
+// heldChangeBeingResumed answers a stop of a session on its way back: it is
+// refused until the session has started.
+func heldChangeBeingResumed(w http.ResponseWriter, name string) {
+	writeJSON(w, http.StatusConflict, map[string]any{"reason": "moving",
+		"error": "session " + name + " is being resumed; stop it once it has started"})
 }
 
 // heldChangeBack is ts's holder, when ts is a held session.
@@ -460,6 +490,7 @@ func (s *Server) heldChangeDone(id string) {
 	s.termsMu.Lock()
 	delete(s.pending, id)
 	delete(s.cancelled, id)
+	delete(s.resumingRecords, id)
 	ts := s.terms[id]
 	keep := keepEnded
 	s.termsMu.Unlock()

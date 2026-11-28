@@ -251,14 +251,18 @@ type Server struct {
 	// creds what their credentials were then, for the sessions it takes up.
 	// cancelled are the stopped sessions on their way back (takeStopped)
 	// that a stop cancelled meanwhile, by who stopped each (cancelPending).
+	// resumingRecords are the ones on their way back that were known only
+	// from their records, each record as it was claimed (heldChangeClaim),
+	// which describes them until their next life is listed.
 	// All of these are termsMu's.
-	pending   map[string]bool
-	cancelled map[string]string
-	unlinked  map[string]bool
-	signalled map[string]bool
-	labels    map[int]string
-	creds     map[int]accountCred
-	stopping  bool
+	pending         map[string]bool
+	cancelled       map[string]string
+	resumingRecords map[string]holdwire.Record
+	unlinked        map[string]bool
+	signalled       map[string]bool
+	labels          map[int]string
+	creds           map[int]accountCred
+	stopping        bool
 	// share is the socket a terminal somebody is sitting at is offered
 	// over, or nil where the file said not to hold one.
 	share *shareSocket
