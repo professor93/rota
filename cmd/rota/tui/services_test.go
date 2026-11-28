@@ -985,7 +985,7 @@ func TestServicesReadsNeverMultiply(t *testing.T) {
 }
 
 // TestServicesInBothEastAsianModes runs the tests that hold the tab to its
-// size again in the mode this run is not in, as the Accounts tab's do: so
+// size again where ambiguous characters are wide, as the Accounts tab's do: so
 // the sections, the ladder and the invite fit where ambiguous characters
 // (●, ○, ·, …) are drawn wide as well as narrow.
 func TestServicesInBothEastAsianModes(t *testing.T) {
@@ -998,10 +998,7 @@ func TestServicesInBothEastAsianModes(t *testing.T) {
 	}
 	tests := "^(TestTextModeIsTheOneAsked|TestTheServicesAtThreeSizes|TestTheSelectedSinkIsAlwaysOnScreen|" +
 		"TestAnInviteIsShownAndCopied|TestTheInviteShowsItsCodeWhereItFits|TestALongHostIsDrawnAtLevelL)$"
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "RUNEWIDTH_EASTASIAN=") && !strings.HasPrefix(kv, textModeVar+"=") && !strings.HasPrefix(kv, "PATH=") {
@@ -1009,9 +1006,7 @@ func TestServicesInBothEastAsianModes(t *testing.T) {
 		}
 	}
 	env = append(env, textModeVar+"="+mode, "PATH="+os.Getenv("PATH"))
-	if mode == "wide" {
-		env = append(env, "RUNEWIDTH_EASTASIAN=1")
-	}
+	env = append(env, "RUNEWIDTH_EASTASIAN=1")
 	cmd := exec.Command(exe, "-test.run", tests, "-test.count=1", "-test.v", "-test.timeout=10m")
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()

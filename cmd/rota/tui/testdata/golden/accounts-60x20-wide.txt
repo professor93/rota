@@ -1,4 +1,4 @@
-#   account       5h               reset     state
+pos account       5h               reset     state
 1   work@examp…  [#####-|-]  62%  1h 3m     ok
 2   home@examp…  [#-------]  12%  4h 10m    ok
 3   cdx@exampl…  [########]  95%  2h 0m     dead

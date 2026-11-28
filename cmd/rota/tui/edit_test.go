@@ -505,6 +505,9 @@ func TestClearAsksFirstAndSendsTheFour(t *testing.T) {
 	if after := editAfterChange(b); !slices.Contains(after, "Accounts(none)") {
 		t.Errorf("after clearing the backend was asked %q", after)
 	}
+	if got := plain(m); !strings.Contains(got, "cleared the settings of #1 work@example.com") {
+		t.Errorf("no toast says the settings were cleared:\n%s", got)
+	}
 
 	// The confirm opens as enter's Update returns: a y typed straight after
 	// reaches it, not the form under it.

@@ -634,14 +634,13 @@ func TestTextTimeLeftCountsUp(t *testing.T) {
 }
 
 // textModeVar names the mode a child run of TestTextBothEastAsianModes was
-// started in: "narrow" or "wide".
+// started in: "wide", ambiguous characters two columns.
 const textModeVar = "ROTA_TUI_TEXT_MODE"
 
 // TestTextBothEastAsianModes runs the width tests again in a test binary of
-// their own, in the mode this run is not: with RUNEWIDTH_EASTASIAN=1, the
-// supported setting for a terminal that draws ambiguous characters wide, or
-// without it. x/ansi reads the variable as the binary starts, so only a new
-// process changes the measure, and this run covers its own mode. The child
+// their own, with RUNEWIDTH_EASTASIAN=1, the supported setting for a
+// terminal that draws ambiguous characters wide. x/ansi reads the variable as the binary starts, so only a new
+// process changes the measure; this run is narrow (mainNarrow). The child
 // is this binary, started by its own path, with PATH still the empty
 // directory TestMain made, so it finds no CLI.
 func TestTextBothEastAsianModes(t *testing.T) {
@@ -653,12 +652,7 @@ func TestTextBothEastAsianModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := "^(TestTextModeIsTheOneAsked|TestTextRandomLabelsMeasureOneWay|TestFitCountsColumnsNotBytes|TestTheBarTicksAtTheThreshold|TestCleanDropsControlsAndKeys|TestTextRealWordsComeBack|TestTextWrapKeepsEveryLineInItsWidth|TestTextEveryCharacterMeasuresOneWayAfterClean)$"
-	// This run measures in one mode already; the child measures in the
-	// other.
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	{
 		var env []string
 		for _, kv := range os.Environ() {
@@ -667,9 +661,7 @@ func TestTextBothEastAsianModes(t *testing.T) {
 			}
 		}
 		env = append(env, textModeVar+"="+mode, "PATH="+os.Getenv("PATH"))
-		if mode == "wide" {
-			env = append(env, "RUNEWIDTH_EASTASIAN=1")
-		}
+		env = append(env, "RUNEWIDTH_EASTASIAN=1")
 		cmd := exec.Command(exe, "-test.run", tests, "-test.count=1", "-test.v", "-test.timeout=20m")
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
@@ -688,13 +680,9 @@ func TestTextModeIsTheOneAsked(t *testing.T) {
 	switch os.Getenv(textModeVar) {
 	case "":
 		t.Skip("run by TestTextBothEastAsianModes")
-	case "wide":
+	default:
 		if !textEastAsian() {
 			t.Fatal("asked for ambiguous characters wide, and … is one column")
-		}
-	default:
-		if textEastAsian() {
-			t.Fatal("asked for ambiguous characters narrow, and … is two columns")
 		}
 	}
 }

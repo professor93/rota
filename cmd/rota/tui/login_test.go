@@ -471,7 +471,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 			t.Errorf("the second approval does not name the account just added, or keeps the first code:\n%s", plain(m))
 		}
 		_, seen = run(t, m, tea.PasteMsg{Content: "LONG14"})
-		loginToasted(t, seen, "Long-lived token stored for #14, until 2027-11-10")
+		loginToasted(t, seen, "Long-lived token stored for #14 account-14, until 2027-11-10")
 		if slices.ContainsFunc(loginToasts(seen), func(s string) bool { return strings.Contains(s, "went on") }) || loginOf(m) != nil {
 			t.Errorf("toasts %q, flow open %v", loginToasts(seen), loginOf(m) != nil)
 		}
@@ -479,7 +479,7 @@ func TestALongTokenThatWentElsewhereIsSaid(t *testing.T) {
 		loginPress(t, m, "n", "enter", "down", "enter")
 		run(t, m, tea.PasteMsg{Content: "GOOD"})
 		_, seen = run(t, m, tea.PasteMsg{Content: "LONG13"})
-		loginToasted(t, seen, "the long token went on #13, which approved it")
+		loginToasted(t, seen, "the long token went on #13 account-13, which approved it")
 
 		// The account is made when the long login cannot begin: the flow
 		// ends saying why, rather than offering to add it again.
@@ -682,7 +682,7 @@ func TestAPasteFillsTheFieldOnceAndShowsNoKey(t *testing.T) {
 		if c := b.named("PasteKey"); len(c) != 1 || c[0].Args[0] != backendHTTPKey || c[0].Args[1] != "work" {
 			t.Fatalf("pasted %v", c)
 		}
-		loginToasted(t, seen, "Added #15")
+		loginToasted(t, seen, "Added #15 account-15")
 		loginToasted(t, seen, "the key was taken unchecked")
 		loginSaw(t, seen, selectMsg{Account: 15})
 	})
@@ -710,7 +710,7 @@ func TestAProviderFailureKeepsTheField(t *testing.T) {
 	if got := loginFinishes(b); !slices.Equal(got, [][2]string{{"abc123", "CODE1"}, {"abc123", "CODE1"}}) {
 		t.Errorf("sent %q", got)
 	}
-	loginToasted(t, seen, "Added #14")
+	loginToasted(t, seen, "Added #14 account-14")
 
 	// A call that never answers is answered for at its deadline, and the
 	// field takes enter again.
@@ -725,7 +725,7 @@ func TestAProviderFailureKeepsTheField(t *testing.T) {
 		return LoginEnd{Account: 15, Provider: "claude", Status: "added"}, nil
 	}
 	_, seen = run(t, m, press("enter")...)
-	loginToasted(t, seen, "Added #15")
+	loginToasted(t, seen, "Added #15 account-15")
 
 	// A begin the server refuses is said under the pick, and enter tries
 	// again.
@@ -986,7 +986,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 		if got := loginFinishes(b); !slices.Equal(got, [][2]string{{"def456", ""}}) {
 			t.Errorf("finished %q", got)
 		}
-		loginToasted(t, seen, "Added #16")
+		loginToasted(t, seen, "Added #16 account-16")
 		loginSaw(t, seen, selectMsg{Account: 16})
 		// The account just registered is read in; the step's own end is
 		// the step's to refresh.
@@ -995,7 +995,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 			t.Errorf("the delegated step was made for %v", made)
 		}
 		_, seen = run(t, m, stepDone{End: LoginEnd{Account: 16, Status: "refreshed"}})
-		loginToasted(t, seen, "Refreshed #16")
+		loginToasted(t, seen, "Refreshed #16 account-16")
 		if slices.Contains(seen, tea.Msg(refreshMsg{How: RefreshStale})) || loginOf(m) != nil {
 			t.Error("the delegated step's end is refreshed twice, or the flow stays open")
 		}
@@ -1015,7 +1015,7 @@ func TestADelegatedAccountGoesToItsStep(t *testing.T) {
 		if got := loginFinishes(b); len(got) != 2 || got[1] != [2]string{"def456", "xai-TESTONLY-key-00000000"} {
 			t.Errorf("finished %q", got)
 		}
-		loginToasted(t, seen, "Added #17")
+		loginToasted(t, seen, "Added #17 account-17")
 	})
 
 	t.Run("a key account of a provider that takes keys", func(t *testing.T) {
@@ -1165,6 +1165,19 @@ func TestTheFlowOverTheRealAPI(t *testing.T) {
 	}
 }
 
+// A login that ends neither adding, refreshing nor updating an account is
+// said as signed in, naming the account as every toast does.
+func TestASignInNamesItsAccount(t *testing.T) {
+	m, _, _ := loginModel(t, loginRows())
+	loginSelect(t, m, 12)
+	loginPress(t, m, "l", "enter")
+	_, seen := run(t, m, stepDone{End: LoginEnd{Account: 12, Provider: "claude"}})
+	loginToasted(t, seen, "Signed in #12 a@x")
+	if loginOf(m) != nil {
+		t.Error("the flow is still open")
+	}
+}
+
 func TestTheFlowAt80x24(t *testing.T) {
 	m, b, _ := loginModel(t, loginRows())
 	b.FinishLoginFn = func(context.Context, string, string) (LoginEnd, error) {
@@ -1183,14 +1196,7 @@ func TestTheFlowAt80x24(t *testing.T) {
 	loginPress(t, m, "esc")
 	screens = append(screens, accountsPlain(loginFlowOf(t, m).View(80, 22)))
 	for _, s := range screens {
-		for i, l := range strings.Split(s, "\n") {
-			if w := textWidth(l); w > 80 {
-				t.Errorf("line %d is %d wide: %q", i, w, l)
-			}
-		}
-		if n := strings.Count(s, "\n"); n > 22 {
-			t.Errorf("%d lines in 22", n)
-		}
+		fits(t, s, 80, 22)
 	}
 	goldenNarrow(t, "login-80x24", strings.Join(screens, "----\n"))
 }
@@ -1310,7 +1316,7 @@ func TestAStepKeepsTheKeysItOffers(t *testing.T) {
 	}
 	// The page answers for itself, as the code step would have.
 	_, seen = run(t, m, stepDone{End: LoginEnd{Account: 14, Provider: "claude", Status: "added"}})
-	loginToasted(t, seen, "Added #14")
+	loginToasted(t, seen, "Added #14 account-14")
 	if code == step(page) || loginOf(m) != nil {
 		t.Error("the flow did not end on the page's answer")
 	}
@@ -1399,7 +1405,7 @@ func TestAnAnswerForAFlowGoneGoesNowhere(t *testing.T) {
 		close(hold)
 		_, seen := await(t, m)
 		if finished {
-			loginToasted(t, seen, "Added #14")
+			loginToasted(t, seen, "Added #14 account-14")
 			continue
 		}
 		run(t, m, ticks.advance(time.Second)...)
@@ -1483,7 +1489,7 @@ func TestAnAnswerAwaitedIsNeverLost(t *testing.T) {
 		}
 		close(hold)
 		_, seen = await(t, m)
-		loginToasted(t, seen, "Added #14")
+		loginToasted(t, seen, "Added #14 account-14")
 		loginSaw(t, seen, selectMsg{Account: 14})
 		if loginOf(m) != nil {
 			t.Error("the flow is still open after its answer")
@@ -1542,7 +1548,7 @@ func TestAnAnswerAwaitedIsNeverLost(t *testing.T) {
 		}
 		close(hold)
 		_, seen := await(t, m)
-		loginToasted(t, seen, "Added #14")
+		loginToasted(t, seen, "Added #14 account-14")
 		if m.aside != nil || loginOf(m) != nil {
 			t.Error("the flow is still kept after its answer")
 		}
@@ -1595,7 +1601,7 @@ func TestASignInByItselfIsNotCancelledUnsaid(t *testing.T) {
 	}
 	close(hold)
 	_, seen := await(t, m)
-	loginToasted(t, seen, "Added #16")
+	loginToasted(t, seen, "Added #16 account-16")
 	if !slices.Equal(made, []int{16}) {
 		t.Errorf("the delegated step was made for %v", made)
 	}

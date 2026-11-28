@@ -138,8 +138,8 @@ func accountsGolden(w, h int) string {
 	return name
 }
 
-// TestAccountsInBothEastAsianModes runs the Accounts tests again in the
-// mode this run is not in, as TestTextBothEastAsianModes does for the text:
+// TestAccountsInBothEastAsianModes runs the Accounts tests again where
+// ambiguous characters are wide, as TestTextBothEastAsianModes does for the text:
 // so the table, the rule and the goldens hold where ambiguous characters
 // are drawn wide as well as narrow.
 func TestAccountsInBothEastAsianModes(t *testing.T) {
@@ -156,10 +156,7 @@ func TestAccountsInBothEastAsianModes(t *testing.T) {
 		"TestAClickSelectsARowAndTheWheelScrolls|TestAccountsUpdateDoesNoIO|TestAccountsRingsTheBellAfterTheFirstListing|" +
 		"TestAccountsEmptyListingSaysHowToAdd|TestAccountsStateSaysWhy|TestAccountsStateIsNeverCut|" +
 		"TestAccountsSaysWhyTheAccountsCannotBeRead|TestAccountsTheSameOverlayOpensOnce|TestAccountsALabelFromAUUIDIsCutAsItIsDrawn)$"
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "RUNEWIDTH_EASTASIAN=") && !strings.HasPrefix(kv, textModeVar+"=") && !strings.HasPrefix(kv, "PATH=") {
@@ -169,9 +166,7 @@ func TestAccountsInBothEastAsianModes(t *testing.T) {
 	// The child is started by its own path, and PATH is the empty directory
 	// TestMain made.
 	env = append(env, textModeVar+"="+mode, "PATH="+os.Getenv("PATH"))
-	if mode == "wide" {
-		env = append(env, "RUNEWIDTH_EASTASIAN=1")
-	}
+	env = append(env, "RUNEWIDTH_EASTASIAN=1")
 	cmd := exec.Command(exe, "-test.run", tests, "-test.count=1", "-test.v", "-test.timeout=10m")
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
@@ -262,7 +257,9 @@ func TestALabelNeverEscapesItsCell(t *testing.T) {
 
 // accountsColumns checks that every column of the table starts where the
 // layout says, on the header and on every row, by both measures, with the
-// gap before it blank, and that each row's account cell is its label.
+// gap before it blank (on the header, a space of it at least: a title wider
+// than its column, pos, takes the rest), and that each row's account cell
+// is its label.
 func accountsColumns(t *testing.T, cols []col, lines, labels []string) {
 	t.Helper()
 	for r, line := range lines {
@@ -278,7 +275,7 @@ func accountsColumns(t *testing.T, cols []col, lines, labels []string) {
 			if wc, gr := accountsWidths(head); wc != at || gr != at {
 				t.Errorf("line %d: column %s starts at %d rune by rune and %d by graphemes, not %d", r, c.Key, wc, gr, at)
 			}
-			if at > 0 && !strings.HasSuffix(head, "  ") {
+			if gap := strings.Repeat(" ", min(r+1, ladderGap)); at > 0 && !strings.HasSuffix(head, gap) {
 				t.Errorf("line %d: no gap before column %s: %q", r, c.Key, head)
 			}
 			cell, _, _ := accountsCut(rest, c.W)

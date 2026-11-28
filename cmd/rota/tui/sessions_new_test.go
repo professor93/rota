@@ -419,11 +419,7 @@ func TestAResizeKeepsTheForm(t *testing.T) {
 func TestTheFormAt80x24(t *testing.T) {
 	m, _ := sessionsNewShell(t, Defaults{Cwd: "/home/me", Host: "devbox", RemoteControl: true})
 	run(t, m, press("right")...)
-	for i, l := range strings.Split(m.View().Content, "\n") {
-		if n := textWidth(ansi.Strip(l)); n > 80 {
-			t.Errorf("line %d is %d wide: %q", i, n, ansi.Strip(l))
-		}
-	}
+	fits(t, m.View().Content, 80, 24)
 	for h := 1; h <= 24; h++ {
 		f := m.stack[0]
 		if n := strings.Count(f.View(80, h), "\n") + 1; n > h {

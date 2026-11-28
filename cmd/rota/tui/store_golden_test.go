@@ -221,6 +221,7 @@ func TestStoreGoldenStyledAccounts(t *testing.T) {
 	for _, d := range depths {
 		t.Run(d.name, func(t *testing.T) {
 			m, _ := storeGoldenModel(t, accountsNow, 80, 24, d.with)
+			fits(t, m.View().Content, 80, 24)
 			var b bytes.Buffer
 			w := &colorprofile.Writer{Forward: &b, Profile: m.e.th.Profile}
 			if _, err := w.WriteString(m.View().Content); err != nil {

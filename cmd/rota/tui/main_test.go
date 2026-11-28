@@ -111,8 +111,9 @@ func mainNarrow() {
 }
 
 // textChild runs the tests matching pattern again in a child of this
-// binary in mode, "wide" (RUNEWIDTH_EASTASIAN=1) or "narrow", with extra
-// beside its environment, and returns what it wrote. The child is started
+// binary in mode, "wide" (RUNEWIDTH_EASTASIAN=1), or "" for a run that
+// mainNarrow pins as it would any other, with extra beside its
+// environment, and returns what it wrote. The child is started
 // by its own path, with PATH still the empty directory TestMain made, so it
 // finds no CLI.
 func textChild(t *testing.T, mode, pattern string, extra ...string) string {

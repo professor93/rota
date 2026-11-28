@@ -806,8 +806,8 @@ func TestChromeCutsEndOnALetter(t *testing.T) {
 	}
 }
 
-// TestChromeBothEastAsianModes runs the chrome's width tests again in the
-// mode this run is not, as TestTextBothEastAsianModes does for the text
+// TestChromeBothEastAsianModes runs the chrome's width tests again where
+// ambiguous characters are wide, as TestTextBothEastAsianModes does for the text
 // measure: ●, ○, · and … are ambiguous, two columns where
 // RUNEWIDTH_EASTASIAN=1, and every line must still fit. The golden is
 // drawn narrow and stays out.
@@ -819,10 +819,7 @@ func TestChromeBothEastAsianModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "RUNEWIDTH_EASTASIAN=") && !strings.HasPrefix(kv, textModeVar+"=") {
@@ -830,9 +827,7 @@ func TestChromeBothEastAsianModes(t *testing.T) {
 		}
 	}
 	env = append(env, textModeVar+"="+mode)
-	if mode == "wide" {
-		env = append(env, "RUNEWIDTH_EASTASIAN=1")
-	}
+	env = append(env, "RUNEWIDTH_EASTASIAN=1")
 	cmd := exec.Command(exe, "-test.count=1", "-test.v", "-test.run",
 		"^(TestTextModeIsTheOneAsked|TestTheHeaderSaysWhatRuns|TestToastsStackAndFade|TestChromeHelpTakesTheInput|TestChromeFitsItsWidth|TestChromeCutsEndOnALetter|TestQuitTakesTwoPresses)$")
 	cmd.Env = env

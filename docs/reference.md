@@ -415,7 +415,7 @@ have no flag at all and are set in the file only.
 
 ```
  rota   Accounts  Sessions  Ask  Services                           ○ no daemon
-#   account         5h               7d               reset     state
+pos account         5h               7d               reset     state
 1   work@example.…  ▕█████░│░▏  62%  ▕██░░░░│░▏  21%  1h 3m     ok
 2   home@example.…  ▕█░░░░░░░▏  12%  ▕█░░░░░░░▏   7%  4h 10m    ok
 3   cdx@example.c…  n/a              n/a                        dead: l signs in
@@ -494,15 +494,15 @@ open for 12m: rota login <login-id> <code>*.
 
 #### Accounts
 
-One row per account, in the rotation's order: `#` its place, `-` out of the
-rotation; its id; its name, else its e-mail; its provider; a bar for each of
-the `5h` and `7d` windows; when the window that decides it resets; and its
-`state`. The columns depend on the width alone, so nothing reflows when a
-session starts or a listing changes: a narrower terminal gives up the id
-and the provider first, then narrows the bars and drops the reset's clock,
-then the `7d` bar, as at 60 columns. Below the table is the selected
-account: every window with its bar and its reset, its status with the
-reason it is dead, threshold, place, credential (`login`,
+One row per account, in the rotation's order: `pos` its place, `-` out of
+the rotation; its id; its name, else its e-mail; its provider; a bar for
+each of the `5h` and `7d` windows; when the window that decides it resets;
+and its `state`. The columns depend on the width alone, so nothing
+reflows when a session starts or a listing changes: a narrower terminal
+gives up the id and the provider first, then narrows the bars and drops
+the reset's clock, then the `7d` bar, as at 60 columns. Below the table is
+the selected account: every window with its bar and its reset, its
+status with the reason it is dead, threshold, place, credential (`login`,
 `login and long token` or `API key`), when its login and its long token
 end, when its usage was `checked`, and its folder, config, sessions and
 Remote Control.
@@ -557,11 +557,11 @@ words.
 account with a long-lived token's `forget long token`, and `clear`. `tab`
 and `⇧tab` move between the rows, the hint under each saying what it takes;
 `space` switches a switch; `⏎` saves what was changed in one write, as
-`rota set` does, *saved #1 work@example.com*; and `esc`
-cancels. On the `clear` row `⏎` asks first, then sets back what
-`rota set --clear` does. A value shaped like a key is never taken as a
-directory or sent. An account removed elsewhere while its form is open is
-said, *account 2 is gone (removed elsewhere)*, and `⏎` closes the form.
+`rota set` does, *saved #1 work@example.com*; and `esc` cancels. On the
+`clear` row `⏎` asks first, then sets back what `rota set --clear` does.
+A value shaped like a key is never taken as a directory or sent. An
+account removed elsewhere while its form is open is said, *account 2 is
+gone (removed elsewhere)*, and `⏎` closes the form.
 
 **`d`** asks *Remove claude account 1 (work@example.com)? Its home and
 staged credentials go with it.*, naming the sessions running on it as
@@ -615,12 +615,13 @@ account in itself, in a folder rota gives it.
 `l` signs the selected account in again. A claude login offers short,
 which only this account's approval finishes; long, whose token goes on
 whichever account approves it, and says so when that was another, *the
-long token went on #13 b@example.com, which approved it*; and setup token, a token
-`claude setup-token` printed, pasted for this account. An account on a key
-is asked for its key again. Any other account's login is begun at once,
-bound to it, as `rota login <id>` begins one. An account whose CLI keeps its
-own credentials gets that CLI: `⏎` hands it the terminal, `rota login <id>`;
-over SSH the step says where to run that command, and `c` copies it.
+long token went on #13 b@example.com, which approved it*; and setup token,
+a token `claude setup-token` printed, pasted for this account. An account
+on a key is asked for its key again. Any other account's login is begun at
+once, bound to it, as `rota login <id>` begins one. An account whose CLI
+keeps its own credentials gets that CLI: `⏎` hands it the terminal,
+`rota login <id>`; over SSH the step says where to run that command, and
+`c` copies it.
 
 Once begun, the login's kind picks the step that finishes it. The code step
 says *Open this and approve access as a@x, which is claude account 12; no

@@ -822,8 +822,8 @@ func TestAccountsActTheFieldFitsItsSpace(t *testing.T) {
 	}
 }
 
-// TestAccountsActInBothEastAsianModes runs the field's fit again in the
-// mode this run is not in, as TestAccountsInBothEastAsianModes does.
+// TestAccountsActInBothEastAsianModes runs the field's fit again where
+// ambiguous characters are wide, as TestAccountsInBothEastAsianModes does.
 func TestAccountsActInBothEastAsianModes(t *testing.T) {
 	if os.Getenv(textModeVar) != "" {
 		t.Skip("a child run")
@@ -832,10 +832,7 @@ func TestAccountsActInBothEastAsianModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mode := "wide"
-	if textEastAsian() {
-		mode = "narrow"
-	}
+	const mode = "wide" // this run is narrow (mainNarrow)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "RUNEWIDTH_EASTASIAN=") && !strings.HasPrefix(kv, textModeVar+"=") && !strings.HasPrefix(kv, "PATH=") {
@@ -843,9 +840,7 @@ func TestAccountsActInBothEastAsianModes(t *testing.T) {
 		}
 	}
 	env = append(env, textModeVar+"="+mode, "PATH="+os.Getenv("PATH"))
-	if mode == "wide" {
-		env = append(env, "RUNEWIDTH_EASTASIAN=1")
-	}
+	env = append(env, "RUNEWIDTH_EASTASIAN=1")
 	tests := "^(TestTextModeIsTheOneAsked|TestAccountsActTheFieldFitsItsSpace|TestTheBellRingsOnceAndRearms)$"
 	cmd := exec.Command(exe, "-test.run", tests, "-test.count=1", "-test.v", "-test.timeout=5m")
 	cmd.Env = env

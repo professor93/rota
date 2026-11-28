@@ -494,15 +494,7 @@ func TestTheMovePickerAt80x24(t *testing.T) {
 	for _, name := range []string{"refactor", "docs pass"} {
 		o := sessionsMovePick(t, h, name)
 		view := o.View(80, 24)
-		lines := strings.Split(view, "\n")
-		if len(lines) > 24 {
-			t.Errorf("%s's picker has %d lines in 24", name, len(lines))
-		}
-		for _, l := range lines {
-			if n := textWidth(ansi.Strip(l)); n > 80 {
-				t.Errorf("%q is %d columns in 80", ansi.Strip(l), n)
-			}
-		}
+		fits(t, view, 80, 24)
 		screens = append(screens, sessionsPlain(view))
 		for rows := 1; rows <= 24; rows++ {
 			if n := strings.Count(o.View(80, rows), "\n") + 1; n > rows {

@@ -1,5 +1,5 @@
  [1;94mrota[m   [4;94;4mA[m[4;94;4mc[m[4;94;4mc[m[4;94;4mo[m[4;94;4mu[m[4;94;4mn[m[4;94;4mt[m[4;94;4ms[m  [37mSessions[m  [37mAsk[m  [37mServices[m                           [37m○ no daemon[m
-[37m#   account         5h               7d               reset     state[m
+[37mpos account         5h               7d               reset     state[m
 [7m1   work@example.…[m  ▕[93m█████[m[2m░[m[37m│[m[2m░[m▏ [93m 62%[m  ▕[92m██[m[2m░░░░[m[37m│[m[2m░[m▏ [92m 21%[m  1h 3m     [92mok[m
 2   home@example.…  ▕[92m█[m[2m░░░░░░░[m▏ [92m 12%[m  ▕[92m█[m[2m░░░░░░░[m▏ [92m  7%[m  4h 10m    [92mok[m
 3   cdx@example.c…  [37mn/a[m              [37mn/a[m                        [95mdead: l signs in[m
