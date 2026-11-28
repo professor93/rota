@@ -108,7 +108,7 @@ func (a *accountsTab) move(acct wire.Account, place string) tea.Cmd {
 }
 
 func accountsActMoveTo(e *env, acct wire.Account, place string) tea.Cmd {
-	return accountsActSend(e, Change{Order: &place}, accountsActAnswer{id: acct.ID, place: place, who: accountsActWho(acct)})
+	return accountsActSend(e, Change{Order: &place}, accountsActAnswer{id: acct.ID, place: place, who: accountsName(acct)})
 }
 
 // moved takes a move's answer: the next move waiting is sent, and after
@@ -222,7 +222,7 @@ func accountsActThreshold(a *accountsTab, acct wire.Account, to, by int) tea.Cmd
 		s.ids[acct.ID] = f
 	}
 	f.out, f.sent = true, want
-	return accountsActSetTo(a.e, acct.ID, accountsActWho(acct), want)
+	return accountsActSetTo(a.e, acct.ID, accountsName(acct), want)
 }
 
 func accountsActSetTo(e *env, id int, who string, v int) tea.Cmd {
@@ -316,17 +316,17 @@ func (a *accountsTab) crossed(before, after []wire.Account) tea.Cmd {
 func accountsActBell() tea.Msg { return bellMsg{} }
 
 // accountsActCrossing says that r crossed its threshold, and in which
-// window: claude/a@b crossed its 80% (5h 82%). Percents are floored, as
+// window: #1 a@b crossed its 80% (5h 82%). Percents are floored, as
 // the bars draw them, and the whole is cleaned, the window's name with it.
 func accountsActCrossing(r wire.Account) string {
 	at := strconv.Itoa(int(barsPercent(r.Percent))) + "%"
 	if w, ok := deciding(r); ok {
 		at = w.Name + " " + strconv.Itoa(int(barsPercent(w.Percent))) + "%"
 	}
-	return clean(fmt.Sprintf("%s crossed its %d%% (%s)", accountsActWho(r), barsThreshold(r.Threshold), at))
+	return clean(fmt.Sprintf("%s crossed its %d%% (%s)", accountsName(r), barsThreshold(r.Threshold), at))
 }
 
-// accountsActWho names an account in what the actions say: provider and
+// accountsActWho names an account in the threshold's title: provider and
 // label, as claude/work@example.com, cleaned.
 func accountsActWho(acct wire.Account) string {
 	if p := clean(acct.Provider); strings.TrimSpace(p) != "" {
@@ -406,7 +406,7 @@ func (o *accountsActTyped) Update(msg tea.Msg) (overlay, tea.Cmd) {
 		// An account another terminal removed has no threshold to set.
 		if msg.Err == nil && !slices.ContainsFunc(msg.Listing.Accounts, func(r wire.Account) bool { return r.ID == o.acct.ID }) {
 			o.closed = true
-			return o, toast(levelWarn, "%s", accountsActWho(o.acct)+" is no longer listed; its threshold was not set")
+			return o, toast(levelWarn, "%s", accountsName(o.acct)+" is no longer listed; its threshold was not set")
 		}
 	}
 	return o, nil

@@ -268,7 +268,7 @@ func TestAccountsActMovesGoOneAtATime(t *testing.T) {
 	if got := accountsActChanges(b)[3:]; !slices.Equal(got, []string{"2 order down"}) {
 		t.Errorf("a refused move and three waiting sent %q", got)
 	}
-	if toasts, _ := accountsActSaid(seen); len(toasts) != 1 || toasts[0].Text != "claude/home@example.com could not move down: no" {
+	if toasts, _ := accountsActSaid(seen); len(toasts) != 1 || toasts[0].Text != "#2 home@example.com could not move down: no" {
 		t.Errorf("a refused move said %v", toasts)
 	}
 	f.refuse(nil)
@@ -510,7 +510,7 @@ func TestAccountsActARefusalKeepsWhatWasSet(t *testing.T) {
 	f.refuse(errors.New("no"))
 	close(second)
 	_, seen := await(t, m) // 85 refused
-	if toasts, _ := accountsActSaid(seen); len(toasts) != 1 || toasts[0].Text != "the threshold of claude/work@example.com could not be set to 85%: no" {
+	if toasts, _ := accountsActSaid(seen); len(toasts) != 1 || toasts[0].Text != "the threshold of #1 work@example.com could not be set to 85%: no" {
 		t.Errorf("the refusal said %v", toasts)
 	}
 	if left := accountsActLeft(accountsOf(m)); !slices.Equal(left, []int{1}) {
@@ -775,7 +775,7 @@ func TestTypedThresholdChecksItsValue(t *testing.T) {
 	_, seen = run(t, m, accountsListing(rows...))
 	toasts, _ := accountsActSaid(seen)
 	if !o.Closed() || len(m.stack) != 0 || len(toasts) != 1 ||
-		toasts[0].Text != "claude/work@example.com is no longer listed; its threshold was not set" {
+		toasts[0].Text != "#1 work@example.com is no longer listed; its threshold was not set" {
 		t.Errorf("a listing without the account left the field open %v, said %v", !o.Closed(), toasts)
 	}
 	// A listing that fails, or that still has it, leaves the field open.
@@ -914,7 +914,7 @@ func TestTheBellRingsOnceAndRearms(t *testing.T) {
 			t.Errorf("listings at 70, 85, 90, 70, 85 against 80 rang %v", bells)
 		}
 		for _, i := range []int{1, 4} {
-			want := toastMsg{Text: "claude/a@b crossed its 80% (5h 85%)", Level: levelWarn}
+			want := toastMsg{Text: "#1 a@b crossed its 80% (5h 85%)", Level: levelWarn}
 			if len(toasts[i]) != 1 || toasts[i][0] != want {
 				t.Errorf("listing %d said %v, not %v", i+1, toasts[i], want)
 			}
@@ -940,7 +940,7 @@ func TestTheBellRingsOnceAndRearms(t *testing.T) {
 		if !slices.Equal(bells, []int{0, 1, 0, 0, 1}) {
 			t.Errorf("79.99, 80, 85, 79.5, 99.9 rang %v", bells)
 		}
-		if len(toasts[4]) != 1 || toasts[4][0].Text != "claude/a@b crossed its 80% (5h 99%)" {
+		if len(toasts[4]) != 1 || toasts[4][0].Text != "#1 a@b crossed its 80% (5h 99%)" {
 			t.Errorf("at 99.9 it said %v", toasts[4])
 		}
 	})
@@ -951,7 +951,7 @@ func TestTheBellRingsOnceAndRearms(t *testing.T) {
 		if !slices.Equal(bells, []int{0, 1}) || len(toasts[1]) != 2 {
 			t.Fatalf("two crossings rang %v and said %v", bells, toasts[1])
 		}
-		if toasts[1][0].Text != "claude/a@b crossed its 80% (5h 81%)" || toasts[1][1].Text != "claude/c@d crossed its 50% (5h 60%)" {
+		if toasts[1][0].Text != "#1 a@b crossed its 80% (5h 81%)" || toasts[1][1].Text != "#2 c@d crossed its 50% (5h 60%)" {
 			t.Errorf("two crossings said %v", toasts[1])
 		}
 	})
@@ -996,7 +996,7 @@ func TestTheBellRingsOnceAndRearms(t *testing.T) {
 		for _, s := range toasts[1] {
 			got = append(got, s.Text)
 		}
-		want := []string{"claude/a@b crossed its 80% (7d 82%)", "claude/c@d crossed its 80% (5h 100%)", "e@f crossed its 80% (5h 90%)"}
+		want := []string{"#1 a@b crossed its 80% (7d 82%)", "#2 c@d crossed its 80% (5h 100%)", "#3 e@f crossed its 80% (5h 90%)"}
 		if !slices.Equal(got, want) {
 			t.Errorf("said %q, not %q", got, want)
 		}
@@ -1037,7 +1037,7 @@ func TestARefusedMoveIsAToast(t *testing.T) {
 	f.refuse(&client.Refusal{Status: 400, Reason: "invalid", Message: "\x1b[2Jaccount 1 is out of the rotation;\r\ngive it a place first " + key})
 	lists := len(b.named("Accounts"))
 	_, seen := run(t, m, press("K")...)
-	saidOnce(t, seen, "claude/work@example.com could not move up: account 1 is out of the rotation; give it a place first sk-ant-")
+	saidOnce(t, seen, "#1 work@example.com could not move up: account 1 is out of the rotation; give it a place first sk-ant-")
 	// The listing is read again, as it now is.
 	if got := accountsActListings(b, lists); !slices.Equal(got, []string{"Accounts(none)"}) {
 		t.Errorf("after a refusal the listing was read %q", got)
@@ -1046,7 +1046,7 @@ func TestARefusedMoveIsAToast(t *testing.T) {
 		{"J", "could not move down"}, {"u", "could not go first"}, {"x", "could not leave the rotation"},
 	} {
 		_, seen := run(t, m, press(c.key)...)
-		saidOnce(t, seen, "claude/work@example.com "+c.what+": ")
+		saidOnce(t, seen, "#1 work@example.com "+c.what+": ")
 	}
 
 	// A refused step is said, and the steps pressed while it was out go
@@ -1055,7 +1055,7 @@ func TestARefusedMoveIsAToast(t *testing.T) {
 	run(t, m, press("+", "+", "+")...)
 	close(release)
 	_, seen = await(t, m)
-	saidOnce(t, seen, "the threshold of claude/work@example.com could not be set to 80%: account 1 is out")
+	saidOnce(t, seen, "the threshold of #1 work@example.com could not be set to 80%: account 1 is out")
 	changes := len(accountsActChanges(b))
 	f.refuse(nil)
 	run(t, m, press("+")...)
@@ -1072,12 +1072,12 @@ func TestARefusedMoveIsAToast(t *testing.T) {
 	f.panics = "boom"
 	f.mu.Unlock()
 	_, seen = run(t, m, press("J")...)
-	saidOnce(t, seen, "claude/work@example.com could not move down: the call failed: boom")
+	saidOnce(t, seen, "#1 work@example.com could not move down: the call failed: boom")
 	f.mu.Lock()
 	f.panics, f.rows = "", f.rows[1:]
 	f.mu.Unlock()
 	_, seen = run(t, m, press("-")...)
-	saidOnce(t, seen, "the threshold of claude/work@example.com could not be set to 75%: no account 1")
+	saidOnce(t, seen, "the threshold of #1 work@example.com could not be set to 75%: no account 1")
 }
 
 func TestActUpdateDoesNoIO(t *testing.T) {

@@ -413,7 +413,7 @@ func (f *editForm) saved(msg editSavedMsg) tea.Cmd {
 		if msg.cleared {
 			say = "cleared the settings of "
 		}
-		return tea.Batch(toast(levelInfo, "%s%s", say, editName(f.acct)), editRefresh)
+		return tea.Batch(toast(levelInfo, "%s%s", say, accountsName(f.acct)), editRefresh)
 	case errors.As(msg.err, &no) && no.Status == http.StatusNotFound:
 		f.gone, f.why = true, no.Error()
 		return editRefresh

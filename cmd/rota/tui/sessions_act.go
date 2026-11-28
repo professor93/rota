@@ -285,8 +285,7 @@ func (t *sessionsTab) actResumeConversation(b SessionBackend, c Conversation, ke
 		}
 		acct = wire.Account{ID: c.Account, Name: c.Label}
 	} else if state, spent := sessionsActSpent(acct, t.e.now()); spent {
-		return toast(levelWarn, "#%d %s cannot take it now (%s); m moves it to another account",
-			acct.ID, accountsLabel(acct), state)
+		return toast(levelWarn, "%s cannot take it now (%s); m moves it to another account", accountsName(acct), state)
 	}
 	t.actOut(key)
 	n := NewSession{Account: acct.ID, Resume: c.ID, Cwd: c.Dir, Cols: t.e.width, Rows: t.e.height}

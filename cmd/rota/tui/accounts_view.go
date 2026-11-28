@@ -361,6 +361,28 @@ func accountsLabel(acct wire.Account) string {
 	return "account-" + strconv.Itoa(acct.ID)
 }
 
+// accountsName is how a toast names an account, whichever tab or overlay
+// says it: its id and its label, as Sessions, Ask and the pickers draw it,
+// #1 work@example.com. It is cleaned, as accountsLabel is.
+func accountsName(acct wire.Account) string {
+	return "#" + strconv.Itoa(acct.ID) + " " + accountsLabel(acct)
+}
+
+// accountNamed is accountsName for account id, as the latest listing has
+// it; an account the listing does not hold yet is named by its id and the
+// email given, or its id alone.
+func (e *env) accountNamed(id int, email string) string {
+	for _, a := range e.list.Accounts {
+		if a.ID == id {
+			return accountsName(a)
+		}
+	}
+	if c := clean(email); strings.TrimSpace(c) != "" {
+		return "#" + strconv.Itoa(id) + " " + c
+	}
+	return "#" + strconv.Itoa(id)
+}
+
 // accountsViewPlace is the account's place in the rotation, or "-" when it
 // is out of it: a 0 would read as first.
 func accountsViewPlace(acct wire.Account) string {

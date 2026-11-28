@@ -61,8 +61,8 @@ func (t *sessionsTab) offerMoves(before, after Listing) tea.Cmd {
 		if len(names) == 0 {
 			continue
 		}
-		cmds = append(cmds, toast(levelWarn, "#%d %s is over its %d%%: m moves %s to another account",
-			a.ID, accountsLabel(a), barsThreshold(a.Threshold), strings.Join(names, " or ")))
+		cmds = append(cmds, toast(levelWarn, "%s is over its %d%%: m moves %s to another account",
+			accountsName(a), barsThreshold(a.Threshold), strings.Join(names, " or ")))
 	}
 	return tea.Batch(cmds...)
 }

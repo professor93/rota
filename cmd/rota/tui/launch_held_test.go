@@ -145,7 +145,7 @@ func TestEnterOpensAHeldSessionWhenADaemonRuns(t *testing.T) {
 			}
 			_, seen := run(t, m, tea.BatchMsg{cmd})
 			hand := launchHandedOff(t, seen)
-			if got, want := launchToasts(seen), (toastMsg{Text: "opening a session on account 2…", Level: levelInfo}); len(got) != 1 || got[0] != want {
+			if got, want := launchToasts(seen), (toastMsg{Text: "opening a session on #2 home@example.com…", Level: levelInfo}); len(got) != 1 || got[0] != want {
 				t.Errorf("as it opened the toasts were %+v, want %+v", got, want)
 			}
 			if got := h.calls(); len(got) != 1 || got[0] != (heldAsk{account: 2, cols: 100, rows: 30, resized: true}) {
@@ -203,7 +203,7 @@ func TestABusyAccountNamesItsSession(t *testing.T) {
 			t.Errorf("a refused attach was handed the terminal")
 		}
 	}
-	want := []toastMsg{{Text: "opening a session on account 1…", Level: levelInfo}, {Text: busy, Level: levelErr}}
+	want := []toastMsg{{Text: "opening a session on #1 work@example.com…", Level: levelInfo}, {Text: busy, Level: levelErr}}
 	if got := heldSorted(launchToasts(seen)); !slices.Equal(got, want) {
 		t.Errorf("the toasts are %+v, want %+v", got, want)
 	}
@@ -238,7 +238,7 @@ func TestADaemonGoneRunsTheCLIHere(t *testing.T) {
 	if got := x.runs(); len(got) != 1 || !slices.Equal(got[0], []string{"run", "1"}) {
 		t.Fatalf("Exec was asked for %q, want one run 1", got)
 	}
-	if got := launchToasts(seen); len(got) != 1 || got[0].Text != "opening a session on account 1…" {
+	if got := launchToasts(seen); len(got) != 1 || got[0].Text != "opening a session on #1 work@example.com…" {
 		t.Errorf("the toasts are %+v, want only the opening", got)
 	}
 	if heldWatchers(m) != 0 {
@@ -262,8 +262,8 @@ func TestAnAttachThatGivesNothingSaysSo(t *testing.T) {
 		answer func(int) (Attached, error)
 		want   string
 	}{
-		{"nil", func(int) (Attached, error) { return nil, nil }, "account 1: there was no session to attach to"},
-		{"panic", func(int) (Attached, error) { panic("boom") }, "account 1: the attach failed: boom"},
+		{"nil", func(int) (Attached, error) { return nil, nil }, "#1 work@example.com: there was no session to attach to"},
+		{"panic", func(int) (Attached, error) { panic("boom") }, "#1 work@example.com: the attach failed: boom"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -509,10 +509,10 @@ func TestOpeningASessionSaysSo(t *testing.T) {
 	h := &heldAttach{answer: func(int) (Attached, error) { <-gate; return f, nil }}
 	m, _, _ := heldModel(t, h)
 	_, seen := run(t, m, press("enter", "enter", "enter")...)
-	wait := toastMsg{Text: "the session on account 1 is still opening; ⏎ waits until it is back", Level: levelInfo}
+	wait := toastMsg{Text: "the session on #1 work@example.com is still opening; ⏎ waits until it is back", Level: levelInfo}
 	// The opening toast and the wait come from commands running side by
 	// side: in either order, each once.
-	want := []toastMsg{{Text: "opening a session on account 1…", Level: levelInfo}, wait}
+	want := []toastMsg{{Text: "opening a session on #1 work@example.com…", Level: levelInfo}, wait}
 	if got := heldSorted(launchToasts(seen)); !slices.Equal(got, want) {
 		t.Errorf("⏎⏎⏎ said %+v, want %+v", got, want)
 	}
@@ -520,7 +520,7 @@ func TestOpeningASessionSaysSo(t *testing.T) {
 		t.Errorf("the screen does not say it waits:\n%s", p)
 	}
 	run(t, m, press("q")...)
-	if p := plain(m); !strings.Contains(p, "the session being opened on account 1 ends too") {
+	if p := plain(m); !strings.Contains(p, "the session being opened on #1 work@example.com ends too") {
 		t.Errorf("the quit ask does not name the session being opened:\n%s", p)
 	}
 	close(gate)

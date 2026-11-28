@@ -120,5 +120,5 @@ new@example.com  claude  id 4
 
 
 
-                                                         Added claude account 4
+                                                       Added #4 new@example.com
  ⏎ run  ⇧↑/K move up  ⇧↓/J move down  +/= max usage +5  ? help  q quit

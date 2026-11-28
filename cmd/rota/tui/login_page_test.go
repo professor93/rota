@@ -782,7 +782,7 @@ func TestWhatIsTypedAfterWKeepsTheField(t *testing.T) {
 	f := loginFlowOf(t, m)
 	loginCodeOf(t, f)
 	seen := loginSettle(t, m, press("w")[0], tea.PasteMsg{Content: "ABCDEF123"})
-	loginToasted(t, seen, "Added claude account 14")
+	loginToasted(t, seen, "Added #14")
 	if loginOf(m) != nil {
 		t.Errorf("the flow is still open, showing %T", f.step)
 	}

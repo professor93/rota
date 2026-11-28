@@ -143,11 +143,11 @@ func editLive(live []Live, id int) string {
 // editRemoving removes acct, and says how that went: removed, already gone,
 // or refused in the server's words. The listing is read again at once.
 func editRemoving(e *env, acct wire.Account) tea.Cmd {
-	b, id, name := e.b, acct.ID, editName(acct)
+	b, id, name := e.b, acct.ID, accountsName(acct)
 	failed := func(err error) tea.Msg {
 		var no *client.Refusal
 		if errors.As(err, &no) && no.Status == http.StatusNotFound {
-			return tea.BatchMsg{toast(levelWarn, "%s", editGone(id)), editRefresh}
+			return tea.BatchMsg{toast(levelWarn, "%s is gone (removed elsewhere)", name), editRefresh}
 		}
 		return toastMsg{Text: name + " was not removed: " + err.Error(), Level: levelErr}
 	}

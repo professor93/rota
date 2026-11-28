@@ -493,24 +493,25 @@ func (f *loginFlow) done(end LoginEnd) tea.Cmd {
 	if p == "" {
 		p = clean(f.provider)
 	}
+	name := f.e.accountNamed(n, end.Email)
 	cmds := []tea.Cmd{func() tea.Msg { return selectMsg{Account: n} }}
 	if !f.delegating {
 		cmds = append(cmds, func() tea.Msg { return refreshMsg{How: RefreshStale} })
 	}
 	switch end.Status {
 	case "long":
-		cmds = append(cmds, toast(levelInfo, "Long-lived token stored for #%d, until %s", n, f.date(end.LongUntil)))
+		cmds = append(cmds, toast(levelInfo, "Long-lived token stored for %s, until %s", name, f.date(end.LongUntil)))
 		if f.longFor != 0 && n != f.longFor {
-			cmds = append(cmds, toast(levelWarn, "the long token went on account %d, which approved it", n))
+			cmds = append(cmds, toast(levelWarn, "the long token went on %s, which approved it", name))
 		}
 	case "added":
-		cmds = append(cmds, toast(levelInfo, "Added %s account %d", p, n))
+		cmds = append(cmds, toast(levelInfo, "Added %s", name))
 	case "refreshed":
-		cmds = append(cmds, toast(levelInfo, "Refreshed %s account %d", p, n))
+		cmds = append(cmds, toast(levelInfo, "Refreshed %s", name))
 	case "updated":
-		cmds = append(cmds, toast(levelInfo, "Updated %s account %d", p, n))
+		cmds = append(cmds, toast(levelInfo, "Updated %s", name))
 	default:
-		cmds = append(cmds, toast(levelInfo, "Signed in %s account %d", p, n))
+		cmds = append(cmds, toast(levelInfo, "Signed in %s", name))
 	}
 	if end.Warning != "" {
 		cmds = append(cmds, toast(levelWarn, "%s", end.Warning))

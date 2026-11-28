@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"charm.land/bubbles/v2/key"
@@ -85,9 +84,10 @@ type accountsTab struct {
 	// on any account, is not taken until then, so two read together open
 	// one session or run one CLI; the first such ⏎ is told so (waitSaid).
 	// opening is the account a held session is being opened on, 0 for a
-	// run here, which quitting meanwhile ends (Busy).
+	// run here, which quitting meanwhile ends (Busy); openingName names it.
 	launching, waitSaid bool
 	opening, launchID   int
+	openingName         string
 }
 
 func newAccounts(e *env) tab {
@@ -111,7 +111,7 @@ func (a *accountsTab) Typing() bool  { return false }
 // as soon as it is made, so nobody is left a session they never saw.
 func (a *accountsTab) Busy() string {
 	if a.opening != 0 {
-		return fmt.Sprintf("the session being opened on account %d", a.opening)
+		return "the session being opened on " + a.openingName
 	}
 	return ""
 }
@@ -122,7 +122,7 @@ func (a *accountsTab) Update(msg tea.Msg) (tab, tea.Cmd) {
 	case accountsActAnswer:
 		return a, a.answered(msg)
 	case launchedMsg:
-		a.launching, a.waitSaid, a.opening, a.launchID = false, false, 0, 0
+		a.launching, a.waitSaid, a.opening, a.openingName, a.launchID = false, false, 0, "", 0
 	case listingMsg:
 		if msg.Err == nil {
 			return a, a.listed(msg.Listing.Accounts)

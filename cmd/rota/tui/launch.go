@@ -39,7 +39,7 @@ func launchDone(cmds ...tea.Cmd) tea.Msg {
 func (a *accountsTab) launch(acct wire.Account) tea.Cmd {
 	switch {
 	case acct.Status == rota.StatusReauth:
-		return toast(levelWarn, "account %d is dead: l signs it in again", acct.ID)
+		return toast(levelWarn, "%s is dead: l signs it in again", accountsName(acct))
 	case a.e.o.Attach != nil && (a.e.daemon.Running || a.e.o.Remote):
 		return a.launchHeld(acct)
 	}
@@ -57,18 +57,18 @@ func (a *accountsTab) launch(acct wire.Account) tea.Cmd {
 // over SSH every later one while the attach holds the terminal. It is let
 // go of once the attach has ended, or never began.
 func (a *accountsTab) launchHeld(acct wire.Account) tea.Cmd {
-	open, ctx, start, id := a.e.o.Attach, a.e.ctx, a.e.o.Exec, acct.ID
+	open, ctx, start, id, name := a.e.o.Attach, a.e.ctx, a.e.o.Exec, acct.ID, accountsName(acct)
 	size, resized, release := a.e.window()
-	a.launching, a.opening, a.launchID = true, id, id
+	a.launching, a.opening, a.openingName, a.launchID = true, id, name, id
 	// The daemon may take a while to start the session: say it is under
 	// way, since ⏎ is not taken again meanwhile.
-	said := toast(levelInfo, "opening a session on account %d…", id)
+	said := toast(levelInfo, "opening a session on %s…", name)
 	return tea.Batch(said, func() tea.Msg {
 		x, failed, err := launchOpen(func() (Attached, error) { return open(ctx, id, size, resized) })
 		switch {
 		case failed != nil:
 			release()
-			return launchDone(toast(levelErr, "account %d: the attach failed: %v", id, failed))
+			return launchDone(toast(levelErr, "%s: the attach failed: %v", name, failed))
 		case errors.Is(err, ErrNoDaemon) && start != nil:
 			release()
 			return runHere(start, id)
@@ -77,7 +77,7 @@ func (a *accountsTab) launchHeld(acct wire.Account) tea.Cmd {
 			return launchDone(toast(levelErr, "%v", err))
 		case x == nil:
 			release()
-			return launchDone(toast(levelErr, "account %d: there was no session to attach to", id))
+			return launchDone(toast(levelErr, "%s: there was no session to attach to", name))
 		}
 		return handOffMsg{Cmd: x, Done: func(err error) tea.Msg {
 			release()
@@ -94,7 +94,7 @@ func (a *accountsTab) launchWaits() tea.Cmd {
 	}
 	a.waitSaid = true
 	if a.opening != 0 {
-		return toast(levelInfo, "the session on account %d is still opening; ⏎ waits until it is back", a.opening)
+		return toast(levelInfo, "the session on %s is still opening; ⏎ waits until it is back", a.openingName)
 	}
 	return toast(levelInfo, "rota run %d is starting; ⏎ waits until it is back", a.launchID)
 }

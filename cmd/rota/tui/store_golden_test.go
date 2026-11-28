@@ -164,7 +164,7 @@ func TestStoreGoldenTheFlowAt80x24(t *testing.T) {
 	loginSettle(t, m, tea.PasteMsg{Content: "WRONG-CODE"})
 	shot()
 	seen := loginSettle(t, m, tea.PasteMsg{Content: "GOOD-CODE"})
-	loginToasted(t, seen, "Added claude account 4")
+	loginToasted(t, seen, "Added #4 new@example.com")
 	if loginOf(m) != nil || accountsOf(m).sel != 4 {
 		t.Fatalf("the flow is still open, or account 4 is not selected:\n%s", plain(m))
 	}

@@ -385,7 +385,7 @@ func TestADeadAccountIsNotRun(t *testing.T) {
 			t.Errorf("a dead account was handed the terminal")
 		}
 	}
-	want := toastMsg{Text: "account 3 is dead: l signs it in again", Level: levelWarn}
+	want := toastMsg{Text: "#3 cdx@example.com is dead: l signs it in again", Level: levelWarn}
 	if got := launchToasts(seen); len(got) != 1 || got[0] != want {
 		t.Errorf("the toasts are %+v, want %+v", got, want)
 	}
