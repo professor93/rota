@@ -399,7 +399,14 @@ func (f *fake) serve(c net.Conn) {
 	w := holdwire.WelcomeMsg{Major: major, Features: []string{holdwire.FeatScreen, holdwire.FeatState, holdwire.FeatSend, holdwire.FeatStop},
 		Version: "fake", Oldest: f.ring.Oldest(), End: f.ring.End(), Cols: f.cols, Rows: f.rows}
 	f.mu.Unlock()
-	if conn.SendJSON(holdwire.Welcome, w) != nil || f.attnLinkState(conn) != nil {
+	err := conn.SendJSON(holdwire.Welcome, w)
+	if err == nil {
+		err = f.attnLinkState(conn)
+	}
+	if err != nil {
+		if daemonClosed(err) {
+			f.logf("the daemon closed a link")
+		}
 		return
 	}
 	conn.Clear()
@@ -407,13 +414,23 @@ func (f *fake) serve(c net.Conn) {
 	for {
 		kind, payload, err := conn.Read()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if daemonClosed(err) {
 				f.logf("the daemon closed a link")
 			}
 			return
 		}
 		f.frame(conn, c, kind, payload)
 	}
+}
+
+// daemonClosed is err saying the daemon's end of a link closed. A read
+// sees io.EOF on macOS, but on Linux a unix stream socket closed with
+// frames still unread in its queue (the State sent after the Welcome, say)
+// resets its peer, so the read sees ECONNRESET; a write after the close
+// sees EPIPE, or ECONNRESET once the reset came. The real holder takes any
+// read error as the link ending.
+func daemonClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 // unlink is a link gone from under this fake: whatever it was told to
