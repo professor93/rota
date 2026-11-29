@@ -650,6 +650,25 @@ func TestAnOlderSealedItemGoesFromInFrontOfANewerFile(t *testing.T) {
 		t.Fatal("the file is as it was")
 	}
 
+	// Once the account's token has expired, nothing refreshes it there: the
+	// launch is refused, naming what lets `rota run` start Claude Code for
+	// /login rather than the run that was just refused.
+	a.Token.ExpiresAt = later(-time.Hour)
+	expired := storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000")
+	writeFile(t, filepath.Join(home, ".credentials.json"), expired)
+	*words = nil
+	_, err := launchEnv(t, s, a)
+	if !errors.Is(err, rota.ErrBusy) || !strings.Contains(err.Error(), "may not be presented now") ||
+		!strings.Contains(err.Error(), "(`rota login --long`) lets `rota run 1` start Claude Code in its home, where /login") ||
+		strings.Contains(err.Error(), "then /login") || len(*words) != 0 {
+		t.Fatalf("refused, with what makes the run go, said once: %v %q", err, *words)
+	}
+	if got := deletes(k); len(got) != 0 || readFile(filepath.Join(home, ".credentials.json")) != expired {
+		t.Fatalf("nothing deleted or written: %v", got)
+	}
+	writeFile(t, filepath.Join(home, ".credentials.json"), file)
+	a.Token.ExpiresAt = later(time.Hour)
+
 	a.Token = rota.Token{Access: "A-new", Refresh: "R-new", ExpiresAt: later(time.Hour), Scopes: []string{"user:inference"}}
 	a.Extra["refresh_token_expires_at"] = "2000000000000" // a sign-in of its own, after the home's grant
 	agree(s, a)
