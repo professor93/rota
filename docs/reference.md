@@ -5206,12 +5206,17 @@ it. The directory is made in the system's temporary directory, named for the
 process that made it, and never under `scratch_dir`, a request's own field
 that another user might be able to write in. It goes when the run ends,
 however it ends, and one a killed rota left is swept by the next run that
-makes one, once it is more than an hour old and nobody holds its lock. A run
-holds a lock on a file in its directory for as long as it lasts, which the
-kernel lets go when the process ends however it ends, so a rota in another
-pid namespace on the same kernel, whose pid this one cannot see, keeps its
-directory; on Windows, which has no such lock here, the pid and the age
-decide. Handed the caller's path, Claude Code would read the file again
+makes one, once it is more than an hour old and nobody holds its lock; a
+process that lasts, `rota serve` above all, sweeps again at most once an
+hour. A run holds a lock on a file in its directory for as long as it lasts,
+which the kernel lets go when the process ends however it ends, so a rota in
+another pid namespace on the same kernel, whose pid this one cannot see, keeps
+its directory; on Windows, which has no such lock here, and where the
+temporary directory's file system takes none (FUSE or CIFS, say), the run goes
+on without one, and the pid and the age decide. So a run under limits that
+carries settings, an MCP config, a system prompt or agents needs a temporary
+directory it can write in (`TMPDIR`); without one it fails with the system's
+error. Handed the caller's path, Claude Code would read the file again
 later, after it could have been rewritten with the keys the vet refuses;
 handed the document on its command line, it would be in the process table
 for every user on the machine to read, and a large one could pass the limit

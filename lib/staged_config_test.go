@@ -295,6 +295,39 @@ func TestAKilledRunsPrivateDirectoryIsSwept(t *testing.T) {
 	}
 }
 
+// A long-lived process sweeps again once its last sweep is an hour old: a run
+// an hour after the first sweeps a directory a run killed since left, and one
+// sooner reads nothing.
+func TestALongLivedProcessSweepsAgainAfterAnHour(t *testing.T) {
+	tmp := resolved(t, t.TempDir())
+	useTempDir(t, tmp)
+	now := time.Now()
+	was := sweptClock
+	sweptClock = func() time.Time { return now }
+	t.Cleanup(func() { sweptClock = was })
+	aRun := func() {
+		t.Helper()
+		var s Spec
+		if _, err := s.privateDir(); err != nil {
+			t.Fatal(err)
+		}
+		s.cleanup()
+	}
+	aRun() // the first, which sweeps
+	left := mkYoung(t, tmp, privateDirPrefix+"2147483000-killed")
+	age(t, left)
+	now = now.Add(privateDirAge - time.Minute)
+	aRun()
+	if _, err := os.Stat(left); err != nil {
+		t.Fatalf("swept again within the hour: %v", err)
+	}
+	now = now.Add(time.Minute)
+	aRun()
+	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a run an hour later left a killed run's directory: %v", err)
+	}
+}
+
 // mkYoung makes a directory called name in tmp, with something in it, as a
 // run's private directory has.
 func mkYoung(t *testing.T, tmp, name string) string {

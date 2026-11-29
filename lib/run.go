@@ -961,7 +961,7 @@ func (s *Spec) privateDir() (string, error) {
 		return s.private, nil
 	}
 	tmp := os.TempDir()
-	if _, done := privateDirsSwept.LoadOrStore(tmp, true); !done {
+	if sweepDue(tmp) {
 		sweepPrivateDirs(tmp, proc.Alive)
 	}
 	dir, err := os.MkdirTemp(tmp, privateDirPrefix+strconv.Itoa(os.Getpid())+"-")
@@ -983,22 +983,51 @@ func (s *Spec) privateDir() (string, error) {
 const privateLockName = ".lock"
 
 // lockDir creates the lock file in a new private directory and takes the
-// lock, which the returned file holds until it is closed.
+// lock, which the returned file holds until it is closed. A file system that
+// takes no lock (a temporary directory on FUSE or CIFS refuses flock with
+// ENOTSUP or ENOLCK) does not stop the run: it goes on without one, and a
+// sweep of its directory goes by the pid and the age, as on Windows.
 func lockDir(dir string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(dir, privateLockName), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if got, err := lockFile(f); !got {
+	if got, err := lockFile(f); !got && err == nil {
 		f.Close()
-		return nil, errors.Join(errors.New("the lock on a new private directory is taken"), err)
+		return nil, errors.New("the lock on a new private directory is taken")
 	}
 	return f, nil
 }
 
-// privateDirsSwept is the temporary directories swept already by this
-// process.
+// privateDirsSwept is when this process last swept each temporary
+// directory, a time.Time by its path.
 var privateDirsSwept sync.Map
+
+// sweptClock is the clock sweepDue reads; a test moves it on.
+var sweptClock = time.Now
+
+// sweepDue reports whether tmp is to be swept now, and notes that it is: the
+// first time this process makes a private directory there, and again once the
+// last sweep is privateDirAge old, so a long-lived process (rota serve) sweeps
+// what runs killed since left, reading the directory at most once an hour.
+func sweepDue(tmp string) bool {
+	now := sweptClock()
+	for {
+		last, ok := privateDirsSwept.Load(tmp)
+		if !ok {
+			if _, loaded := privateDirsSwept.LoadOrStore(tmp, now); !loaded {
+				return true
+			}
+			continue
+		}
+		if now.Sub(last.(time.Time)) < privateDirAge {
+			return false
+		}
+		if privateDirsSwept.CompareAndSwap(tmp, last, now) {
+			return true
+		}
+	}
+}
 
 // sweepPrivateDirs takes away the private directories that processes which
 // have ended left in tmp, a rota killed before its run could clean up: a
@@ -1029,7 +1058,8 @@ func sweepPrivateDirs(tmp string, alive func(int) bool) {
 // sweepUnlocked removes a private directory unless a run still holds the
 // lock on it: the lock is taken first, without waiting, and held while the
 // directory goes. A directory with no lock file in it has no run left to
-// hold one.
+// hold one, and one on a file system that takes no lock goes by the pid and
+// the age its caller has checked, as on Windows.
 func sweepUnlocked(path string) {
 	if !haveDirLock {
 		os.RemoveAll(path)
@@ -1043,7 +1073,7 @@ func sweepUnlocked(path string) {
 		return
 	}
 	defer f.Close()
-	if got, _ := lockFile(f); got {
+	if got, err := lockFile(f); got || err != nil {
 		os.RemoveAll(path)
 	}
 }
