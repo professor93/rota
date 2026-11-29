@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/professor93/rota/cmd/rota/loginpage"
 	"github.com/professor93/rota/internal/claudecode"
 	"github.com/professor93/rota/store"
 )
@@ -80,6 +83,91 @@ func sealedKeychain(t *testing.T) (deletes *int) {
 	}
 	t.Cleanup(claudecode.StandIn)
 	return &n
+}
+
+// `rota login <id> --web` at a terminal over a sealed item asks the sealed
+// question first, so a no wastes nothing, then where the page listens, and
+// each takes its own line: answered as each is asked, or typed ahead at once.
+func TestLoginWebOverASealedItemAsksThenOffersWhere(t *testing.T) {
+	was := pageChoices
+	pageChoices = func() ([]loginpage.Choice, error) {
+		return []loginpage.Choice{
+			{Addr: "127.0.0.1", Iface: "lo", Who: "only this machine"},
+			{Addr: "0.0.0.0", Who: "every interface", Warn: true},
+		}, nil
+	}
+	t.Cleanup(func() { pageChoices = was })
+	waitFor := func(t *testing.T, r *webRun, what string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !strings.Contains(r.err.String(), what) {
+			if time.Now().After(deadline) {
+				t.Fatalf("never asked %q:\n%s\n%s", what, r.out.String(), r.err.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	for _, ahead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ahead=%v", ahead), func(t *testing.T) {
+			home := seedTwoClaude(t)
+			sealedKeychain(t)
+			approvalsByCode(t, known)
+			typed := ""
+			if ahead {
+				typed = "y\n1\n"
+			}
+			w := typing(t, typed)
+			r := webCall(t, "login", "12", "--web")
+			if !ahead {
+				waitFor(t, r, "[y/N] ")
+				if strings.Contains(r.err.String(), "Where should") {
+					t.Fatalf("the menu before the question:\n%s", r.err.String())
+				}
+				if _, err := io.WriteString(w, "y\n"); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, r, "Choice [1]: ")
+				if _, err := io.WriteString(w, "1\n"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			u := r.url(t)
+			if !strings.HasPrefix(u, "http://127.0.0.1:") {
+				t.Fatalf("%s", u)
+			}
+			if code, body := post(t, u, "AS12"); code != http.StatusOK {
+				t.Fatalf("%d %s", code, body)
+			}
+			got := r.wait(t)
+			asked, menu := strings.Index(got.err, "[y/N]"), strings.Index(got.err, "Where should the one-time page listen?")
+			if got.code != 0 || asked < 0 || menu < asked || strings.Count(got.err, "Choice [1]: ") != 1 {
+				t.Fatalf("%d\n%s\n%s", got.code, got.out, got.err)
+			}
+			if a := readAccounts(t, home).Accounts[0]; a.ID != 12 || a.Extra["sealed_agreed"] == "" || a.Extra["sealed_agreed"] != a.Extra["signed_in"] {
+				t.Fatalf("signed in on the word: %+v", a.Extra)
+			}
+		})
+	}
+}
+
+// A no to the sealed question with --web asks nothing more: no menu, and
+// nothing parked.
+func TestLoginWebOverASealedItemNoAsksNoMore(t *testing.T) {
+	was := pageChoices
+	pageChoices = func() ([]loginpage.Choice, error) {
+		return []loginpage.Choice{{Addr: "127.0.0.1", Iface: "lo", Who: "only this machine"}}, nil
+	}
+	t.Cleanup(func() { pageChoices = was })
+	home := seedTwoClaude(t)
+	sealedKeychain(t)
+	typing(t, "n\n1\n")
+	got := webCall(t, "login", "12", "--web").wait(t)
+	if got.code != 1 || !strings.Contains(got.err, "nothing was signed in") || strings.Contains(got.err, "Where should") {
+		t.Fatalf("%d\n%s\n%s", got.code, got.out, got.err)
+	}
+	if p := parked(t, home); p != "" {
+		t.Fatalf("nothing parked: %s", p)
+	}
 }
 
 func pendingFor(t *testing.T, home string) string {

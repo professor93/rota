@@ -82,6 +82,9 @@ func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) 
 		}
 		agreed = s.Home(a) // the word is for this home's item alone
 	}
+	if claudecode.OnlyAsking(ctx) {
+		return nil, claudecode.ErrNotBegun
+	}
 	l, err := rota.Begin(ctx, a.Provider)
 	if err != nil {
 		return nil, err

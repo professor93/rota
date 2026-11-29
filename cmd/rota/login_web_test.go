@@ -308,6 +308,27 @@ func TestLoginWebAsksWhereOnATerminal(t *testing.T) {
 	}
 }
 
+// The menu takes its answer's line and no more: what is typed after it is
+// left for whatever reads next.
+func TestLoginWebMenuLeavesWhatFollows(t *testing.T) {
+	was := pageChoices
+	pageChoices = func() ([]loginpage.Choice, error) {
+		return []loginpage.Choice{
+			{Addr: "127.0.0.1", Iface: "lo", Who: "only this machine"},
+			{Addr: "0.0.0.0", Who: "every interface", Warn: true},
+		}, nil
+	}
+	t.Cleanup(func() { pageChoices = was })
+	typing(t, "2\nnext\n").Close() // and nothing more is typed
+	cl := &cli{in: stdin, out: io.Discard, err: io.Discard}
+	if addr, err := cl.pickAddr(&webAsk{}); err != nil || addr != "0.0.0.0" {
+		t.Fatalf("%q %v", addr, err)
+	}
+	if line, err := readLine(stdin); err != nil || line != "next" {
+		t.Fatalf("what followed: %q %v", line, err)
+	}
+}
+
 func TestLoginWebOffATerminalTakesLoopback(t *testing.T) {
 	home := seedTwoClaude(t)
 	approvalsByCode(t, known)

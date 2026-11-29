@@ -447,24 +447,19 @@ func (c *cli) login(args []string) error {
 	if a := s.Find(id); numeric && a != nil {
 		// --web needs a login rota begins: an account whose own CLI signs
 		// it in has none, and is refused before anything is asked. Its
-		// address is settled before the login begins, except where signIn
-		// refuses anyway: words after the id, or an account on a key.
+		// address is settled as the login begins (beginFor), after the
+		// question a sealed keychain item asks and before anything is
+		// parked; where signIn refuses anyway, words after the id or an
+		// account on a key, nothing is asked.
 		_, delegated := rota.LoginPlanFor(a, s.Home(a))
 		if c.web != nil && delegated {
 			s.Close()
 			return usageErr("account %d signs in through its own CLI, which takes nothing from a page; `rota login %d` runs that CLI's login", id, id)
 		}
-		after, _ := takeYes(rest[1:])
-		begins := len(after) == 0 && !a.APIKey()
 		// The delegated flow runs a vendor CLI a person will sit in front
 		// of, and takes the lock again afterwards, so signIn owns its own
 		// store, whichever kind of account this turns out to be.
 		s.Close()
-		if c.web != nil && begins {
-			if err := c.readyWeb(); err != nil {
-				return err
-			}
-		}
 		return c.signIn(id, rest[1:])
 	}
 	defer s.Close()
@@ -584,34 +579,58 @@ func (c *cli) begin(s *store.Store, provider string, long bool) error {
 // stands, saying how to go ahead. yes is that word given ahead (--yes). The
 // store is let go while the question waits, since every other rota needs it
 // meanwhile, and opened again for the sign-in after a yes.
+//
+// With --web and no address yet, where the page listens is asked after that
+// question, so that a no costs nothing more, and before the login begins, so
+// that nothing is parked while a person reads the menu (readyWeb): the store
+// is asked first only whether it would refuse (claudecode.OnlyAsk), and let go
+// while the menu waits.
 func (c *cli) beginFor(s *store.Store, a *rota.Account, yes bool) error {
-	ctx := claudecode.AskSealed(context.Background())
+	id := a.ID
+	word := claudecode.AskSealed
 	if yes {
-		ctx = claudecode.LetSealedGo(context.Background())
+		word = claudecode.LetSealedGo
 	}
-	l, err := s.BeginLoginFor(ctx, a.ID)
-	if sealed := (*claudecode.SealedError)(nil); errors.As(err, &sealed) {
-		if c.json || !loginTerminal(c.in) || !loginTerminal(c.err) {
-			return fmt.Errorf("%w; at a terminal `rota login %d` asks first, and `rota login %d --yes` goes ahead without asking",
-				err, a.ID, a.ID)
+	var l *rota.Login
+	for {
+		ctx := word(context.Background())
+		menu := c.web != nil && !c.web.ready
+		if menu {
+			ctx = claudecode.OnlyAsk(ctx)
 		}
-		id := a.ID
-		_ = s.Release()
-		if !c.confirm(fmt.Sprintf("%s.\nSign account %d in with rota, and let them go? [y/N] ", sealed, id)) {
-			fmt.Fprintln(c.err, "rota: nothing was signed in, and nothing was changed")
-			return exitCode(1)
+		var err error
+		l, err = s.BeginLoginFor(ctx, id)
+		sealed := (*claudecode.SealedError)(nil)
+		switch {
+		case errors.As(err, &sealed):
+			if c.json || !loginTerminal(c.in) || !loginTerminal(c.err) {
+				return fmt.Errorf("%w; at a terminal `rota login %d` asks first, and `rota login %d --yes` goes ahead without asking",
+					err, id, id)
+			}
+			_ = s.Release()
+			if !c.confirm(fmt.Sprintf("%s.\nSign account %d in with rota, and let them go? [y/N] ", sealed, id)) {
+				fmt.Fprintln(c.err, "rota: nothing was signed in, and nothing was changed")
+				return exitCode(1)
+			}
+			word = claudecode.LetSealedGo
+		case menu && errors.Is(err, claudecode.ErrNotBegun):
+			_ = s.Release()
+			if err := c.readyWeb(); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		}
+		if l != nil {
+			break
 		}
 		if s, err = c.openStore(); err != nil {
 			return err
 		}
-		defer s.Close()
+		defer s.Close() // at most twice: once after the question, once after the menu
 		if a = s.Find(id); a == nil {
 			return fmt.Errorf("%w; see `rota list`", rota.WrapNoAccount(id))
 		}
-		l, err = s.BeginLoginFor(claudecode.LetSealedGo(context.Background()), a.ID)
-	}
-	if err != nil {
-		return err
 	}
 	if c.json {
 		return c.emit(logins.ReplyOf(l, a.ID))

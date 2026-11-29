@@ -12,7 +12,7 @@ type zeroReader struct{}
 func (zeroReader) Read([]byte) (int, error) { return 0, nil }
 
 // confirm reads one line, to its newline or the end of the input, and leaves
-// what follows it for whatever reads next; only its first confirmKept bytes
+// what follows it for whatever reads next; only its first lineKept bytes
 // count, and only y or yes is yes. A reader that gives nothing ends it.
 func TestConfirmReadsOneLineAndNoMore(t *testing.T) {
 	for _, c := range []struct {

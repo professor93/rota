@@ -209,6 +209,27 @@ func SealedWord(ctx context.Context) (ask, yes bool) {
 	return w == sealedAsk, w == sealedYes
 }
 
+type onlyAskKey struct{}
+
+// ErrNotBegun is a sign-in begun on a context from OnlyAsk that would have
+// begun: nothing refused it, and nothing was begun or parked.
+var ErrNotBegun = errors.New("the sign-in was only asked about, and not begun")
+
+// OnlyAsk is ctx with the word that a sign-in begun on it is to stop just
+// before it would begin, once everything that refuses it before it begins
+// (the sealed question above all) has had its say: ErrNotBegun when nothing
+// did. A command that has more to ask a person (where a page listens) asks
+// it after the sealed question, and before anything is parked.
+func OnlyAsk(ctx context.Context) context.Context {
+	return context.WithValue(ctx, onlyAskKey{}, true)
+}
+
+// OnlyAsking reports whether ctx carries OnlyAsk's word.
+func OnlyAsking(ctx context.Context) bool {
+	only, _ := ctx.Value(onlyAskKey{}).(bool)
+	return only
+}
+
 // SealedCost is what writing rota's login into account %d's home costs while
 // its keychain item is sealed, said before anything is written.
 const SealedCost = "Claude Code keeps part of the credential store in account %[1]d's home in a second, sealed keychain item, " +

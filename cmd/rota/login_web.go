@@ -267,9 +267,6 @@ func (c *cli) pickAddr(w *webAsk) (string, error) {
 	}
 	ctx, stop := webInterrupted()
 	defer stop()
-	done := make(chan struct{})
-	defer close(done)
-	lines := typedLines(c.in, done)
 	fmt.Fprintln(c.err, "Where should the one-time page listen?")
 	for i, ch := range choices {
 		line := fmt.Sprintf("  %d) %s  %s", i+1, oneLine(ch.Addr), oneLine(ch.Who))
@@ -280,6 +277,14 @@ func (c *cli) pickAddr(w *webAsk) (string, error) {
 	}
 	for {
 		fmt.Fprint(c.err, "Choice [1]: ")
+		// Each answer is read on its own, a line and no more (readLine), so
+		// that what is typed after it is left for whatever asks next; the
+		// read is waited for beside ^C.
+		lines := make(chan typedLine, 1)
+		go func() {
+			line, err := readLine(c.in)
+			lines <- typedLine{line, err}
+		}()
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(c.err)

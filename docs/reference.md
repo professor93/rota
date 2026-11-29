@@ -1245,12 +1245,14 @@ parses as an IP address, or is `localhost`. So `rota login --web 12` is account
 With no address, at a terminal rota lists this machine's addresses, `127.0.0.1`
 first and `0.0.0.0` last, each saying who can reach it, with any reachable
 beyond this machine's own networks marked `— warning`, and asks; Enter takes the
-first. Off a terminal it takes `127.0.0.1` and says so. The address is listened
-on once before anything begins, so one that is not this machine's, or a port
-that is busy, ends the command with no login begun. Off loopback the page is
-HTTPS only, with a certificate made for this run, and rota prints its SHA-256
-fingerprint to compare with what the browser shows; plain HTTP is never served
-there.
+first. Over a sealed keychain item (*Sealed*), `rota login <id> --web` asks its
+`[y/N]` before the menu, so a no asks nothing more, and each question takes
+its own line, typed as asked or ahead. Off a terminal it takes `127.0.0.1` and
+says so. The address is listened on once before anything begins, so one that is
+not this machine's, or a port that is busy, ends the command with no login
+begun. Off loopback the page is HTTPS only, with a certificate made for this
+run, and rota prints its SHA-256 fingerprint to compare with what the browser
+shows; plain HTTP is never served there.
 
 The command ends with the page. A value that finishes the login prints what a
 login prints and exits 0. Five wrong tries, or the page's 10 minutes, exit 1

@@ -403,32 +403,50 @@ func (c *cli) atTerminal() bool {
 	return ok && isTerminal(tty)
 }
 
-// confirmKept is as much of an answer as confirm looks at; the rest of the
-// line is read and let go.
-const confirmKept = 64
+// lineKept is as much of a typed line as readLine keeps; the rest of the line
+// is read and let go.
+const lineKept = 64
 
-// confirm asks a yes-or-no question on stderr and reads one line of the
-// answer, to its newline or the end of the input, a byte at a time, so that
-// nothing typed after it is taken from whatever reads standard input next (a
-// login's wait for the code). Only its first confirmKept bytes count, and only
-// y or yes is yes.
-func (c *cli) confirm(question string) bool {
-	fmt.Fprint(c.err, question)
+// readLine reads one line a person typed, to its newline or the end of the
+// input, a byte at a time, so that nothing typed after it is taken from
+// whatever reads standard input next (the next question, or a login's wait
+// for the code). Only its first lineKept bytes are kept. A read that gives
+// nothing ends it; with nothing read before it, that is the end of what can
+// be typed, and err says so.
+func readLine(in io.Reader) (string, error) {
 	var line []byte
+	got := false
 	b := make([]byte, 1)
 	for {
-		n, err := c.in.Read(b)
-		if n == 0 || b[0] == '\n' {
-			break // the end of the input, an error or nothing read, or the line's end
+		n, err := in.Read(b)
+		if n == 0 {
+			if got {
+				return string(line), nil
+			}
+			if err == nil {
+				err = io.EOF
+			}
+			return "", err
 		}
-		if len(line) < confirmKept {
+		got = true
+		if b[0] == '\n' {
+			return string(line), nil
+		}
+		if len(line) < lineKept {
 			line = append(line, b[0])
 		}
 		if err != nil {
-			break
+			return string(line), nil
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(string(line))) {
+}
+
+// confirm asks a yes-or-no question on stderr and reads one line of the
+// answer (readLine); only y or yes is yes.
+func (c *cli) confirm(question string) bool {
+	fmt.Fprint(c.err, question)
+	line, _ := readLine(c.in)
+	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
 		return true
 	}
