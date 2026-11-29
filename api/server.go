@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1650,7 +1651,26 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 	// the parked state is gone, and a long login ends in a different answer.
 	pending, _ := st.PendingLogin(id)
 	long := pending != nil && pending.Long
+	// What the store says as the sign-in finishes, a home kept from the new
+	// login for its sealed keychain item above all, goes in the answer as its
+	// warning as well as to the log: the person reads the answer, and a log
+	// may be read by nobody (the TUI's own server drops its log).
+	var said []string
+	logged := st.Warn
+	st.Warn = func(msg string) {
+		said = append(said, msg)
+		if logged != nil {
+			logged(msg)
+		}
+	}
 	a, added, err := st.FinishLogin(r.Context(), id, body.Code)
+	st.Warn = logged
+	warned := func(doc map[string]any) map[string]any {
+		if len(said) > 0 {
+			doc["warning"] = strings.Join(said, "; ")
+		}
+		return doc
+	}
 	switch {
 	case errors.Is(err, rota.ErrAuthPending):
 		// Not a failure: the person has not approved it yet.
@@ -1660,8 +1680,8 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 	case long:
 		s.log.Info("long-lived token stored", "account", a.ID, "provider", a.Provider,
 			"until", a.LongUntil().UTC().Format(time.RFC3339))
-		writeJSON(w, http.StatusOK, map[string]any{"id": a.ID, "provider": a.Provider, "email": a.Email,
-			"uuid": a.UUID, "status": "long", "long_until": a.LongUntil().UTC().Format(time.RFC3339)})
+		writeJSON(w, http.StatusOK, warned(map[string]any{"id": a.ID, "provider": a.Provider, "email": a.Email,
+			"uuid": a.UUID, "status": "long", "long_until": a.LongUntil().UTC().Format(time.RFC3339)}))
 	default:
 		status := "refreshed"
 		if added {
@@ -1675,7 +1695,7 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 			doc["loginCommand"] = wire.LoginCommand(a, st.Home(a))
 		}
 		s.log.Info("login finished", "account", a.ID, "provider", a.Provider, "status", status)
-		writeJSON(w, http.StatusOK, doc)
+		writeJSON(w, http.StatusOK, warned(doc))
 	}
 }
 
