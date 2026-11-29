@@ -58,7 +58,7 @@ func (s *Store) BeginLongLogin(ctx context.Context, provider string) (*rota.Logi
 // overflow with it, so it is written only on the person's own word, which
 // `rota login <id>` asks for before it begins the login and keeps with it. A
 // login begun anywhere else finishes as ever, and waits in the hold over such
-// an item until that word is given.
+// an item until `rota login <id>` signs it in again on that word.
 func (s *Store) BeginLoginFor(ctx context.Context, id int) (*rota.Login, error) {
 	a := s.Find(id)
 	if a == nil {
