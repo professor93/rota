@@ -335,7 +335,7 @@ login, and anything after the id is passed to it (`--region mainland-cn`, say).
 | `--detach` | hand the CLI to a session this store's daemon holds instead of to this terminal, and return; the CLI's arguments after `--` or `-i`, and no prompt. The daemon reads those arguments for Remote Control, which `--` alone does not: one that asks for it turns the account's setting on for good first — see *[The daemon](#the-daemon)* and *[Remote Control](#remote-control)* |
 | `--attach <session>` | this terminal on a held session, by its name, label, folder or id, as `rota send` finds one: what it shows, and what you type goes to it; `Ctrl-\` then `d` leaves it running. The line it ends with is text, `--json` or not. Linux and macOS |
 | `--label <name>` | what to call that shared terminal, or that held session, in the listing |
-| `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control character or a line break, or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break* — see *Remote Control* |
+| `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control, format or line-break character (U+202E, a zero-width space or U+2028, say), or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character* — see *Remote Control* |
 | `--` | everything after it belongs to the vendor CLI, untouched |
 
 **`rota send <run-or-session> [text]`** — into a run started with
@@ -2217,7 +2217,8 @@ routes choose what a port opens, and this is not a port. A new terminal's
 run that ask for Remote Control themselves, and a change to an account's
 `remote_control` setting are taken here alone, except that
 `terminal.remote_control` lets a control principal on the port send a new
-terminal's `remote_control` too, readied in the same way. Beside those it
+terminal's `remote_control` too, readied in the same way, and resume or move
+a session started so. Beside those it
 answers `GET /v1/health`, and `GET /v1/session` with
 `{"name":"local","role":…,"via":"local"}`, so a client can ask whether it
 may change anything before it tries. There is no page, asset or invite
@@ -2930,13 +2931,13 @@ terminal = true   # needs api and websocket
 ```
 
 The `[terminal]` section then governs it: the login shell, whether a
-control sign-in may start one with Remote Control, how many terminals
-may run at once, how much scrollback is kept, how long an unattended one
-lives, whether output is recorded, and whether terminals offered from this
-machine are taken. Every key and its default is in
-*[One file for the server](#one-file-for-the-server)*, and in
-`docs/server.toml`; the ones that need more than a line of comment are
-explained below.
+control principal, a token or a sign-in, may start one with Remote
+Control, how many terminals may run at once, how much scrollback is
+kept, how long an unattended one lives, whether output is recorded, and
+whether terminals offered from this machine are taken. Every key and its
+default is in *[One file for the server](#one-file-for-the-server)*, and
+in `docs/server.toml`; the ones that need more than a line of comment
+are explained below.
 
 **And it needs TLS off the loopback.** With `routes.terminal` on and a listen
 address that is not `127.0.0.1` or `localhost`, `tls.cert` and `tls.key` are
@@ -3037,23 +3038,31 @@ refused with a plain sentence unless `terminal.shell` is true. `cwd` is
 resolved and confined by the same rule, and refused in the same words, as a
 run's working directory.
 
-`remote_control`, `true` or the name to give the session, starts an
-account's CLI with Claude Code's Remote Control on. The name is handed to
-Claude Code in the flag's own word, `--remote-control=<name>`, and from
-anybody, the control socket included, a name that starts with `-`, holds a
-control character or a line break, or is longer than 64 characters is `400`
-*remote_control's name is at most 64 characters, does not start with -, and
-holds no control character or line break*. It is taken over the
-control socket, and from a control principal on the port only where
-`terminal.remote_control` is true: it is off by default, because it turns
-the account's remote control setting on first, which decides whose
+`remote_control`, `true` or the name to give the session, starts an account's
+CLI with Claude Code's Remote Control on. The name is handed to Claude Code in
+the flag's own word, `--remote-control=<name>`, and from anybody, the control
+socket included, a name that starts with `-`, holds a control, format or
+line-break character (U+202E, a zero-width space or U+2028, say), or is longer
+than 64 characters is `400` *remote_control's name is at most 64 characters,
+does not start with -, and holds no control, format or line-break character*.
+It is taken over the control socket, and from a control principal on the port
+only where `terminal.remote_control` is true: it is off by default, because it
+turns the account's remote control setting on first, which decides whose
 claude.ai identity the account's Remote Control acts as. On, it is readied
-exactly as over the socket, refused in the same words for what could not
-work, and the audit log says who did it, `terminal remote control` with the
-account and `by`. Off, it is `403` *remote_control is taken only over the
-control socket*. Either way `env`, arguments that ask for Remote Control
-themselves, a `--settings` rota cannot read and `--managed-settings` stay
-the socket's alone, and so does a change to the account's setting with
+exactly as over the socket, refused in the same words for what could not work,
+and the audit log says who did it, `terminal remote control` with the account
+and `by`, a line written for every terminal started with `remote_control`,
+over the control socket too (`by=local`). A session started so is resumed and
+moved from the port as well while `terminal.remote_control` is true
+(*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*): rota's
+own flag among its saved arguments, `--remote-control` or
+`--remote-control=<name>` in one word and last, the only Remote Control there,
+is taken as its `remote_control`, readied on the account it starts on and
+audited with the same line. Off, it is `403` *remote_control is taken only
+over the control socket*, and such a session is resumed or moved only from
+this machine. Either way `env`, arguments that ask for Remote Control
+themselves, a `--settings` rota cannot read and `--managed-settings` stay the
+socket's alone, and so does a change to the account's setting with
 `PATCH /v1/accounts/{id}`.
 
 The answer is the description, which is also what `GET` returns and what the
@@ -3156,7 +3165,7 @@ on, a `reason`:
 |---|---|
 | `404` | `no terminal <id>`; for a move, `no account 13`. `reason` `not_found` when the session was forgotten between the ask and the start: *session api was forgotten while the resume was asked for* |
 | `400` | the body; a move to the account it is on, *session api is on account 13 already*; a folder that is gone, *the folder session api's conversation was in, /home/me/wt, is gone; rota run 12 --resume <id> resumes it from another*; and what a launch refuses in the arguments rebuilt for the account it lands on, as for `POST` (*[Remote Control](#remote-control)*), over the control socket: *--managed-settings is not one JSON object, so the session is not started*, and on an account whose remote control setting is off, *--managed-settings turns disableRemoteControl off above the guard that keeps Remote Control off in this session, so it is not started; turn the account's remote control setting on for a session with Remote Control* and *--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; name a settings file rota can read, or give the settings inline* |
-| `403` | `env` over TCP; arguments that ask for Remote Control, over TCP: *session api was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach*; and, as for `POST`, arguments over TCP that hold `--managed-settings`, *--managed-settings is taken only over the control socket: it is the policy tier, which ranks above everything else a session is given*, or a `--settings` rota cannot read, *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on* |
+| `403` | `env` over TCP; arguments that ask for Remote Control, over TCP: *session api was started with Remote Control, which is taken up again only from this machine: the TUI, or rota run --attach*, except, where `terminal.remote_control` is true, rota's own `--remote-control` or `--remote-control=<name>`, one word, last and the only Remote Control in them, which is taken as the request's `remote_control`, readied and audited as on `POST`; and, as for `POST`, arguments over TCP that hold `--managed-settings`, *--managed-settings is taken only over the control socket: it is the policy tier, which ranks above everything else a session is given*, or a `--settings` rota cannot read, *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on* |
 | `409 running` | resume or forget of a session that is running, *session api is running; only a stopped session is resumed or forgotten*, or that started again meanwhile, *session api started again while the resume was asked for; stop it first* |
 | `409 moving` | a resume, a move or a forget of a session already being resumed or moved, *session api is being resumed or moved already; wait for that to finish*, of a new one still starting, *session api is starting; wait for that to finish*, or of one being forgotten, *session api is being forgotten*; a live move of a session that ended or is being stopped as it was asked for, *session api ended while the move was asked for; ask again* and *session api is being stopped, so it is not moved*, or asked as the daemon stops, *this server is stopping; session api goes on running as it was, for the next rota daemon*; one that moved or changed conversation meanwhile, *session api moved to account 13 while the move was asked for; ask again* and *session api is on another conversation now; ask again*; and one a stop ended, *a stop by alice ended the resume; the session is stopped* |
 | `409 conversation` | a shell, *a shell has no conversation to resume*; another CLI, *only a Claude Code session resumes: rota knows its conversation from Claude Code's own registry*; a conversation rota never learned, *rota never learned which conversation session api was in; rota run 12 --resume <id> resumes one by its id*; one that is no session id, *session api's conversation, "…", is not a Claude Code session id, so rota does not hand it to --resume*; one started `--cloud`, `--remote` or `--teleport`, *session api was started with --cloud, --remote or --teleport, so its conversation is not on this machine to resume*; and a conversation another live or starting session is on, *session docs is on conversation c0ffee11; attach to it, or m moves it*, or one whose CLI is still shutting down after it ended, *session docs is ending on conversation c0ffee11; try again in a moment* |
@@ -5813,9 +5822,10 @@ exactly `--rc` is therefore read as asking, which over TCP refuses it.
 Over the control socket each is readied as `rota run --remote-control` is:
 the setting turned on and saved, and a session whose Remote Control could not
 work refused, in the same words. From a bearer token or a page's user each is
-refused, except a terminal's `remote_control` where `terminal.remote_control`
-is true, and so is a `--settings` rota cannot read; an invite only watches and
-is refused before that. Over the socket a `--settings` rota cannot read is
+refused, and so is a `--settings` rota cannot read, except a terminal's
+`remote_control` where `terminal.remote_control` is true, and then, on a
+resume or a move, the `--remote-control` rota put last in the arguments of a
+session started so; an invite only watches and is refused before that. Over the socket a `--settings` rota cannot read is
 Claude Code's to refuse, and does not hide another one that asks. A `PATCH
 remote_control` that changes the setting is refused the same way, because
 the setting decides whose claude.ai identity a session can be reached
