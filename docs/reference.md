@@ -3833,7 +3833,10 @@ dropped for a stopped one), with `terminal moving` (id, account, by) before
 a live one — `dropped` counting the saved words a resume left out — and, for
 one that was offered from a local terminal, `terminal shared` (id, account,
 label, pid, mode) and `terminal unshared` (id, exit) beside the last of
-those.
+those. `terminal remote control` (id, account, by) is written for every
+terminal started with `remote_control`, over the control socket too
+(`by=local`), and for a resume or a move from the port that takes up rota's
+own `--remote-control`.
 
 With `record = true`, what each terminal **printed** is appended to
 `<store>/terminals/<id>.out`, up to `record_max_bytes`, with the description
@@ -4030,7 +4033,11 @@ server](#a-terminal-on-the-server)* says, each given two seconds to answer;
 what a session printed while no daemon was there is in its holder's
 scrollback, up to `scrollback_bytes`. An upgrade changes only the holders
 started after it: one it left behind is taken up like any other while the
-two speak a protocol in common.
+two speak a protocol in common. A daemon itself keeps the behaviour of the
+rota that started it until it is restarted, so after an upgrade run
+`rota serve stop`, then `rota serve start`, or let the service restart it:
+without `--all` the stop ends no session, and a stopped one is resumed or
+moved on the new rota.
 
 **This machine's own commands** reach the daemon over its control socket as the
 principal `local`, with no token, since the socket's permission and the
@@ -5819,19 +5826,19 @@ takes the next argument as a required flag's value even when that is `--`,
 so in `--model -- --rc` the `--rc` is still the flag. A prompt that is
 exactly `--rc` is therefore read as asking, which over TCP refuses it.
 
-Over the control socket each is readied as `rota run --remote-control` is:
-the setting turned on and saved, and a session whose Remote Control could not
-work refused, in the same words. From a bearer token or a page's user each is
+Over the control socket each is readied as `rota run --remote-control` is: the
+setting turned on and saved, and a session whose Remote Control could not work
+refused, in the same words. From a bearer token or a page's user each is
 refused, and so is a `--settings` rota cannot read, except a terminal's
 `remote_control` where `terminal.remote_control` is true, and then, on a
 resume or a move, the `--remote-control` rota put last in the arguments of a
-session started so; an invite only watches and is refused before that. Over the socket a `--settings` rota cannot read is
-Claude Code's to refuse, and does not hide another one that asks. A `PATCH
-remote_control` that changes the setting is refused the same way, because
-the setting decides whose claude.ai identity a session can be reached
-through. `rota run 2 --detach -- --rc` goes to the daemon over its socket,
-which readies the account, and the command says the setting is on from now
-on.
+session started so; an invite only watches and is refused before that. Over
+the socket a `--settings` rota cannot read is Claude Code's to refuse, and
+does not hide another one that asks. A `PATCH remote_control` that changes the
+setting is refused the same way, because the setting decides whose claude.ai
+identity a session can be reached through. `rota run 2 --detach -- --rc` goes
+to the daemon over its socket, which readies the account, and the command says
+the setting is on from now on.
 
 Reading arguments cannot see what is typed into a session: `/remote-control`,
 `/rc`, or `/config`, whose "Enable Remote Control for all sessions" writes
