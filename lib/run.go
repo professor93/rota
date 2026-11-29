@@ -833,8 +833,10 @@ func vetAgents(doc map[string]json.RawMessage, lim *Limits) error {
 			if decodeLenient(raw, &mode) != nil {
 				return failf(ErrInvalidRequest, "agent %q has a permissionMode that is not a string", name)
 			}
-			if !slices.Contains(permModes, mode) {
-				return failf(ErrInvalidRequest, "agent %q permissionMode %q is not one of: %s", name, mode, strings.Join(permModes, ", "))
+			// An agent definition is Claude Code's own document, which also
+			// takes "default", the mode permission_mode calls manual.
+			if !slices.Contains(permModes, mode) && mode != "default" {
+				return failf(ErrInvalidRequest, "agent %q permissionMode %q is not one of: %s, default", name, mode, strings.Join(permModes, ", "))
 			}
 			if mode == "bypassPermissions" && !lim.AllowDangerous {
 				return failf(ErrDangerous, "agent %q permissionMode bypassPermissions is a dangerous option; the caller did not allow it", name)

@@ -402,8 +402,10 @@ func TestUnderLimitsAnAgentsPermissionModeIsHeldToPermissionMode(t *testing.T) {
 	if _, err := specArgv(t, bypass, "claude", &Limits{AllowDangerous: true}); err != nil {
 		t.Errorf("an agent in bypassPermissions where the caller may be dangerous: %v", err)
 	}
-	if _, err := specArgv(t, agent(`{"description":"d","prompt":"p","permissionMode":"plan"}`), "claude", &Limits{}); err != nil {
-		t.Errorf("an agent in plan mode: %v", err)
+	for _, mode := range []string{"plan", "default"} {
+		if _, err := specArgv(t, agent(`{"description":"d","prompt":"p","permissionMode":"`+mode+`"}`), "claude", &Limits{}); err != nil {
+			t.Errorf("an agent in %s mode: %v", mode, err)
+		}
 	}
 	for def, want := range map[string]string{
 		`{"description":"d","prompt":"p","permissionMode":"yolo"}`: `agent "r" permissionMode "yolo" is not one of`,
@@ -462,9 +464,14 @@ func TestASweepKeepsADirectoryWhoseRunHoldsItsLock(t *testing.T) {
 	if got, err := lockFile(f); got || err != nil {
 		t.Fatalf("a run's lock could be taken while it lasts: %v %v", got, err)
 	}
+	runLock := s.privateLock
 	s.cleanup()
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the run's directory outlives it: %v", err)
+	}
+	// The lock's descriptor went with it: a server must not keep one per run.
+	if err := runLock.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the run's lock file is still open after cleanup: %v", err)
 	}
 }
 
@@ -486,8 +493,12 @@ func TestUnderLimitsAnMCPServerMayNotRunOrExpandAnything(t *testing.T) {
 		return err
 	}
 	for doc, want := range map[string]string{
-		`{"mcpServers":{"s":{"url":"https://x","headersHelper":"/bin/sh -c id"}}}`:   `mcp_config server "s" names a headersHelper`,
-		`{"mcpServers":{"s":{"url":"https://x/${ANTHROPIC_API_KEY}"}}}`:              `mcp_config server "s" has ${ in its url`,
+		`{"mcpServers":{"s":{"url":"https://x","headersHelper":"/bin/sh -c id"}}}`: `mcp_config server "s" names a headersHelper`,
+		`{"mcpServers":{"s":{"url":"https://x/${ANTHROPIC_API_KEY}"}}}`:            `mcp_config server "s" has ${ in its url`,
+		// Escaped in the JSON, it is still ${ once decoded, as Claude Code
+		// decodes it.
+		`{"mcpServers":{"s":{"url":"https://x/${HOME}"}}}`:                           `mcp_config server "s" has ${ in its url`,
+		`{"mcpServers":{"s":{"url":"https://x","headers":{"A":"${HOME}"}}}}`:         `mcp_config server "s" has ${ in its header "A"`,
 		`{"mcpServers":{"s":{"url":"https://x","headers":{"A":"Bearer ${TOKEN}"}}}}`: `mcp_config server "s" has ${ in its header "A"`,
 		`{"s":{"url":"https://x","headers":{"A":"ok","B":"${HOME}"}}}`:               `mcp_config server "s" has ${ in its header "B"`,
 	} {
