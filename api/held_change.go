@@ -176,13 +176,16 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 	if err := heldChangeFolder(name, cwd, m.Account, m.Conversation); err != nil {
 		return nil, err
 	}
-	// Remote Control is taken up again only by this machine's own user. Asked
-	// here, where nothing is changed yet; argsFor then readies it, or refuses
-	// what it cannot read, as for any session.
+	// Remote Control is taken up again only by this machine's own user, or,
+	// where the server file lets a control principal ask for it, as the
+	// request's remote_control when it is rota's own flag (heldChangeOwnRemote).
+	// Asked here, where nothing is changed yet; argsFor then readies it, or
+	// refuses what it cannot read, as for any session.
+	args, own := s.heldChangeOwnRemote(r, args)
 	if err := heldChangeRemote(r, name, args, cwd); err != nil {
 		return nil, err
 	}
-	req := termRequest{Account: m.Account, Args: args, Cwd: cwd, Label: m.Name, Env: ch.Env, why: whyResumed}
+	req := termRequest{Account: m.Account, Args: args, Cwd: cwd, Label: m.Name, Env: ch.Env, RemoteControl: own, why: whyResumed}
 	req.Cols, req.Rows = heldSize(ch.Cols, ch.Rows)
 	// From the furthest of what its record, its recording and this
 	// server's own copy of it reached.
@@ -193,6 +196,9 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 		return nil, err
 	}
 	ts.audit("terminal resumed", "account", m.Account, "by", who(r).Name, "dropped", dropped)
+	if own.on {
+		ts.audit("terminal remote control", "account", m.Account, "by", who(r).Name)
+	}
 	return ts, nil
 }
 
@@ -249,6 +255,26 @@ func heldChangeFolder(name, cwd string, account int, conv string) error {
 			name, cwd, account, conv))
 	}
 	return nil
+}
+
+// heldChangeOwnRemote is what a resume or a move over TCP makes of rota's own
+// Remote Control flag among a session's arguments, as a terminal started with
+// remote_control keeps it (holdwire.OwnRemoteControl). Where the server file
+// lets a control principal ask for Remote Control (Terminal.RemoteControl),
+// and that flag is the only Remote Control the arguments hold, it answers the
+// arguments without it and the request's remote_control it stands for, so the
+// session is readied for it as createTerminal readies one, and audited the
+// same way. Otherwise, and over the control socket, the arguments are
+// answered as they are, for heldChangeRemote and remoteArgs to read.
+func (s *Server) heldChangeOwnRemote(r *http.Request, args []string) ([]string, remoteControl) {
+	if localPrincipal(r) || !s.opts.Terminal.RemoteControl {
+		return args, remoteControl{}
+	}
+	rest, name, ok := holdwire.OwnRemoteControl(args)
+	if !ok {
+		return args, remoteControl{}
+	}
+	return rest, remoteControl{on: true, name: name}
 }
 
 // heldChangeRemote refuses, from anybody but this machine's own user, a

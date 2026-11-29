@@ -2,6 +2,7 @@ package holdwire
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -40,4 +41,34 @@ func RemoteControlArg(name string) string {
 		return "--remote-control"
 	}
 	return "--remote-control=" + name
+}
+
+// OwnRemoteControl reads the arguments a session was started with for rota's
+// own Remote Control flag, as RemoteControlArg writes it and a terminal's
+// launch puts it, last: ok when the only --remote-control or --rc among them,
+// in any form, is their last word, and that word is --remote-control alone or
+// --remote-control=<name> with a name CheckRemoteName passes and no white
+// space at either end. rest is args without it, and name its name ("" for
+// none). Anything else, a name in a word of its own, --rc, a second flag, an
+// empty name, is not rota's own, and ok is false. What else in rest asks for
+// Remote Control (AsksRemoteControl) is the caller's to read.
+func OwnRemoteControl(args []string) (rest []string, name string, ok bool) {
+	at := -1
+	for i, a := range args {
+		if flag, _, _ := strings.Cut(a, "="); slices.Contains(remoteFlags, flag) {
+			if at >= 0 {
+				return args, "", false
+			}
+			at = i
+		}
+	}
+	if at < 0 || at != len(args)-1 {
+		return args, "", false
+	}
+	flag, value, inline := strings.Cut(args[at], "=")
+	if flag != "--remote-control" ||
+		inline && (value == "" || strings.TrimSpace(value) != value || CheckRemoteName(value) != nil) {
+		return args, "", false
+	}
+	return args[:at:at], value, true
 }

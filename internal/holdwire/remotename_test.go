@@ -1,6 +1,7 @@
 package holdwire
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,33 @@ func TestARemoteNameIsOnlyAName(t *testing.T) {
 		args := []string{"--model", "opus", RemoteControlArg(name)}
 		if asks, err := AsksRemoteControl(args, t.TempDir()); !asks || err != nil {
 			t.Errorf("%q is not read as asking for Remote Control: %v %v", args, asks, err)
+		}
+	}
+}
+
+// rota's own flag is read back from a session's arguments only as it writes
+// it, last and in one word, and only when no other Remote Control is there.
+func TestOwnRemoteControlIsOnlyRotasOwnFlag(t *testing.T) {
+	for _, c := range []struct {
+		args, rest []string
+		name       string
+	}{
+		{[]string{"--remote-control"}, []string{}, ""},
+		{[]string{"--model", "opus", "--remote-control=my laptop"}, []string{"--model", "opus"}, "my laptop"},
+	} {
+		rest, name, ok := OwnRemoteControl(c.args)
+		if !ok || name != c.name || !slices.Equal(rest, c.rest) {
+			t.Errorf("%q: %q %q %v", c.args, rest, name, ok)
+		}
+	}
+	for _, args := range [][]string{
+		nil, {"--model", "opus"}, {"--remote-control", "laptop"}, {"--rc"}, {"--rc=x"},
+		{"--remote-control=x", "--rc"}, {"--remote-control", "--remote-control"}, {"--remote-control", "--model", "opus"},
+		{"--remote-control="}, {"--remote-control= x"}, {"--remote-control=x "}, {"--remote-control=-x"},
+		{"--remote-control=a\nb"}, {"--remote-control=" + strings.Repeat("n", 65)},
+	} {
+		if rest, name, ok := OwnRemoteControl(args); ok || name != "" || !slices.Equal(rest, args) {
+			t.Errorf("%q is read as rota's own: %q %q", args, rest, name)
 		}
 	}
 }

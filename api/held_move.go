@@ -149,7 +149,11 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 	}
 	// Asked, never readied, here: remoteArgs changes nothing, so a move
 	// refused for Remote Control is refused before it is asked to be
-	// confirmed, and leaves the target's setting as it was.
+	// confirmed, and leaves the target's setting as it was. rota's own flag,
+	// where a control principal may ask for Remote Control, is the request's
+	// remote_control, readied on the target as it starts
+	// (heldChangeOwnRemote).
+	args, own := s.heldChangeOwnRemote(r, args)
 	if err := heldChangeRemote(r, name, args, cwd); err != nil {
 		return nil, err
 	}
@@ -160,7 +164,7 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 	// What argsFor would refuse for an account whose Remote Control stays
 	// off, asked here as it would ask it, writing nothing: a guard the
 	// policy tier would lift, and --settings that cannot be folded into it.
-	if rota.Flavor(to.Provider) == "claude" && !to.RemoteControl && !asks {
+	if rota.Flavor(to.Provider) == "claude" && !to.RemoteControl && !asks && !own.on {
 		if holdwire.ReadManaged(args).Reenables {
 			return nil, refuse(http.StatusBadRequest, managedReenables)
 		}
@@ -179,7 +183,7 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 		return nil, &changeRefusal{code: http.StatusConflict, reason: "confirm",
 			msg: moveSentence(name, to, p.costs), warnings: p.costs}
 	}
-	p.req = termRequest{Account: to.ID, Args: args, Cwd: cwd, Label: m.Name, Env: ch.Env, why: whyMoved}
+	p.req = termRequest{Account: to.ID, Args: args, Cwd: cwd, Label: m.Name, Env: ch.Env, RemoteControl: own, why: whyMoved}
 	p.as = heldAs{id: view.ID, conversation: m.Conversation, convCwd: m.ConversationCwd, account: m.Account, name: name}
 	if !p.live {
 		// A stopped session starts at the requester's size, its output
@@ -295,6 +299,9 @@ func (s *Server) heldMoveStopped(r *http.Request, p *movePlan, rec *holdwire.Rec
 	}
 	_, dropped := holdwire.ResumeArgs(rec.Meta.Args, p.as.conversation)
 	ts.audit("terminal moved", "account", p.to.ID, "from", rec.Meta.Account, "by", who(r).Name, "dropped", dropped)
+	if p.req.RemoteControl.on {
+		ts.audit("terminal remote control", "account", p.to.ID, "by", who(r).Name)
+	}
 	return ts, nil
 }
 
