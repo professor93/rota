@@ -157,6 +157,9 @@ var remoteNameProbes = []string{
 	"a\ttab",
 	"bell\x07",
 	"del\x7f",
+	"rlo\u202ename",
+	"zero\u200bwidth",
+	"ls\u2028ps",
 	strings.Repeat("n", 65),
 }
 
@@ -164,7 +167,7 @@ var remoteNameProbes = []string{
 // chosen or readied, from a control principal over TCP where the server
 // takes remote_control, and over the control socket alike, in one sentence.
 func TestARemoteControlNameIsOnlyAName(t *testing.T) {
-	const want = "remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break"
+	const want = "remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character"
 	held := t.TempDir() + "/request.json"
 	p := withHeld(t, []string{"FAKE_HOLDER_LOG=" + held}, func(o *Options) { o.Terminal.RemoteControl = true })
 	heldLogin(t, p, time.Now().Add(time.Hour))

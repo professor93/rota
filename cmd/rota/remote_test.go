@@ -126,7 +126,7 @@ func TestRunWithRemoteControlRefusesWhatCouldNotWork(t *testing.T) {
 // an account named, where rota builds the arguments itself, and with
 // --detach and none, where the daemon would.
 func TestRunWithRemoteControlTakesOnlyAName(t *testing.T) {
-	const want = "remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break"
+	const want = "remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character"
 	rotaHome, _ := seedLiving(t, "")
 	handedTo := handover(t)
 	for _, name := range []string{
@@ -136,6 +136,7 @@ func TestRunWithRemoteControlTakesOnlyAName(t *testing.T) {
 		"two\nlines",
 		"a\ttab",
 		"del\x7f",
+		"rlo\u202ename",
 		"bad\xffutf8",
 		strings.Repeat("n", 65),
 	} {

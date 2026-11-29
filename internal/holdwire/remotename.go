@@ -15,21 +15,28 @@ const RemoteNameMax = 64
 // ErrRemoteName is a name for a session in Remote Control that could be
 // read as something other than a name. Its sentence is the one the server's
 // 400 and rota run's usage error both say.
-var ErrRemoteName = errors.New("remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break")
+var ErrRemoteName = errors.New("remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character")
 
 // CheckRemoteName is the one rule for the name a session is given in Remote
 // Control, wherever it comes from: a name Claude Code could read as a flag
-// of its own, one holding a line break or another control character, one
-// that is not UTF-8, and one longer than RemoteNameMax are no name. A name
-// is handed over as one word as well (RemoteControlArg), but is refused
-// first, so what reaches the CLI is never a flag in a name's place.
+// of its own, one holding anything but a graphic character or a space (a
+// control character, a line break, U+2028 and U+2029 among them, or a format
+// character, such as U+202E, which reverses what follows, or a zero-width
+// one, which hides), one that is not UTF-8, and one longer than
+// RemoteNameMax are no name. A name is handed over as one word as well
+// (RemoteControlArg), but is refused first, so what reaches the CLI is never
+// a flag in a name's place.
 func CheckRemoteName(name string) error {
 	if strings.HasPrefix(name, "-") || !utf8.ValidString(name) || utf8.RuneCountInString(name) > RemoteNameMax ||
-		strings.ContainsFunc(name, unicode.IsControl) {
+		strings.ContainsFunc(name, notGraphic) {
 		return ErrRemoteName
 	}
 	return nil
 }
+
+// notGraphic reports whether r is anything but a graphic character or a
+// space (unicode.IsGraphic counts the space characters among them).
+func notGraphic(r rune) bool { return !unicode.IsGraphic(r) }
 
 // RemoteControlArg is Claude Code's flag for Remote Control, with the
 // session's name, when there is one, in the flag's own word:

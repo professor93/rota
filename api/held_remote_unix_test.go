@@ -52,6 +52,7 @@ func TestAPageStartedRemoteControlSessionResumesAndMovesFromThePage(t *testing.T
 		{"--remote-control", "--remote-control"},
 		{"--remote-control="},
 		{"--remote-control= laptop"},
+		{"--remote-control=a\u202eb"},
 		{"--remote-control", "--model", "opus"},
 		{"--model", "opus", "--remote-control", "remote-control"},
 	} {
