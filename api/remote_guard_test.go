@@ -162,30 +162,38 @@ func TestARunWithRemoteControlOffIsGuarded(t *testing.T) {
 		}
 		return out.Result
 	}
-	// The run's own settings, inline already, gain the guard where they
-	// stand; raw args take the guard's file, GUARD here, at both their ends.
+	// The run's own settings gain the guard where they stand, and reach the
+	// CLI as every vetted settings document does, in the run's own file,
+	// STAGED here, whose content the fake shows as SETTINGS. Raw args take
+	// the guard's file, GUARD here, at both their ends.
 	file := regexp.MustCompile(`\S*` + regexp.QuoteMeta(string(filepath.Separator)+"guards"+string(filepath.Separator)) + `\S*guard\.json`)
+	staged := regexp.MustCompile(`\S*rota-config-\S*settings\.json`)
 	for _, c := range []struct {
-		body   map[string]any
-		want   string
-		copies int
+		body     map[string]any
+		want     string
+		settings string
+		copies   int
 	}{
-		{map[string]any{}, `--settings {"disableRemoteControl":true}`, 1},
-		{map[string]any{"settings": map[string]any{"a": 1}}, `--settings {"a":1,"disableRemoteControl":true}`, 1},
-		{map[string]any{"args": []string{"--settings", `{"model":"x"}`}}, `--settings GUARD`, 1},
+		{map[string]any{}, `--settings STAGED`, `{"disableRemoteControl":true}`, 0},
+		{map[string]any{"settings": map[string]any{"a": 1}}, `--settings STAGED`, `{"a":1,"disableRemoteControl":true}`, 0},
+		{map[string]any{"args": []string{"--settings", `{"model":"x"}`}}, `--settings GUARD`, "", 1},
 		{map[string]any{"args": []string{"--append-system-prompt", "--settings"}},
-			`--settings GUARD --append-system-prompt --settings --settings GUARD`, 2},
+			`--settings GUARD --append-system-prompt --settings --settings GUARD`, "", 2},
 		// Raw args that carry no --settings of their own still come after
 		// the one the settings become, so the guard is theirs, at both their
 		// ends, with the settings folded in.
 		{map[string]any{"settings": map[string]any{"a": 1}, "args": []string{"--verbose"}},
-			`--settings GUARD --verbose --settings GUARD`, 2},
+			`--settings STAGED --settings GUARD --verbose --settings GUARD`, "", 2},
 	} {
 		got := result(1, c.body)
-		named := file.ReplaceAllString(got, "GUARD")
-		copies := strings.Count(named, "GUARD") + strings.Count(named, "disableRemoteControl")
-		if !strings.Contains(named, c.want) || copies != c.copies {
-			t.Errorf("%v: %q, want %q, the guard %d times", c.body, named, c.want, c.copies)
+		args, settings, _ := strings.Cut(got, " SETTINGS=")
+		named := staged.ReplaceAllString(file.ReplaceAllString(args, "GUARD"), "STAGED")
+		copies := strings.Count(named, "GUARD")
+		if !strings.Contains(named, c.want) || copies != c.copies || strings.Contains(named, "disableRemoteControl") {
+			t.Errorf("%v: %q, want %q, the guard's file %d times and no document", c.body, named, c.want, c.copies)
+		}
+		if c.settings != "" && settings != c.settings {
+			t.Errorf("%v: the CLI read %q from its --settings, want %q", c.body, settings, c.settings)
 		}
 	}
 	if got := result(2, map[string]any{}); strings.Contains(got, "disableRemoteControl") {
@@ -196,17 +204,17 @@ func TestARunWithRemoteControlOffIsGuarded(t *testing.T) {
 		t.Errorf("an account with remote control on is given the guard: %q", got)
 	}
 	// One that stays open is guarded the same way. Its CLI leaves its input
-	// open and answers with its arguments.
+	// open and answers with its arguments and its settings.
 	bin := t.TempDir()
 	fakecli.Install(t, bin, "claude", fakecli.Spec{KeepStdin: true, Stdout: []string{
-		`{"type":"assistant","session_id":"s-open","message":{"role":"assistant","content":[{"type":"text","text":"ARGS={{args}}"}]}}`,
+		`{"type":"assistant","session_id":"s-open","message":{"role":"assistant","content":[{"type":"text","text":"ARGS={{args}} SETTINGS={{read:--settings}}"}]}}`,
 		`{"type":"result","subtype":"success","is_error":false,"session_id":"s-open","result":"ok","num_turns":1}`}})
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	s := openStream(t, h, "POST", "/v1/accounts/1/run",
 		map[string]any{"prompt": "hi", "stream": true, "input": true}, "Accept", "application/x-ndjson")
 	s.waitFor(t, "done")
-	if all := s.all(); !strings.Contains(all, `disableRemoteControl`) {
-		t.Errorf("an open run is not guarded: %s", all)
+	if all := s.all(); !strings.Contains(all, `SETTINGS={\"disableRemoteControl\":true}`) || strings.Contains(all, "--settings {") {
+		t.Errorf("an open run is not guarded by a file: %s", all)
 	}
 }
 
@@ -291,7 +299,8 @@ func TestTheGuardsDocumentNeverReachesTheCommandLine(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("%d %s", code, raw)
 	}
-	args := out.Result[strings.Index(out.Result, "ARGS="):]
+	// SETTINGS, last, is what the file the CLI was handed held.
+	args, _, _ := strings.Cut(out.Result[strings.Index(out.Result, "ARGS="):], " SETTINGS=")
 	if strings.Contains(args, "FAKE-VALUE-123") || strings.Contains(args, "disableRemoteControl") {
 		t.Fatalf("the guard's document is on the command line: %s", args)
 	}

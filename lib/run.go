@@ -10,13 +10,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/professor93/rota/internal/proc"
 )
 
 // Spec is one headless request to a vendor CLI, in rota's own vocabulary.
@@ -37,7 +41,10 @@ type Spec struct {
 	AddDirs []string `json:"add_dirs,omitempty"`
 	// ScratchDir is where Argv-created temp files land (a grok prompt, a
 	// codex schema). Empty means the system default; a confined server sets
-	// it inside a root, and it is checked like every other path.
+	// it inside a root, and it is checked like every other path. What a run
+	// under limits hands claude by path, its vetted settings, MCP files,
+	// system prompts and agents, never goes here but in the system's
+	// temporary directory.
 	ScratchDir string `json:"scratch_dir,omitempty"`
 	// Give up after this long and kill the CLI.
 	TimeoutSeconds int `json:"timeout_seconds,omitzero"`
@@ -188,6 +195,12 @@ type Spec struct {
 	flavorOverride string
 	// scratch holds temp files Argv created (a schema, say), removed by Run.
 	scratch []string
+	// private is the directory, one of scratch, that a run under limits
+	// hands the CLI its vetted config documents in (privateDir).
+	private string
+	// privateLock holds the lock on private for as long as the run lasts,
+	// so that no sweep takes it away (sweepPrivateDirs).
+	privateLock *os.File
 }
 
 // Limits is what a caller allows a Spec to ask for. A nil Limits allows
@@ -207,7 +220,8 @@ type Limits struct {
 	// defaultSettingsDenyKeys: the keys that set the run's environment, run
 	// a program of the caller's, or load plugins and MCP servers. An
 	// operator that sets the field owns the whole policy, replacement rather
-	// than extension.
+	// than extension. A claude agent definition in agents may carry none of
+	// them either, nor its own hooks or mcpServers, whatever the field says.
 	SettingsDenyKeys []string
 	// MaxBufferedOutput, MaxEventLine, MaxStderr (bytes) and MaxEvents
 	// (count) override the output bounds; zero keeps the defaults (64MB,
@@ -386,7 +400,7 @@ func (s *Spec) planFor(provider string, models []Model, lim *Limits) (*plan, err
 	var argv []string
 	switch flavor {
 	case "claude":
-		argv, err = s.claudeArgv(model, effort, lim)
+		argv, err = s.claudeArgv(model, effort, lim, mediated)
 	case "codex":
 		argv, err = s.codexArgv(model, effort, lim)
 	case "grok":
@@ -662,12 +676,8 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 	if !mediated {
 		return nil
 	}
-	deny := lim.SettingsDenyKeys
-	if deny == nil {
-		deny = defaultSettingsDenyKeys
-	}
 	vet := func(doc map[string]json.RawMessage) error {
-		for _, key := range deny {
+		for _, key := range lim.settingsDeny() {
 			if _, found := doc[key]; found {
 				return failf(ErrInvalidRequest,
 					"settings may not carry %q here: it would give the agent an environment rota did not choose", key)
@@ -677,6 +687,12 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 	}
 	if doc := inlineObject(s.Settings); doc != nil {
 		if err := vet(doc); err != nil {
+			return err
+		}
+		// Sent inline, it still reaches the CLI by path (stageDoc), as
+		// what was vetted.
+		var err error
+		if s.Settings, err = s.stageDoc("settings.json", "settings", doc); err != nil {
 			return err
 		}
 	} else if paths := pathsOf([]json.RawMessage{s.Settings}); len(paths) == 1 {
@@ -691,11 +707,21 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 		if err := vet(doc); err != nil {
 			return err
 		}
-		// What was vetted is what runs: the CLI gets the document, not the
-		// path it would read again later, after the file could be rewritten.
-		if s.Settings, err = inlineDoc(paths[0], doc); err != nil {
+		// What was vetted is what runs: the CLI gets a copy of the document
+		// that only this user can write, not the path it would read again
+		// later, after the file could be rewritten.
+		if s.Settings, err = s.stageDoc("settings.json", paths[0], doc); err != nil {
 			return err
 		}
+	} else if isNull(s.Settings) {
+		// null is settings not given, which is what it says.
+		s.Settings = nil
+	} else if len(s.Settings) > 0 {
+		// Claude Code reads any other value, true or 123 or an empty
+		// string, as the path of a settings file from the run's directory,
+		// which nothing here has read or vetted.
+		return failf(ErrInvalidRequest,
+			"settings must be a JSON object or the path to a settings file here: Claude Code would read anything else as a path nothing has checked")
 	}
 	for i, m := range s.MCPConfig {
 		doc := inlineObject(m)
@@ -712,7 +738,7 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 					return err
 				}
 				// checkPaths left a fresh slice here, so this rewrite is ours.
-				if s.MCPConfig[i], err = inlineDoc(paths[0], doc); err != nil {
+				if s.MCPConfig[i], err = s.stageDoc(fmt.Sprintf("mcp-%d.json", i), paths[0], doc); err != nil {
 					return err
 				}
 				continue
@@ -722,6 +748,10 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 			return failf(ErrInvalidRequest,
 				"mcp_config must be a path here: an inline server is a command line with an environment of its own")
 		}
+		// Neither a document nor a path: Claude Code would take it for a
+		// path nothing has checked, as it would such settings.
+		return failf(ErrInvalidRequest,
+			"mcp_config must be a path here: Claude Code would read anything else as a path nothing has checked, or refuse it")
 	}
 	// Which settings files on the machine a run may read is the operator's
 	// call, not the caller's: nil and the explicit empty list pass, anything
@@ -763,6 +793,58 @@ func (s *Spec) checkSuppliedConfig(mediated bool, lim *Limits, allowRaw bool) er
 var defaultSettingsDenyKeys = []string{"env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "hooks",
 	"permissions", "otelHeadersHelper", "statusLine", "forceLoginMethod",
 	"enabledPlugins", "extraKnownMarketplaces", "enableAllProjectMcpServers", "enabledMcpjsonServers"}
+
+// settingsDeny is the settings keys a mediated caller may not send: the
+// operator's list, or the default one.
+func (l *Limits) settingsDeny() []string {
+	if l.SettingsDenyKeys != nil {
+		return l.SettingsDenyKeys
+	}
+	return defaultSettingsDenyKeys
+}
+
+// agentDenyKeys are what an agent definition may not carry from a mediated
+// caller beside the settings keys refused: its own hooks, commands run with
+// the agent's environment, and its own MCP servers, each a command line
+// with an environment of its own, which Claude Code 2.1.332 reads from a
+// definition passed by --agents.
+var agentDenyKeys = []string{"hooks", "mcpServers"}
+
+// vetAgents refuses an agent definition, sent by a mediated caller, that
+// carries a key the settings gate refuses or one of agentDenyKeys, naming
+// the agent and the key.
+func vetAgents(doc map[string]json.RawMessage, lim *Limits) error {
+	for _, name := range slices.Sorted(maps.Keys(doc)) {
+		def := inlineObject(doc[name])
+		if def == nil {
+			return failf(ErrInvalidRequest,
+				"agent %q must be a JSON object here: an agent definition is one, and anything else is not vetted", name)
+		}
+		for _, key := range slices.Concat(agentDenyKeys, lim.settingsDeny()) {
+			if _, found := def[key]; found {
+				return failf(ErrInvalidRequest,
+					"agent %q may not carry %q here: it would give the agent an environment, a program or a server rota did not choose", name, key)
+			}
+		}
+		// An agent's permissionMode is the whole session's once --agent
+		// names it, so it is held to what permission_mode is.
+		if raw, found := def["permissionMode"]; found {
+			var mode string
+			if decodeLenient(raw, &mode) != nil {
+				return failf(ErrInvalidRequest, "agent %q has a permissionMode that is not a string", name)
+			}
+			// An agent definition is Claude Code's own document, which also
+			// takes "default", the mode permission_mode calls manual.
+			if !slices.Contains(permModes, mode) && mode != "default" {
+				return failf(ErrInvalidRequest, "agent %q permissionMode %q is not one of: %s, default", name, mode, strings.Join(permModes, ", "))
+			}
+			if mode == "bypassPermissions" && !lim.AllowDangerous {
+				return failf(ErrDangerous, "agent %q permissionMode bypassPermissions is a dangerous option; the caller did not allow it", name)
+			}
+		}
+	}
+	return nil
+}
 
 // maxConfigFile bounds a caller-named settings or MCP file. No settings
 // document is anywhere near it.
@@ -821,26 +903,175 @@ func configTooBig(path string) error {
 	return failf(ErrInvalidRequest, "config file %q is over 1MB, which no settings document is", path)
 }
 
-// inlineDoc is a vetted config document as the CLI will receive it: one
-// compact JSON value, keys in a fixed order, so the command line is the same
-// for the same file.
-func inlineDoc(path string, doc map[string]json.RawMessage) (json.RawMessage, error) {
+// stageDoc hands the CLI a vetted config document by path, and returns the
+// path as the value the CLI is given: the document compact, its keys in a
+// fixed order, staged as stageFile stages it. what names the document in an
+// error: the file it was read from, or the field it was sent in.
+func (s *Spec) stageDoc(name, what string, doc map[string]json.RawMessage) (json.RawMessage, error) {
 	raw, err := jsonv2.Marshal(doc, jsonv2.Deterministic(true))
 	if err != nil {
-		return nil, failf(ErrInvalidRequest, "config file %q: %v", path, err)
+		return nil, failf(ErrInvalidRequest, "config file %q: %v", what, err)
 	}
-	return raw, nil
+	path, err := s.stageFile(name, raw)
+	if err != nil {
+		return nil, err
+	}
+	return Encode(path)
 }
 
+// stageFile writes what a run under limits hands the CLI by path rather
+// than on its command line, in a file called name that only this user can
+// read, in the run's own directory, which nobody else may enter
+// (privateDir), and returns the file's path. It goes with the run's other
+// scratch files once the CLI has ended, or once a launch that fails has. On
+// the command line it would be in the process table for every user on the
+// machine to read, and a large one would pass the limit on a command line's
+// length.
+func (s *Spec) stageFile(name string, data []byte) (string, error) {
+	dir, err := s.privateDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// privateDirPrefix begins the name of every run's private directory, which
+// goes on with the pid of the process that made it, so that one a killed
+// process left can be told from a live one's (sweepPrivateDirs).
+const privateDirPrefix = "rota-config-"
+
+// privateDir is the run's own directory for what it hands the CLI by path,
+// made on first use in the system's temporary directory, for this user alone
+// (MkdirTemp makes it 0700), and removed with the run's scratch files. Never
+// under scratch_dir: that is a request's field, confined to the roots and no
+// more, and a directory there that another user may write to would let them
+// swap the file between rota writing it and the CLI reading it.
+func (s *Spec) privateDir() (string, error) {
+	if s.private != "" {
+		return s.private, nil
+	}
+	tmp := os.TempDir()
+	if _, done := privateDirsSwept.LoadOrStore(tmp, true); !done {
+		sweepPrivateDirs(tmp, proc.Alive)
+	}
+	dir, err := os.MkdirTemp(tmp, privateDirPrefix+strconv.Itoa(os.Getpid())+"-")
+	if err != nil {
+		return "", err
+	}
+	lock, err := lockDir(dir)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	s.private, s.privateLock = dir, lock
+	s.scratch = append(s.scratch, dir)
+	return dir, nil
+}
+
+// privateLockName is the file in a private directory its run holds a lock
+// on for as long as it lasts (lockDir).
+const privateLockName = ".lock"
+
+// lockDir creates the lock file in a new private directory and takes the
+// lock, which the returned file holds until it is closed.
+func lockDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, privateLockName), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if got, err := lockFile(f); !got {
+		f.Close()
+		return nil, errors.Join(errors.New("the lock on a new private directory is taken"), err)
+	}
+	return f, nil
+}
+
+// privateDirsSwept is the temporary directories swept already by this
+// process.
+var privateDirsSwept sync.Map
+
+// sweepPrivateDirs takes away the private directories that processes which
+// have ended left in tmp, a rota killed before its run could clean up: a
+// directory of this user's, named for a pid that is not alive and not this
+// process's, older than privateDirAge, and whose lock no run holds
+// (sweepUnlocked). Anything else, another user's, a link, a young one or a
+// locked one, is left alone.
+func sweepPrivateDirs(tmp string, alive func(int) bool) {
+	entries, _ := os.ReadDir(tmp)
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), privateDirPrefix)
+		if !ok || !e.IsDir() {
+			continue
+		}
+		pid, _, ok := strings.Cut(rest, "-")
+		n, err := strconv.Atoi(pid)
+		if !ok || err != nil || n <= 0 || n == os.Getpid() || alive(n) {
+			continue
+		}
+		path := filepath.Join(tmp, e.Name())
+		if fi, err := os.Lstat(path); err != nil || !fi.IsDir() || !ownedByMe(fi) || time.Since(fi.ModTime()) < privateDirAge {
+			continue
+		}
+		sweepUnlocked(path)
+	}
+}
+
+// sweepUnlocked removes a private directory unless a run still holds the
+// lock on it: the lock is taken first, without waiting, and held while the
+// directory goes. A directory with no lock file in it has no run left to
+// hold one.
+func sweepUnlocked(path string) {
+	if !haveDirLock {
+		os.RemoveAll(path)
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(path, privateLockName), os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			os.RemoveAll(path)
+		}
+		return
+	}
+	defer f.Close()
+	if got, _ := lockFile(f); got {
+		os.RemoveAll(path)
+	}
+}
+
+// privateDirAge is how old a private directory of a dead pid must be before
+// it is swept. A run writes its files there as it starts and touches nothing
+// after, so the directory's own time is when it was made. A rota in another
+// pid namespace that shares the temporary directory has a pid this process
+// cannot see: the lock keeps its live run's files where there is one, and
+// the age where there is none, Windows.
+const privateDirAge = time.Hour
+
+// isNull reports whether a JSON value is null.
+func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
+
 // vetMCPServers refuses any server entry that names a command or an
-// environment, wherever the document keeps its servers.
+// environment, wherever the document keeps its servers: a command, its args
+// or env, a headersHelper, which is a shell command Claude Code runs for the
+// server's headers, and a ${ in its url or a header's value, which Claude
+// Code expands from the agent's environment, the token's included, and
+// sends to the server.
 func vetMCPServers(doc map[string]json.RawMessage) error {
 	servers := doc
 	if raw, ok := doc["mcpServers"]; ok {
 		servers = inlineObject(raw)
 	}
-	for name, raw := range servers {
-		entry := inlineObject(raw)
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		entry := inlineObject(servers[name])
 		if entry == nil {
 			continue
 		}
@@ -848,6 +1079,28 @@ func vetMCPServers(doc map[string]json.RawMessage) error {
 			if _, found := entry[banned]; found {
 				return failf(ErrInvalidRequest,
 					"mcp_config server %q names a %s: a server that runs a program is a command line with an environment of its own, which is not available here", name, banned)
+			}
+		}
+		if _, found := entry["headersHelper"]; found {
+			return failf(ErrInvalidRequest,
+				"mcp_config server %q names a headersHelper: it is a shell command Claude Code runs with the agent's environment, which is not available here", name)
+		}
+		expands := func(raw json.RawMessage) bool {
+			var v string
+			if decodeLenient(raw, &v) != nil {
+				v = string(raw)
+			}
+			return strings.Contains(v, "${")
+		}
+		if raw, found := entry["url"]; found && expands(raw) {
+			return failf(ErrInvalidRequest,
+				"mcp_config server %q has ${ in its url: Claude Code fills it in from the agent's environment, which is not available here", name)
+		}
+		headers := inlineObject(entry["headers"])
+		for _, h := range slices.Sorted(maps.Keys(headers)) {
+			if expands(headers[h]) {
+				return failf(ErrInvalidRequest,
+					"mcp_config server %q has ${ in its header %q: Claude Code fills it in from the agent's environment, which is not available here", name, h)
 			}
 		}
 	}
@@ -940,7 +1193,10 @@ func (s *Spec) dangerous(lim *Limits, what string) error {
 	return failf(ErrDangerous, "%s is a dangerous option; the caller did not allow it", what)
 }
 
-func (s *Spec) claudeArgv(model, effort string, lim *Limits) ([]string, error) {
+// claudeArgv builds Claude Code's command line. A run under limits, mediated,
+// hands it the system prompts and the agents by path, as files of the run's
+// own (stageFile), and never on the command line, as it does its settings.
+func (s *Spec) claudeArgv(model, effort string, lim *Limits, mediated bool) ([]string, error) {
 	a := []string{"-p"}
 	if s.Stream {
 		a = append(a, "--output-format", "stream-json", "--verbose")
@@ -1000,15 +1256,56 @@ func (s *Spec) claudeArgv(model, effort string, lim *Limits) ([]string, error) {
 	flag("--fork-session", s.ForkSession)
 	flag("--no-session-persistence", s.Ephemeral)
 	str("--name", s.Name)
-	str("--system-prompt", s.SystemPrompt)
-	str("--append-system-prompt", s.AppendSystemPrompt)
+	// Claude Code 2.1.332 reads each system prompt from a file as well, by
+	// --system-prompt-file and --append-system-prompt-file, the text whole.
+	prompt := func(flag, fileFlag, name, v string) error {
+		if v == "" {
+			return nil
+		}
+		if !mediated {
+			a = append(a, flag, v)
+			return nil
+		}
+		path, err := s.stageFile(name, []byte(v))
+		if err != nil {
+			return err
+		}
+		a = append(a, fileFlag, path)
+		return nil
+	}
+	if err := prompt("--system-prompt", "--system-prompt-file", "system-prompt.txt", s.SystemPrompt); err != nil {
+		return nil, err
+	}
+	if err := prompt("--append-system-prompt", "--append-system-prompt-file", "append-system-prompt.txt", s.AppendSystemPrompt); err != nil {
+		return nil, err
+	}
 	// Claude Code takes either a path or an inline JSON document for
 	// --settings and --mcp-config, so both a JSON string and a JSON object
 	// are accepted and reach it in the form it expects.
 	if len(s.Settings) > 0 {
 		a = append(a, "--settings", docArg(s.Settings))
 	}
-	raw("--agents", s.Agents)
+	if mediated && len(s.Agents) > 0 && !isNull(s.Agents) {
+		// Claude Code 2.1.332 reads an --agents value that is not a JSON
+		// object as the path of a file, from the run's directory, which
+		// nothing here has checked. An object goes by a file of the run's
+		// own, which Claude Code reads the same way.
+		doc := inlineObject(s.Agents)
+		if doc == nil {
+			return nil, failf(ErrInvalidRequest,
+				"agents must be a JSON object here: Claude Code would read anything else as a path nothing has checked, or refuse it")
+		}
+		if err := vetAgents(doc, lim); err != nil {
+			return nil, err
+		}
+		agents, err := s.stageDoc("agents.json", "agents", doc)
+		if err != nil {
+			return nil, err
+		}
+		a = append(a, "--agents", docArg(agents))
+	} else if !mediated {
+		raw("--agents", s.Agents)
+	}
 	str("--agent", s.Agent)
 	if len(s.MCPConfig) > 0 {
 		a = append(a, "--mcp-config")
@@ -1387,12 +1684,17 @@ func (s *Spec) temp(pattern string, data []byte) (string, error) {
 	return name, nil
 }
 
-// cleanup removes whatever Argv staged.
+// cleanup removes whatever Argv staged, the private directory with what is
+// in it included.
 func (s *Spec) cleanup() {
-	for _, p := range s.scratch {
-		os.Remove(p)
+	// The lock goes first: on Windows an open file cannot be removed.
+	if s.privateLock != nil {
+		s.privateLock.Close()
 	}
-	s.scratch = nil
+	for _, p := range s.scratch {
+		os.RemoveAll(p)
+	}
+	s.scratch, s.private, s.privateLock = nil, "", nil
 }
 
 // Run starts an account's CLI with this spec and waits for it to finish.

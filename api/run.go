@@ -140,7 +140,8 @@ type prepared struct {
 
 // runArgs is what a run hands Claude Code that could ask for Remote Control:
 // its raw args, then the --settings the spec's settings become, a path when
-// it is a JSON string and the document inline otherwise, as lib builds it.
+// it is a JSON string and the document inline otherwise, which is what lib
+// hands Claude Code, by a file of its own under limits.
 func runArgs(spec *rota.Spec) []string {
 	args := slices.Clone(spec.Extra)
 	if len(spec.Settings) > 0 {
@@ -162,9 +163,9 @@ func runArgs(spec *rota.Spec) []string {
 // run's settings, and a raw --settings may name any file the server can
 // read. The run's settings are left as they are. A run with no raw args,
 // which is every run a server that allows none takes, has its settings gain
-// the guard. Those are inline already, since every settings document a
-// caller under limits sends is vetted and handed over inline by the run
-// itself, so the guard adds nothing to its command line that was not there.
+// the guard. The run itself vets every settings document a caller under
+// limits sends and hands it over in a private file of its own, so the guard
+// puts nothing on its command line either.
 // A --managed-settings that would lift the guard refuses the run, and so
 // does a --settings that cannot be read.
 func guardRun(spec *rota.Spec, place func() (string, error)) error {

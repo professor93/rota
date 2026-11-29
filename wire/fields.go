@@ -106,7 +106,7 @@ var specFields = []Field{
 		Help:        "Further directories the agent may read and write, beyond the working directory."},
 	{Name: "scratch_dir", Kind: "string", Group: "context", Label: "Scratch directory",
 		Placeholder: "/srv/scratch",
-		Help:        "Where request-scoped temp files land (a grok prompt file, a codex schema). Empty means the system default; confined like every other path."},
+		Help:        "Where request-scoped temp files land (a grok prompt file, a codex schema). Empty means the system default; confined like every other path. A claude run's vetted settings, MCP files, system prompts and agents never go here: their private copies go in the system's temporary directory."},
 	{Name: "hermetic", Kind: "bool", Group: "context", Label: "Hermetic",
 		Help: "Run claude in a throwaway config directory: no shared identity, memory, skills or settings reach the run, and the directory is removed when it ends."},
 	{Name: "system_prompt", Kind: "text", Group: "context", Label: "System prompt",

@@ -157,3 +157,9 @@ func procStat(raw []byte) (state byte, group int, ok bool) {
 	}
 	return fields[0][0], group, true
 }
+
+// ownedByMe reports whether a file belongs to the user this process runs as.
+func ownedByMe(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}

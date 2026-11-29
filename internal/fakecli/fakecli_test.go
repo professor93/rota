@@ -83,6 +83,33 @@ func TestAFakeAskedToWarmUpDoesNothing(t *testing.T) {
 	}
 }
 
+// {{read:FLAG}} is what the file after the last FLAG held as the fake ran,
+// escaped as JSON string contents, and nothing when there is no such flag,
+// no value after it, or no such file.
+func TestTheFakeReadsTheFileAFlagNames(t *testing.T) {
+	dir := t.TempDir()
+	first, last := filepath.Join(dir, "first.json"), filepath.Join(dir, "last.json")
+	for p, body := range map[string]string{first: `{"a":1}`, last: `{"b":"x"}`} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := Install(t, dir, "claude", Spec{Stdout: []string{"S={{read:--settings}} M={{read:--mcp-config}}"}})
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--settings", first, "--settings", last}, `S={\"b\":\"x\"} M=`},
+		{[]string{"--settings", filepath.Join(dir, "gone"), "--mcp-config", first}, `S= M={\"a\":1}`},
+		{[]string{"--settings"}, "S= M="},
+	} {
+		out, err := exec.Command(path, c.args...).Output()
+		if err != nil || strings.TrimSpace(string(out)) != c.want {
+			t.Errorf("%q: the fake said %q (%v), want %q", c.args, out, err, c.want)
+		}
+	}
+}
+
 // WaitReady returns once the fake is up, with the pid of the fake itself.
 func TestWaitReadyGivesTheFakesPid(t *testing.T) {
 	dir := t.TempDir()
