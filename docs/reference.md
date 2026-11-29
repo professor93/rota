@@ -49,14 +49,14 @@ github.com/charmbracelet/x/vt, with ultraviolet and x/ansi from the same
 authors, to keep the screen of each held session; Bubble Tea, Lip Gloss and
 Bubbles, charm.land's bubbletea, lipgloss and bubbles, with
 github.com/charmbracelet/colorprofile, for the TUI, and rsc.io/qr v0.2.0
-for an invite's QR code there; golang.org/x/crypto/ssh
-for its SSH server; github.com/muesli/cancelreader to stop reading a
-terminal when an attach ends; and golang.org/x/sys to drop, on Linux, what
-was typed at the terminal before it is given back.
-Go 1.27 removed the last two temptation: `encoding/json/v2` is standard
-library now, so the hand-rolled JSON layer is gone and nothing here reaches
-for a faster JSON package. It was not always so: the server
-began on a router framework, which cost 23 modules and 100 packages —
+for an invite's QR code there; golang.org/x/crypto/ssh for its SSH server;
+github.com/muesli/cancelreader to stop reading a terminal when an attach
+ends; and golang.org/x/sys to drop, on Linux, what was typed at the
+terminal before it is given back. Go 1.27 removed the last temptation:
+`encoding/json/v2` is standard library now, so the hand-rolled JSON layer
+is gone and nothing here reaches for a faster JSON package. It was not
+always so: the server began on a router framework, which cost 23 modules
+and 100 packages —
 including an HTTP/3 stack, a MongoDB driver, protobuf, a YAML parser and a
 2018 commit of an abandoned library — to provide path matching the standard
 library has done since Go 1.22, plus a map alias. Removing it took the binary
@@ -99,7 +99,8 @@ sees its genuine first-party client because it *is* that client.
 
 Only what no CLI exposes is implemented here: logging an account in,
 refreshing its token, and reading its quota — plain documented OAuth
-endpoints, called with an honest `rota/<version>` user agent — the version `rota version` prints.
+endpoints, called with an honest `rota/<version>` user agent, the version
+`rota version` prints.
 
 Nothing global changes: a plain `claude` or `codex` in another terminal keeps
 whatever account it was already using, and two rota runs can sit on two
@@ -274,8 +275,9 @@ A reply that names nobody is refused, naming the account, and a login whose
 account has been removed meanwhile is refused, saying so. Nothing is written, no
 account is added, and the login stays parked; a refusal that can be put right
 by approving gives the URL again, and approving as the right account and giving
-the new code finishes the same login. An account rota knows by an e-mail and no uuid takes the approval of
-that e-mail, and learns its uuid from it. The same e-mail under a different
+the new code finishes the same login. An account rota knows by an e-mail and
+no uuid takes the approval of that e-mail, and learns its uuid from it. The
+same e-mail under a different
 account id at the provider is not the account, so approving again would not
 help: the refusal shows both ids, `rota login <provider>` makes it an account of
 its own, and `rota remove <id>` drops the old one. Nothing but `--yes` may
@@ -336,7 +338,10 @@ login, and anything after the id is passed to it (`--region mainland-cn`, say).
 | `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control character or a line break, or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control character or line break* — see *Remote Control* |
 | `--` | everything after it belongs to the vendor CLI, untouched |
 
-**`rota send <run-or-session> [text]`** — into a run started with `--input`, or, with no run of that id, into a held session named by its id, the start of one, or its name (see *Sending into a held session* in *[The daemon](#the-daemon)*).
+**`rota send <run-or-session> [text]`** — into a run started with
+`--input`, or, with no run of that id, into a held session named by its id,
+the start of one, or its name (see *Sending into a held session* in *[The
+daemon](#the-daemon)*).
 
 | | |
 |---|---|
@@ -591,8 +596,9 @@ terminal](#attaching-from-a-terminal)*): the chord, the card the first time,
 and the redial. `Ctrl-\` then `d` leaves the session running and comes back
 to the TUI, *left session api; it keeps running*, and a session that ends
 says so, *session api ended (exit 0)*. Opening takes a moment, *opening a
-session on account 2…*, and quitting meanwhile names it, *the session being
-opened on account 2*, and stops the session as soon as it is made, so
+session on #2 home@example.com…*, and quitting meanwhile names it, *the
+session being opened on #2 home@example.com*, and stops the session as soon
+as it is made, so
 nobody is left one they never saw. A refusal is the daemon's sentence: one
 for an account another session runs names that session. A daemon that has
 stopped since the header looked is no daemon, and the CLI runs here. A TUI
@@ -1271,9 +1277,10 @@ rota serve --config /etc/rota/server.toml        # or write it all down once
 
 The token is mandatory and is checked in constant time. Ten bad tokens from
 one address within an hour block that address for an hour. It is one
-principal among several — see *Who is asking* below for the people and the
-other tokens a file may name, each with a role. Prefer
-`ROTA_TOKEN` to `--token`: a command line is in the process table, where
+principal among several — see *[Who is asking, and what they may
+do](#who-is-asking-and-what-they-may-do)* for the people and the other
+tokens a file may name, each with a role. Prefer `ROTA_TOKEN` to
+`--token`: a command line is in the process table, where
 every process on the machine can read it — including the agents this server
 starts, which have a shell. The server warns once at startup when it sees
 the flag.
@@ -1485,7 +1492,7 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/terminals` | control | `{"account":1,"args":[],"cwd":"…","cols":120,"rows":40,"label":"…"}` — start one, with `"resume":"<conversation id>"` on a Claude Code conversation (*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*); `503` when the server is stopping as it starts, and a held session started by then goes on running for the next daemon to take up. Over the control socket alone, `"env":["NAME=value",…]` is the environment a held session starts from in place of the daemon's, which its holder keeps the variables that describe another terminal out of, and `"remote_control":true`, or the session's name, starts an account's CLI with Claude Code's Remote Control on for whichever account is chosen, turning its setting on first and refusing what could not work, by the same rule and in the same words as `rota run --remote-control`. So are a claude account's `args` that ask for Remote Control themselves, in the spellings *[Remote Control](#remote-control)* lists, which are handed over as they are once the account is readied. An empty `env` is `400`, since it would start the session with no `PATH`. Where `terminal.remote_control` is true, a control principal on the port may send `remote_control` too, readied the same way, and the audit log's `terminal remote control` names who did; the rest stay the socket's. From a token or a page's user each is otherwise `403`: *env is taken only over the control socket*, *remote_control is taken only over the control socket*, or *--remote-control and the remote-control subcommand are taken only over the control socket, as remote_control is*, and a `--settings` rota cannot read is *--settings that rota cannot read is taken only over the control socket, since it could turn Remote Control on*. Another provider's `args` and a shell's are not read for it. A claude account whose remote control setting is off is launched behind Claude Code's own `disableRemoteControl`, in a file readable by this user alone that `--settings` names at both ends of the arguments, with the session's own one in a flag's position folded in and one that is another flag's value left as it is; over the socket one rota cannot read is `400` *--settings that rota cannot read leaves no way to keep Remote Control off in this session, so it is not started; name a settings file rota can read, or give the settings inline* |
 | `DELETE` | `/v1/terminals/{id}` | control | end one: a hangup, then a kill three seconds later, or five for a held session, whose holder kills its own CLI at three and records how it ended; a running held session the daemon is not linked to is hung up by signal, once however often it is asked, and only while its pid is still the holder its record names: `409` when it is not, or when its record names no process this rota can check. A stopped held session being resumed or moved is stopped by stopping that, `200 {"ok":true}` |
 | `PATCH` | `/v1/terminals/{id}` | control | a held session changed, on the rota daemon: `{"resume":true,"cols":120,"rows":40}` starts a stopped claude one again under its own id on its conversation, `{"account":13}` moves its chat to another claude account, live or stopped, asking first with `409` `reason` `confirm` when that costs something and made with `"confirm":true`, and `{"forget":true}` forgets a stopped one; `env` over the control socket alone, as `POST`'s. The answer is the description, `{"ok":true}` for a forget, or the error with a `reason`: `not_found`, `running`, `moving`, `conversation`, `provider`, `confirm`, `not_held` or `foreign` — see *[Resuming, moving and forgetting](#resuming-moving-and-forgetting)* |
-| `GET` | `/v1/terminals/{id}/ws` | watch | attach to one, `?since=N` in bytes and `?mode=watch` to look without taking the keyboard; what may be sent *back* in is decided per frame. A held session the daemon is not linked to answers `409`, saying why, and so does an attach over `ctl.sock` that would close a loop of held sessions attached into each other (*[Attaching from a terminal](#attaching-from-a-terminal)*) |
+| `GET` | `/v1/terminals/{id}/ws` | watch | attach to one, `?since=N` in bytes and `?mode=watch` to look without taking the keyboard; what may be sent *back* in is decided per frame. A held session the daemon is not linked to answers `409`, saying why, and so does an attach over the control socket that would close a loop of held sessions attached into each other (*[Attaching from a terminal](#attaching-from-a-terminal)*) |
 | `POST` | `/v1/terminals/{id}/messages` | control | `{"text":"…","force":false}` — type a message into a held session the way a person would, once it is ready for one: the text, then Enter. It is typing, so the keyboard must be free or held by the sender's own person, and until it is typed nobody else types into the session but one Esc or Ctrl-C. `200 {"ok":true}` once typed; `409` with `reason` `waiting` (the CLI waits on its person, where Enter may approve something; `"force":true` types anyway), `keyboard` (with `holder`), `ended`, `moving` (a session being resumed or moved, which is typed into once it has), or `not_held` (a terminal that is not a held session, or one the daemon is not linked to); `504` with `reason` `timeout` when it never became ready in 30 seconds |
 | `PATCH` | `/v1/accounts/{id}` | control | `{"order":1,"threshold":80,"cwd":"/srv/api","config_dir":"/srv/homes/api","sessions":"own","remote_control":true,"long":"forget"}` — its place in the rotation, when to move on, where it belongs, where its conversations live (`shared`, `own`, or a directory — confined exactly as `config_dir` is), whether a claude account keeps its own `.claude.json` for Claude Code's Remote Control, and `"long":"forget"` to throw away its long-lived token. A `remote_control` that changes the setting, on or off, is taken over the control socket alone, since it decides whose claude.ai identity the account's Remote Control acts as: from anybody else the whole request is `403` *remote_control is taken only over the control socket*, and nothing is changed. One that is what the setting already is changes nothing and is taken from anybody, so a client may send back what it read |
 | `DELETE` | `/v1/accounts/{id}` | control | forget it, and delete the home rota made for it, staged credentials included; a `config_dir` somebody chose holds their memory and skills and stays, but for the account's login in it. A claude account's daemon is stopped first, and its macOS keychain item removed before its home |
@@ -1495,10 +1502,9 @@ see *Who is asking, and what they may do*.
 | `POST` | `/v1/auth/{id}` | control | likewise for `POST /v1/login/{id}` |
 | `POST` | `/v1/invites` | control | `{"ttl":"10m"}` → `{"url","expires"}` — a single-use link that signs somebody in as a watcher |
 
-The `/v1/terminals`, `/assets/xterm/` and `/assets/term/` rows exist only where
-`routes.terminal` is on, and the pages and `/assets/` only where a page is
-served. A group that is off is not registered, so its paths answer `404`
-like any path this server never had.
+The `/v1/terminals`, `/assets/xterm/` and `/assets/term/` rows exist only
+where `routes.terminal` is on, and the pages and `/assets/` only where a
+page is served; a group that is off answers `404`, as above.
 
 ```sh
 curl -H "authorization: Bearer $T" -X POST localhost:8787/v1/accounts/1/run \
@@ -1570,13 +1576,14 @@ older files only after it: if it cannot be moved, nothing older is touched,
 writing goes on into the same file, which keeps growing, and the next try
 waits for another 20 MiB. A `rota.log.0` or `rota.log.folding` that a crash
 left in the middle of a rotation joins the chain as the newest old files
-when the log is opened, and before the next rotation, rather than written over; one that
-cannot be moved, such as another user's in a shared directory, is left where
-it is and costs no older file. If the new file cannot be opened after a
-rotation, the log goes to stderr until it can: the file is tried again
-after a minute, or once another 20 MiB has gone to stderr, whichever is
-first, and each switch, either way, is said once on stderr. A server that
-then stops with an error says it there once, not twice.
+when the log is opened, and before the next rotation, rather than written
+over; one that cannot be moved, such as another user's in a shared
+directory, is left where it is and costs no older file. If the new file
+cannot be opened after a rotation, the log goes to stderr until it can: the
+file is tried again after a minute, or once another 20 MiB has gone to
+stderr, whichever is first, and each switch, either way, is said once on
+stderr. A server that then stops with an error says it there once, not
+twice.
 
 One log file belongs to one server. Two servers given the same path each
 rotate it on their own count, and one may move the file out from under the
@@ -1606,11 +1613,11 @@ the two differ like this:
 
 | | `rota serve` (foreground) | the daemon |
 |---|---|---|
-| Started by | a person, as always | `rota serve start`, or a supervisor running `rota serve start --foreground` |
+| Started by | a person, as always | `rota serve start` — by a person, or `--ctl-only` by `rota run --detach` and the TUI's Sessions when none runs — or a supervisor running `rota serve start --foreground` |
 | Runs | with its flags and defaults, unchanged | `rota serve start --foreground`, with the file's settings and no flags but `--ctl-only` and `--config` |
 | Sessions | terminals in its own process; stopping it ends them | held sessions, one holder process each, which outlive it |
 | TCP | `127.0.0.1:8787` by default, with a token | only where `server.toml` sets `[server] listen`, and never with `--ctl-only` |
-| `ctl.sock` | no | always |
+| control socket | no | always, `ctl.sock` |
 | SSH | with `[ssh] enabled` and `[routes] terminal` | with `[ssh] enabled`, and never with `--ctl-only` (*[Over SSH](#over-ssh)*) |
 | Token | `--token`, `ROTA_TOKEN` or the file, and it will not start without one | `ROTA_TOKEN` or the file's, or else 32 random bytes held in memory and never written |
 | Logs | stderr, or `log_file` | `<store>/daemon.log`, or `log_file`; never stderr |
@@ -1793,16 +1800,16 @@ proxy and CA variables `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`,
 `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`, each only when
 `install` finds it set, an empty one too, exactly as it had it, so the daemon's
 own refreshes, usage readings and model lists reach the API as the shell that
-installed it did. A CLI the daemon holds, on a login or on an API key, is launched as any CLI
-is, with the proxy and certificate variables a launch drops taken out: only `NO_PROXY` and
-`no_proxy` reach it, and its proxy is the one in Claude Code's own settings,
-`env` in its `settings.json`. With any of them the file is written readable by
-its owner alone, since a proxy URL can hold a password, and `install` says one
-more line naming them, never their values; the daemon's environment still
-shows them to your own user, in `launchctl print` or `/proc`. With none set
-the unit is as it was. Nothing else of
-that environment is. A supervisor does not pass `ROTA_TOKEN`, so a daemon
-that opens a TCP port wants `auth.token_file` or `[[users]]` in
+installed it did. A CLI the daemon holds, on a login or on an API key, is
+launched as any CLI is, with the proxy and certificate variables a launch
+drops taken out: only `NO_PROXY` and `no_proxy` reach it, and its proxy is
+the one in Claude Code's own settings, `env` in its `settings.json`. With
+any of them the file is written readable by its owner alone, since a proxy
+URL can hold a password, and `install` says one more line naming them, never
+their values; the daemon's environment still shows them to your own user, in
+`launchctl print` or `/proc`. With none set the unit is as it was. Nothing
+else of that environment is. A supervisor does not pass `ROTA_TOKEN`, so a
+daemon that opens a TCP port wants `auth.token_file` or `[[users]]` in
 `server.toml`; the control socket needs no token. The systemd unit has
 `KillMode=process` and the launchd agent `AbandonProcessGroup`, so stopping
 either stops the daemon and never its sessions, and each restarts a daemon
@@ -1857,8 +1864,9 @@ then named with it: *XDG_RUNTIME_DIR=/run/user/<uid> systemctl --user
 disable --now <unit>: …*. `install` from there writes that environment's
 `PATH` into the unit, as it always writes the one it runs in — `sudo`'s
 `secure_path` where it sets one, or cron's, often `/usr/bin:/bin` — so a
-CLI in `~/.local/bin` may not be found; give it yours: `PATH=$HOME/.local/bin:$PATH rota
-serve install`, or install from a login of your own.
+CLI in `~/.local/bin` may not be found; give it yours:
+`PATH=$HOME/.local/bin:$PATH rota serve install`, or install from a login of
+your own.
 
 A supervisor that still cannot be asked — no manager listening there, say
 — may leave the daemon running under the unit, and systemd, once it
@@ -1979,17 +1987,16 @@ the start of one four characters or longer, or the label, the name or the
 folder of a running one — an id it begins before a name, and two of either
 an error that names their ids. So the word `--detach` said, the folder for
 a session nobody labelled, goes on finding it once its CLI names the
-conversation; the title the CLI sets finds nothing. A run started with `--input` of that id is tried first, as it always
-was; a target with a path in it is never a run's. White space at either
-end of the word, or of a name, is not read, for a run or a session:
-`" api"` finds api, and three characters of an id and a space are three,
-too few to begin one. It waits until the CLI
-is ready for a message — idle, by Claude Code's own record of the session,
-or 1.5 seconds without output where there is none — for up to 30
-seconds, and while it waits nobody else types into the session but one
+conversation; the title the CLI sets finds nothing. A run started with
+`--input` of that id is tried first, as it always was; a target with a path
+in it is never a run's. White space at either end of the word, or of a name,
+is not read, for a run or a session: `" api"` finds api, and three
+characters of an id and a space are three, too few to begin one. It waits
+until the CLI is ready for a message — idle, by Claude Code's own record of
+the session, or 1.5 seconds without output where there is none — for up to
+30 seconds, and while it waits nobody else types into the session but one
 Esc or Ctrl-C. It prints nothing once the text is in, or `{"ok":true}` with
-`--json`.
-Every refusal exits 1:
+`--json`. Every refusal exits 1:
 
 ```
 rota: session api is waiting for a permission or a question, and Enter there may approve a tool; --force sends anyway
@@ -2263,7 +2270,7 @@ install` and the daemon itself refuse a store with no room for it, though
 than the 100 a unix socket can have; a shorter ROTA_HOME fixes it*. Stopping
 the daemon removes the socket — before it lets go of the claim, and only
 while the file at the path is still that socket, so a daemon that took the
-store over is never left without its own. It runs on linux and macOS, as the
+store over is never left without its own. It runs on Linux and macOS, as the
 daemon does.
 
 #### What is written down
@@ -2905,10 +2912,10 @@ with `TERM=xterm-256color` and `COLORTERM=truecolor` added and the request's
 `args` appended verbatim. For a claude account whose remote control setting
 is off, those `args` go behind Claude Code's own guard against Remote
 Control, `{"disableRemoteControl":true}` in a private file named by
-`--settings` at both their ends, as *[Remote Control](#remote-control)* says. A plain login shell is
-available, and only if the file says so.
+`--settings` at both their ends, as *[Remote Control](#remote-control)*
+says. A plain login shell is available, and only if the file says so.
 
-It runs on **linux and macOS**. A pseudo-terminal is a Unix device; a server
+It runs on **Linux and macOS**. A pseudo-terminal is a Unix device; a server
 asked for one anywhere else refuses to start, naming the platform, rather
 than failing at the first terminal somebody opens.
 
@@ -3076,20 +3083,20 @@ while the CLI waits on a permission or a question, `quiet` after 30 seconds
 with no output, or `stopped`; `waiting_for`, what the CLI's own registry
 says it waits on its person for, a permission or a question, and `""` while
 it waits for nothing and once it has stopped, carried only by a session the
-daemon holds, never by one described from its record alone; and `name`, the first there
-is of the label, the CLI's own name for the conversation, and the folder — what its record
-calls it too, so `rota list --sessions` and `rota send` use the same name,
-and the title never changes it. A held session is never
-ended for being idle. `reachable` is whether the daemon's link to its
-holder is up; `conversation_cwd` is the folder the conversation is in,
-which for a worktree is not `cwd`; `resumable` is a stopped claude
+daemon holds, never by one described from its record alone; and `name`, the
+first there is of the label, the CLI's own name for the conversation, and
+the folder — what its record calls it too, so `rota list --sessions` and
+`rota send` use the same name, and the title never changes it. A held
+session is never ended for being idle. `reachable` is whether the daemon's
+link to its holder is up; `conversation_cwd` is the folder the conversation
+is in, which for a worktree is not `cwd`; `resumable` is a stopped claude
 session, ended or interrupted, whose conversation is known, as *Resuming,
-moving and forgetting* says; and `ended_at` is when a stopped one stopped.
-A held claude reports its conversation in its own `sessions/<pid>.json`,
-which the holder believes only when its `procStart` is the CLI's own start
-in the form Claude Code writes it on that system — the tick it started at
-on Linux, its start in UTC on macOS — and its `pidDomain`, if it names one,
-is this machine's pid space; any other file teaches the session nothing.
+moving and forgetting* says; and `ended_at` is when a stopped one stopped. A
+held claude reports its conversation in its own `sessions/<pid>.json`, which
+the holder believes only when its `procStart` is the CLI's own start in the
+form Claude Code writes it on that system — the tick it started at on Linux,
+its start in UTC on macOS — and its `pidDomain`, if it names one, is this
+machine's pid space; any other file teaches the session nothing.
 
 A daemon that starts takes up every holder still running on its store, as
 if it had started it, and a viewer's offsets go on meaning the same bytes:
@@ -3113,10 +3120,11 @@ ending always wins. An interrupted session's age, and its `ended_at`, are
 measured from the moment the daemon saw its holder go, which is written into
 its record, or with no daemon there from the last time its holder touched
 it, which it does every minute: within a minute of when the holder went.
-`ended_at` reads the same before and after the daemon stops keeping it. Once `keep_stopped` has passed, the
-session's directory under `<store>/terminals/` is deleted, and nothing else:
-never a worktree, and never a directory whose lock is held. `max_sessions`
-counts every running holder on the store, these ones included.
+`ended_at` reads the same before and after the daemon stops keeping it. Once
+`keep_stopped` has passed, the session's directory under
+`<store>/terminals/` is deleted, and nothing else: never a worktree, and
+never a directory whose lock is held. `max_sessions` counts every running
+holder on the store, these ones included.
 
 #### Resuming, moving and forgetting
 
@@ -3328,13 +3336,9 @@ before anything starts, *the arguments name two conversations, c0ffee11 and
 `rota run --resume <id> --fork` is how to fork one. A resume need not
 name an account to stay where it is: a stopped session's resume is on the
 account it ran on, and a conversation's on the account whose home holds it
-while that account can take it. And a newer copy wins over an older one:
-when the target's home already holds the conversation and another account's
-copy is newer and goes on from it, what was said there is added to the
-target's copy, so a chat moved to another account and back keeps everything;
-a copy that has forked from the target's, taken on separately on two
-accounts, is left alone, and the store says where the rest was said. `rota
-run --resume` brings a conversation the same way.
+while that account can take it. A newer copy on another account is
+brought over an older one, as *[One field per thing](#one-field-per-thing)*
+says, for a resume, a move and `rota run --resume` alike.
 
 #### The socket
 
@@ -3645,12 +3649,12 @@ mid-stream `gap` moves the offset to its `to`. Close code `1013` is "you
 fell behind", and it goes back at once; anything else waits 1, 2, 4, 8 and
 then 15 seconds. A `gap` frame is written into the terminal itself as a dim
 line, *… N bytes were not kept …*, because a terminal that looked continuous
-when it was not is worse than a visible hole. An `exit` stops all of it. There is never a
-second socket for one terminal, and leaving the page or choosing another
-terminal closes the one there is with a clean `1000`. A held session's
-`state` frames change the list, the strip, the information and the dock as
-they arrive, so a session that starts waiting on its person says so at once
-rather than at the next poll.
+when it was not is worse than a visible hole. An `exit` stops all of it.
+There is never a second socket for one terminal, and leaving the page or
+choosing another terminal closes the one there is with a clean `1000`. A
+held session's `state` frames change the list, the strip, the information
+and the dock as they arrive, so a session that starts waiting on its person
+says so at once rather than at the next poll.
 
 **What the page does not attach to.** A held session whose description says
 it cannot be attached to — one that has stopped and is listed from its
@@ -3660,16 +3664,16 @@ however long the page stays open and whatever retries, polls and sign-ins
 happen meanwhile. The strip reads *stopped*, with no keyboard to take, and
 the screen names the session and says why, how it ended in the words of
 its list row: *interrupted: its holder went away; its screen is not kept*
-or *ended, exit 0; its screen is not kept*, *made by rota 1.4.0-beta.3, which this
-rota cannot attach to; stop it, or attach with that version*, or *no
-session 9a4c1e77b2d05f31 on this server*. A description that got no answer
-is tried again as a dropped socket is, and the retry asks for the
-description before any socket, so an id the server does not have is said
-as soon as the server answers, and nothing more is tried. A session the
-server lists keeps its information, from its description; an id it does
-not have has none, and the information says what the screen says. Once
-the list says a session shown so may be attached to, as after a resume
-from the TUI, the page attaches to it, from the top.
+or *ended, exit 0; its screen is not kept*, *made by rota 1.4.0-beta.3,
+which this rota cannot attach to; stop it, or attach with that version*, or
+*no session 9a4c1e77b2d05f31 on this server*. A description that got no
+answer is tried again as a dropped socket is, and the retry asks for the
+description before any socket, so an id the server does not have is said as
+soon as the server answers, and nothing more is tried. A session the server
+lists keeps its information, from its description; an id it does not have
+has none, and the information says what the screen says. Once the list says
+a session shown so may be attached to, as after a resume from the TUI, the
+page attaches to it, from the top.
 
 **The information**, on the right: a held session's name, or another
 terminal's label; its status, with what it waits for while it does (*needs
@@ -3915,7 +3919,7 @@ ending: the terminal ends with code `-1`, `lost: true`, and the description
 says *the sharing process went away*. Shared terminals count against
 `max_sessions` like the rest.
 
-It runs on **linux and macOS**, and is refused by name anywhere else:
+It runs on **Linux and macOS**, and is refused by name anywhere else:
 `--share` needs a pseudo-terminal for the CLI, a raw mode for the window you
 are at, and a signal when that window is dragged. Standard input that is not
 a terminal is refused too, with *--share needs a terminal to share* — there
@@ -4017,7 +4021,7 @@ scrollback, up to `scrollback_bytes`. An upgrade changes only the holders
 started after it: one it left behind is taken up like any other while the
 two speak a protocol in common.
 
-**This machine's own commands** reach the daemon over `ctl.sock` as the
+**This machine's own commands** reach the daemon over its control socket as the
 principal `local`, with no token, since the socket's permission and the
 kernel's word on who connected are the whole authorization. Inside a held
 session — the agent in it, or anything it started — a caller may only
@@ -4078,7 +4082,8 @@ as the page does, by the same rules.
   holds at priority 20**, under a ceiling of 20, so the agent sets
   `Interactive`, which runs them as a daemon started by hand runs (*Under a
   supervisor*, in *[The daemon](#the-daemon)*).
-- **Watch-only on `ctl.sock` is a guard against accidents, not a wall.** A
+- **Watch-only on the control socket is a guard against accidents, not a
+  wall.** A
   process inside a held session that leaves both its parent and its
   session, as a daemon does by forking twice, leaves the rule with it, and
   so does one that signs in over SSH with this user's own key (*[Over
@@ -4124,9 +4129,9 @@ would be shown its own output, print it again, and so on without end, so
 *you are
 inside api; attaching to it would feed it its own output*, exit `1`.
 `Ctrl-\` `n` and `p` pass it over too. A process is inside a session as
-`ctl.sock` tells it (*[The control socket](#the-control-socket)*), and one
-that cannot be placed is let through. Over SSH nothing can tell (*[Over
-SSH](#over-ssh)*).
+the control socket tells it (*[The control socket](#the-control-socket)*),
+and one that cannot be placed is let through. Over SSH nothing can tell
+(*[Over SSH](#over-ssh)*).
 
 Nor does it close a loop. Two sessions attached into each other — inside
 `a` an attach to `b`, then inside `b` one to `a` — would each show the
@@ -4137,8 +4142,8 @@ would close a loop, of two sessions or of more: *rota: session a shows
 session b already, through an attach inside it; attaching to a from inside
 b would feed both their own output without end*, with the sessions' ids,
 exit `1`, and `n` and `p` pass such a session over, as *Switching* says. The
-TUI's attach and its preview are attaches too. It sees what `ctl.sock`
-places, as above: an attach from a process it cannot place, or over SSH,
+TUI's attach and its preview are attaches too. It sees what the control
+socket places, as above: an attach from a process it cannot place, or over SSH,
 is let through.
 
 `--attach` takes the session and nothing else: no account (*--attach takes a
@@ -4146,7 +4151,7 @@ session, not an account: rota run --attach <session>*), no prompt or CLI
 arguments, and none of `--detach`, `--share`, `--label` or
 `--remote-control` (*--attach joins a session that is running; it takes no
 --detach, --share, --label or --remote-control*), each a usage error. It runs
-on linux and macOS, as the daemon does, and anywhere else is refused with
+on Linux and macOS, as the daemon does, and anywhere else is refused with
 *held sessions and the rota daemon run on linux and macOS*.
 
 **The chord.** One key is rota's while you are attached, `Ctrl-\`, and only
@@ -4508,7 +4513,7 @@ user and the command's word, never its arguments; `ssh signed out`. Never a
 key.
 
 **A limit, the same as the double fork.** An agent inside a held session
-may watch only on `ctl.sock` (*[The control
+may watch only on the control socket (*[The control
 socket](#the-control-socket)*), but it runs as this user, so it can read
 this user's own SSH key in `~/.ssh`, or use the agent behind
 `SSH_AUTH_SOCK`, and sign in over SSH as the person that key belongs to,
@@ -5038,11 +5043,12 @@ origin, a sign-in, a stylesheet and a script — `/assets/page.css` and
 the session and the sign-in, so there is one copy of that and not two that
 drift apart. Each page links to the other where the other is served.
 
-It asks `GET /v1/session` first. Signed out, it offers a name and a password, with
-the bearer token underneath it as the way this page has always been used —
-and a token is still proved against `/v1/accounts`, the first thing the page
-needs anyway, so a right one costs no extra round trip. A token is kept in
-that tab and nowhere else; a sign-in is a cookie the page never sees.
+It asks `GET /v1/session` first. Signed out, it offers a name and a
+password, with the bearer token underneath it as the way this page has
+always been used — and a token is still proved against `/v1/accounts`, the
+first thing the page needs anyway, so a right one costs no extra round trip.
+A token is kept in that tab and nowhere else; a sign-in is a cookie the page
+never sees.
 
 Signed in, the header says who and as what, with a way out. A `watch`
 principal — somebody who signed in with that role, a watch token, or a
@@ -5053,9 +5059,9 @@ stream work as they always did. The server refuses those acts regardless;
 the page is so that nobody has to find that out by being refused.
 
 Five sections down the left, reachable by their number keys: **Ask**,
-**Accounts**, **Running**, **Sign in**, **Console**. That is the whole page — one rail,
-one working column, one output column, and no nested tab bars to lose your
-place in.
+**Accounts**, **Running**, **Sign in**, **Console**. That is the whole page
+— one rail, one working column, one output column, and no nested tab bars to
+lose your place in.
 
 **Ask** is generated from `/v1/schema`, so it offers exactly what the server
 accepts — the models *that account* may use, the effort levels its provider
@@ -5134,8 +5140,8 @@ log, a settings or MCP file. The list is exhaustive by test, because a field
 left out is one a caller can point at the token store: an agent that reads a
 file and describes it is an exfiltration primitive. It confines what is
 actually a path, too: grok writes its debug log where it is told, while Claude
-Code's `--debug` takes a category filter and reaches no file at all. Without `--root` a caller
-may name any directory, and the server says so at startup.
+Code's `--debug` takes a category filter and reaches no file at all. Without
+`--root` a caller may name any directory, and the server says so at startup.
 
 What `--root` confines is what a *request* names. It does not confine what
 the agent's own tools read once it is running: an agent with a shell reads
@@ -5159,17 +5165,17 @@ loses. **An inline MCP document, and settings carrying those keys** —
 Claude Code's settings may carry an `env` block and an MCP server is a
 command line with an environment, either of which sends the OAuth token
 wherever the request likes; a *path* to an MCP file of URL-only servers,
-with nothing in them to run or expand, is still accepted. **Plugin URLs** — a plugin is code fetched from
-wherever the URL points, and a plugin carries hooks, which are the commands
-the settings gate above exists to refuse; `plugin_dirs` inside a `--root`
-stays, because that is content the operator chose. **Config overrides**
-(`config`) — codex's configuration names the endpoint the run is sent to, so
-`-c model_providers.x.base_url=…` sends the prompt, the context and the
-credential to a host the caller picked. That was tested against the real
-binary: it posted the whole request to a listener on localhost and waited for
-the reply, which is also how an agent is told what to do next. rota already
-drops `OPENAI_BASE_URL` from the child environment for the same reason; the
-config route was the same act by another door.
+with nothing in them to run or expand, is still accepted. **Plugin URLs** —
+a plugin is code fetched from wherever the URL points, and a plugin carries
+hooks, which are the commands the settings gate above exists to refuse;
+`plugin_dirs` inside a `--root` stays, because that is content the operator
+chose. **Config overrides** (`config`) — codex's configuration names the
+endpoint the run is sent to, so `-c model_providers.x.base_url=…` sends the
+prompt, the context and the credential to a host the caller picked. That was
+tested against the real binary: it posted the whole request to a listener on
+localhost and waited for the reply, which is also how an agent is told what
+to do next. rota already drops `OPENAI_BASE_URL` from the child environment
+for the same reason; the config route was the same act by another door.
 
 `--allow-raw-flags` re-opens all four for an operator who is the only caller,
 and it is one flag rather than four because they are one question: whether
@@ -5488,14 +5494,16 @@ a setting: the active profile of the Anthropic configuration directory Claude
 Code shares with the `ant` CLI and the Anthropic SDKs. The warning follows the
 directory the launch's Claude Code will read, from the environment rota hands
 it: `anthropic` in `XDG_CONFIG_HOME`, else `.config/anthropic` in `HOME`, a
-relative value read from the directory the CLI starts in. `ANTHROPIC_CONFIG_DIR`,
-which Claude Code would read first, is one of the variables every launch drops,
-so a directory it names is never read. The profile is `configs/<name>.json`
-there, `<name>` being what `active_config` says, or `default`. When its `authentication.type` is `oidc_federation` — workload
-identity federation — Claude Code signs in with it ahead of the login in its
-credential store, so ahead of the login rota keeps in every account's home.
-rota changes nothing and stops nothing for it; a launch on the account's login
-prints one warning naming the file, never anything in it:
+relative value read from the directory the CLI starts in.
+`ANTHROPIC_CONFIG_DIR`, which Claude Code would read first, is one of the
+variables every launch drops, so a directory it names is never read. The
+profile is `configs/<name>.json` there, `<name>` being what `active_config`
+says, or `default`. When its `authentication.type` is `oidc_federation` —
+workload identity federation — Claude Code signs in with it ahead of the
+login in its credential store, so ahead of the login rota keeps in every
+account's home. rota changes nothing and stops nothing for it; a launch on
+the account's login prints one warning naming the file, never anything in
+it:
 
 ```
 warning: claude/you@example.com: /home/you/.config/anthropic/configs/ci.json
@@ -5801,11 +5809,12 @@ work refused, in the same words. From a bearer token or a page's user each is
 refused, except a terminal's `remote_control` where `terminal.remote_control`
 is true, and so is a `--settings` rota cannot read; an invite only watches and
 is refused before that. Over the socket a `--settings` rota cannot read is
-Claude Code's to refuse, and does not hide another one that asks. A `PATCH remote_control` that changes the setting is
-refused the same way, because the setting decides whose claude.ai identity a
-session can be reached through. `rota run 2 --detach -- --rc` goes to the
-daemon over its socket, which readies the account, and the command says the
-setting is on from now on.
+Claude Code's to refuse, and does not hide another one that asks. A `PATCH
+remote_control` that changes the setting is refused the same way, because
+the setting decides whose claude.ai identity a session can be reached
+through. `rota run 2 --detach -- --rc` goes to the daemon over its socket,
+which readies the account, and the command says the setting is on from now
+on.
 
 Reading arguments cannot see what is typed into a session: `/remote-control`,
 `/rc`, or `/config`, whose "Enable Remote Control for all sessions" writes
@@ -5814,15 +5823,16 @@ later session connects at startup. So every claude process a server starts
 for an account whose setting is off goes behind Claude Code's own guard. That
 covers a web or SSH terminal, a held session however it was asked for
 (`rota run --detach` included), and a run: `/v1/run`, with `input` or
-without, and the run WebSocket. It is the setting `{"disableRemoteControl":true}`,
-named by `--settings` at both ends of the process's arguments. With it, Claude Code
-refuses `claude remote-control`, the `--remote-control` and `--rc` flags,
-auto-start, and the in-session toggle. `--settings` ranks above your own, a
-project's and a local settings file, so a `remoteControlAtStartup` there does
-not start it, and only managed settings rank higher. rota relies on Claude
-Code honouring `disableRemoteControl` as documented: only the refusal of
-`claude remote-control` could be read in Claude Code's own code, and nothing
-is run to check the rest.
+without, and the run WebSocket. It is the setting
+`{"disableRemoteControl":true}`, named by `--settings` at both ends of the
+process's arguments. With it, Claude Code refuses `claude remote-control`,
+the `--remote-control` and `--rc` flags, auto-start, and the in-session
+toggle. `--settings` ranks above your own, a project's and a local settings
+file, so a `remoteControlAtStartup` there does not start it, and only
+managed settings rank higher. rota relies on Claude Code honouring
+`disableRemoteControl` as documented: only the refusal of `claude
+remote-control` could be read in Claude Code's own code, and nothing is run
+to check the rest.
 
 Claude Code reads only the last `--settings` it finds where a flag stands. A
 session's own one, standing there as Claude Code 2.1.322's parser reads it,
@@ -5895,9 +5905,9 @@ settings, a project's, the managed settings files and `.claude.json`. A run
 is `claude -p`, which never auto-connects, and is not warned. Neither is an
 account on an API key or with `--config`: `rota set --remote-control on`
 refuses either, and Claude Code refuses it Remote Control anyway. The
-warning changes nothing. Managed policy from MDM, the macOS profile or the Windows
-registry, or from the server is not read for it, and the organisation's
-default is Claude Code's alone to know.
+warning changes nothing. Managed policy from MDM, the macOS profile or the
+Windows registry, or from the server is not read for it, and the
+organisation's default is Claude Code's alone to know.
 
 In your own terminal the CLI's own arguments stay yours:
 `rota run 2 -- --rc`, or `-- remote-control`, hands Claude Code exactly that,
@@ -5916,8 +5926,8 @@ arguments is refused when the current directory cannot be read, as it is
 inside a held session; run it from a directory that exists, or ask for it
 with rota's own --remote-control, before --*.
 
-An account with `--config` has no Remote Control in 1.3.0: it runs on a
-token, which Remote Control refuses. `rota run --remote-control`, `rota set
+An account with `--config` has no Remote Control: it runs on a token,
+which Remote Control refuses. `rota run --remote-control`, `rota set
 --remote-control on` and `PATCH remote_control` refuse it, saving nothing —
 `it runs on a token because its configuration directory is one you chose, and
 Remote Control needs the home rota keeps for an account (clear --config)` —
@@ -6096,62 +6106,63 @@ Code blanked: see *Stranded* and *Blanked*, below.
   the very login rota refreshed away: that one is spent, and every window on it
   would be signed out at its next refresh anyway. Over a keychain item Claude
   Code sealed, none of these is made without the person's word (*Sealed*).
-  Only the login entry is replaced, every other secret Claude Code keeps beside it —
-  MCP servers' OAuth tokens among them — stays, and the file is written
-  privately through a rename. On macOS the new file is written and synced
-  first, then the keychain item is removed, then the file is renamed into
-  place — a removal that fails changes nothing. The item is read once more
-  just before it is removed, and left alone if it is not what rota read: `/login`
-  writes it without Claude Code's refresh lock, and a fresh login written in
-  that moment is the next look's to take. Claude Code moves the login
-  back into the keychain on its next refresh, and rota never writes a
-  keychain item. A file left beside a keychain item is stale and is removed,
-  unless its login is the newer of the two: when the keychain refuses a write
-  Claude Code keeps the login in the file, so that is the one rota reads, and
-  the older item is removed instead, when nothing is alive. A file beside a
-  blanked item is the home's login only when it holds exactly the account's
-  refresh token and a look saw that token in the home moments before (see
-  *Blanked*): then rota takes it, and since Claude Code reads the item and
-  never the file while an item exists, the blanked item goes even with
-  something alive, once what it kept beside the login is in the file. A login
-  of another lineage there (a `refreshTokenExpiresAt` more than a minute from
-  the account's, or one Claude Code records as another account's, whatever its
-  end) is somebody's `/login`, kept in the file because the keychain
-  refused it, and is read as the new login it is; so is a login later than the
-  account's when the lineage of one or the other is not known, and neither is
-  ever written over. A later login of the account's own lineage there is a
-  rotation rota never saw, so rota's copy is spent, whatever the last look
-  found: rota presents nothing, the file is not written over, and the account
-  is dead with the reason *Blanked* gives. Any other file there —
-  most likely rota's own earlier write, holding a token Claude Code has since
-  spent — is left where it is, behind the item, and the home is as blanked as
-  the item says. A blanked file never wins. Once rota holds Claude Code's
-  rotation from the keychain item, the file rota last wrote beside it goes,
-  even with something alive, under Claude Code's refresh lock, as long as it
-  still holds exactly what rota wrote (rota keeps its fingerprint) and the item
-  a usable, newer login whose `refreshTokenExpiresAt` is within a minute of the
-  file's; a lock somebody holds leaves it to a later look. No end is ever
-  compared to the millisecond: Claude Code's own refresh may set it up to a
-  second short of the one rota wrote, and the login is still the account's.
-  From the moment the provider answers a refresh of rota's, the home's login
-  is spent, so a home that cannot then be read or written is an error naming
-  the account. A write is tried a few times, under the refresh lock when there
-  is one, what is owed is saved with the token, and the next look of any kind
-  finishes it with no other refresh. When the store cannot save a login rota
-  has just refreshed, for any look, the login goes into the home all the same,
-  as the only copy left, and the next look reads it back from there as a
-  rotation. Over a login rota cannot place it does not go: the error then says
-  that the new login is held by that process alone.
-  With Claude Code alive in the home, a launch joins the login that is there
-  and rota says when the account's current one takes over — when those
-  sessions end, or at once in one where you run `/login`; and when the home
-  holds no usable login at all — windows from before this version, on tokens
-  in their environment — the launch goes on a token too, without Remote
-  Control, until they are closed. When that home was never on the account's
-  stored login, its refresh token lives in rota's store alone, so an expired
-  one is refreshed for that run, as it always was; when it was, a window there
-  may still hold the token, and that is the hold. A launch never starts a
-  Claude Code that is not signed in.
+  Only the login entry is replaced, every other secret Claude Code keeps
+  beside it — MCP servers' OAuth tokens among them — stays, and the file is
+  written privately through a rename. On macOS the new file is written and
+  synced first, then the keychain item is removed, then the file is renamed
+  into place — a removal that fails changes nothing. The item is read once
+  more just before it is removed, and left alone if it is not what rota
+  read: `/login` writes it without Claude Code's refresh lock, and a fresh
+  login written in that moment is the next look's to take. Claude Code moves
+  the login back into the keychain on its next refresh, and rota never
+  writes a keychain item. A file left beside a keychain item is stale and is
+  removed, unless its login is the newer of the two: when the keychain
+  refuses a write Claude Code keeps the login in the file, so that is the
+  one rota reads, and the older item is removed instead, when nothing is
+  alive. A file beside a blanked item is the home's login only when it holds
+  exactly the account's refresh token and a look saw that token in the home
+  moments before (see *Blanked*): then rota takes it, and since Claude Code
+  reads the item and never the file while an item exists, the blanked item
+  goes even with something alive, once what it kept beside the login is in
+  the file. A login of another lineage there (a `refreshTokenExpiresAt` more
+  than a minute from the account's, or one Claude Code records as another
+  account's, whatever its end) is somebody's `/login`, kept in the file
+  because the keychain refused it, and is read as the new login it is; so is
+  a login later than the account's when the lineage of one or the other is
+  not known, and neither is ever written over. A later login of the
+  account's own lineage there is a rotation rota never saw, so rota's copy
+  is spent, whatever the last look found: rota presents nothing, the file is
+  not written over, and the account is dead with the reason *Blanked* gives.
+  Any other file there — most likely rota's own earlier write, holding a
+  token Claude Code has since spent — is left where it is, behind the item,
+  and the home is as blanked as the item says. A blanked file never wins.
+  Once rota holds Claude Code's rotation from the keychain item, the file
+  rota last wrote beside it goes, even with something alive, under Claude
+  Code's refresh lock, as long as it still holds exactly what rota wrote
+  (rota keeps its fingerprint) and the item a usable, newer login whose
+  `refreshTokenExpiresAt` is within a minute of the file's; a lock somebody
+  holds leaves it to a later look. No end is ever compared to the
+  millisecond: Claude Code's own refresh may set it up to a second short of
+  the one rota wrote, and the login is still the account's. From the moment
+  the provider answers a refresh of rota's, the home's login is spent, so a
+  home that cannot then be read or written is an error naming the account. A
+  write is tried a few times, under the refresh lock when there is one, what
+  is owed is saved with the token, and the next look of any kind finishes it
+  with no other refresh. When the store cannot save a login rota has just
+  refreshed, for any look, the login goes into the home all the same, as the
+  only copy left, and the next look reads it back from there as a rotation.
+  Over a login rota cannot place it does not go: the error then says that
+  the new login is held by that process alone. With Claude Code alive in the
+  home, a launch joins the login that is there and rota says when the
+  account's current one takes over — when those sessions end, or at once in
+  one where you run `/login`; and when the home holds no usable login at all
+  — windows from before this version, on tokens in their environment — the
+  launch goes on a token too, without Remote Control, until they are closed.
+  When that home was never on the account's stored login, its refresh token
+  lives in rota's store alone, so an expired one is refreshed for that run,
+  as it always was; when it was, a window there may still hold the token,
+  and that is the hold. A launch never starts a Claude Code that is not
+  signed in.
 - **Sealed.** On macOS, when a home's keychain item would grow too large for
   one write, Claude Code may move its largest sections (MCP servers' sign-ins
   and their settings, plugin secrets, other grants of its own, and sometimes
@@ -6515,9 +6526,9 @@ Code blanked: see *Stranded* and *Blanked*, below.
   environment), and rota says so. A daemon beside a window somebody has open
   is left alone: stopping it would not make the home quiet. No daemon in a
   directory you chose is ever stopped: rota keeps no login there, so no
-  route of its own ever changed. When the launch goes onto the stored login while that daemon
-  has to stay, rota says that background sessions started meanwhile use its
-  old credential until the home goes quiet.
+  route of its own ever changed. When the launch goes onto the stored login
+  while that daemon has to stay, rota says that background sessions started
+  meanwhile use its old credential until the home goes quiet.
 - **Runs without the home.** A hermetic run and `--stateless` take a
   throwaway directory, so they go on a token in the environment: the
   long-lived one when there is one, else the account's own access token. An
@@ -6647,12 +6658,13 @@ or come back, not to queue.
 Everything that writes into that home takes the same claim: a run, the
 interactive handover, the maintenance below, and, for an account whose CLI keeps
 its own credentials, `rota login <id>`, which hands the home to the vendor's own
-login and is the one write certain to replace the credential file outright. `rota remove` refuses while an account is running
-rather than deleting the directory its agent is authenticating from — nothing
-there is undoable once the files are gone, and for a delegated account that
-directory *is* the credential. Removing several checks the whole set before
-deleting any of them, so a refusal partway through cannot leave the earlier
-ones destroyed on disk and still listed.
+login and is the one write certain to replace the credential file outright.
+`rota remove` refuses while an account is running rather than deleting the
+directory its agent is authenticating from — nothing there is undoable once
+the files are gone, and for a delegated account that directory *is* the
+credential. Removing several checks the whole set before deleting any of
+them, so a refusal partway through cannot leave the earlier ones destroyed
+on disk and still listed.
 
 The handover is the awkward one. It replaces rota with the CLI through
 `execve`, and Go opens every file close-on-exec, so the claim would be dropped
@@ -6833,14 +6845,14 @@ as its `Retry-After` says, in seconds or as a date, and for at least a
 minute, twice that for each refusal in a row, whatever it says — a shorter
 `Retry-After`, `0` or a date already past among them, gives way to that —
 but never more than an hour. A refusal more than an hour after the last wait
-ran out starts again at a minute. The wait is kept in the store beside the reading,
-so every rota process honours it: `rota list`, `list -r`, `?refresh=1`,
-`?refresh=stale`, a bare `rota run` choosing an account, the server's sweep,
-and `--with quota` after a run, which reads the store again first, so a wait
-recorded while the run went on holds it back too. A window that resets during the wait is
-read once the wait is over, and the server wakes then rather than at the
-reset. The next reading taken once the wait has run out ends it, and so does
-logging the account in again.
+ran out starts again at a minute. The wait is kept in the store beside the
+reading, so every rota process honours it: `rota list`, `list -r`,
+`?refresh=1`, `?refresh=stale`, a bare `rota run` choosing an account, the
+server's sweep, and `--with quota` after a run, which reads the store again
+first, so a wait recorded while the run went on holds it back too. A window
+that resets during the wait is read once the wait is over, and the server
+wakes then rather than at the reset. The next reading taken once the wait
+has run out ends it, and so does logging the account in again.
 
 Meanwhile the account keeps its last reading, and nothing else changes: a
 refusal is never `re-auth needed`, never takes the account out of the
@@ -6897,11 +6909,11 @@ login; a server stopping meanwhile answers them `503`, saying it is stopping,
 and lets a `/v1/ws` start left to the rotation go with close code 1001, *the
 server is stopping*. Otherwise a `/v1/ws` start is the exception: its request
 lasts as long as the socket, so a client that goes before its run starts is
-seen only once the run has started. An interrupt once the CLI is running is the CLI's, as it always was. Treat `re-auth
-needed` as normal rather than as a fault. The refusal
-that ended the lineage is kept: `rota
-list` shows it in parentheses after `re-auth needed` — `re-auth needed
-(invalid_grant: refresh token reused)` — and JSON carries it as `deadReason`.
+seen only once the run has started. An interrupt once the CLI is running is
+the CLI's, as it always was. Treat `re-auth needed` as normal rather than as
+a fault. The refusal that ended the lineage is kept: `rota list` shows it in
+parentheses after `re-auth needed` — `re-auth needed (invalid_grant: refresh
+token reused)` — and JSON carries it as `deadReason`.
 
 A claude login also has a hard end. Its refresh token works until a moment
 the provider fixes at sign-in, thirty days later, and after that nobody can
@@ -6989,8 +7001,9 @@ in again every few days, and three days' notice is too little to plan them.
 The STATUS column says so too in the last three days, when Claude Code's own
 warning starts — `ok (login ends in
 1d)`, then `ok (login ended 3h ago)` once it is over, because sessions that
-outlive a login stop making progress and cannot recover by themselves. `--json` and `GET /v1/accounts` carry `long_until` and `login_until`
-(RFC 3339); the token itself is never printed, logged or sent anywhere.
+outlive a login stop making progress and cannot recover by themselves.
+`--json` and `GET /v1/accounts` carry `long_until` and `login_until` (RFC
+3339); the token itself is never printed, logged or sent anywhere.
 `rota set <id> --long forget` throws it away, leaving the ordinary login
 alone.
 
@@ -7012,9 +7025,10 @@ fills, good for a year counted from the moment you paste it. Such a token is
 inference-only and cannot say whose it is or when it was made, so rota cannot
 check either, and says so in one line when it stores it: a token from another
 claude.ai account would bill that account, and one made months ago ends sooner
-than rota shows. Name the account you approved as, and paste it when it is new. It never creates an account, an account on an API key
-takes none, and an API key pasted here is refused by name, from its prefix on
-this machine, without being sent anywhere.
+than rota shows. Name the account you approved as, and paste it when it is
+new. It never creates an account, an account on an API key takes none, and
+an API key pasted here is refused by name, from its prefix on this machine,
+without being sent anywhere.
 
 ### An account on an API key
 
@@ -7037,23 +7051,24 @@ The key is never taken from the command line, never printed, logged or put in
 an error; `--label` names the account, and otherwise its last four characters
 are the only part of it anything shows. `list --json` and the HTTP listing carry
 raw fields only — `name`, `email`, `uuid`, never the table's display label — so
-an unnamed key account has `"credential":"apikey"` and no name, and `api key ...`
-and the last four characters exist in the table alone. It is stored in `accounts.json` beside
-every other credential, mode 0600. It is checked once, at login, with one
-request to the API's model list: a `401` or `403` refuses it, and nothing is
-stored; anything else — no network, a timeout, a server error — takes it with a
-warning. A `claude setup-token` token starts `sk-ant-oat`. Three kinds of
-Anthropic credential are neither a key Claude Code runs on nor a setup token,
-and each is refused here and by `--token`, without being sent anywhere: a
-refresh token, `sk-ant-ort…` (`this is a refresh token, not a key or a setup
-token`), a claude.ai session cookie, `sk-ant-sid…` (`this is a claude.ai
-session cookie, not a key or a setup token`), and an Admin API key,
-`sk-ant-admin…` (`this is an Admin API key, which cannot run Claude Code; use
-a Console API key`), whatever the case of the letters after `sk-ant-`. A
-paste with `sk-ant-` in it twice, two credentials run together, is refused the
-same way with `that holds two keys; paste one`. Any other `sk-ant-…` is taken
-as a Console key, as Claude Code itself takes it: Console personal and
-service-account keys are accepted as well as `sk-ant-api…` ones. rota reads the prefix only to refuse the wrong
+an unnamed key account has `"credential":"apikey"` and no name, and `api key
+...` and the last four characters exist in the table alone. It is stored in
+`accounts.json` beside every other credential, mode 0600. It is checked
+once, at login, with one request to the API's model list: a `401` or `403`
+refuses it, and nothing is stored; anything else — no network, a timeout, a
+server error — takes it with a warning. A `claude setup-token` token starts
+`sk-ant-oat`. Three kinds of Anthropic credential are neither a key Claude
+Code runs on nor a setup token, and each is refused here and by `--token`,
+without being sent anywhere: a refresh token, `sk-ant-ort…` (`this is a
+refresh token, not a key or a setup token`), a claude.ai session cookie,
+`sk-ant-sid…` (`this is a claude.ai session cookie, not a key or a setup
+token`), and an Admin API key, `sk-ant-admin…` (`this is an Admin API key,
+which cannot run Claude Code; use a Console API key`), whatever the case of
+the letters after `sk-ant-`. A paste with `sk-ant-` in it twice, two
+credentials run together, is refused the same way with `that holds two keys;
+paste one`. Any other `sk-ant-…` is taken as a Console key, as Claude Code
+itself takes it: Console personal and service-account keys are accepted as
+well as `sk-ant-api…` ones. rota reads the prefix only to refuse the wrong
 one with a sentence. The account is named by a fingerprint of the key, so
 pasting the same key again is the same account — a new `--label` renames it,
 and nothing else you chose about it changes.
@@ -7070,18 +7085,19 @@ charging, and Claude Code ends the run on it: `rota run` prints Claude Code's
 `Credit balance is too low` and exits as it did, and the server answers as for
 any failed run — `502` for a buffered one, an error at the end of a streamed
 one. Only Claude Code's own verdict counts, its error result saying exactly
-that, never an answer that quotes it. rota writes down what that run said once it
-has ended, never in the middle of one: for an hour the account is **out of
-credit**, and the rotation passes it by, as it passes by a spent window.
-`rota list` shows `out of credit (59m)` under STATUS and a note saying what
-ends it; JSON says `"status":"limited"` with `no_credit_until`. It still runs
-by id. The hour is over early when a run on it is answered by the API — buy
-credit in the Console, under Billing, then `rota 7 "..."` — or when the key is pasted again
-with `rota login --key`. After the hour it is tried again like any account,
-and a run still refused starts another hour. Only a run rota reads the end of
-counts: a question, `--input`, and both over HTTP. A run handed to the CLI's
-own terminal — `rota run 7` with no prompt, `-i`, `--`, `--share`, the web
-terminal — ends where rota cannot see it, and says nothing about the credit.
+that, never an answer that quotes it. rota writes down what that run said
+once it has ended, never in the middle of one: for an hour the account is
+**out of credit**, and the rotation passes it by, as it passes by a spent
+window. `rota list` shows `out of credit (59m)` under STATUS and a note
+saying what ends it; JSON says `"status":"limited"` with `no_credit_until`.
+It still runs by id. The hour is over early when a run on it is answered by
+the API — buy credit in the Console, under Billing, then `rota 7 "..."` — or
+when the key is pasted again with `rota login --key`. After the hour it is
+tried again like any account, and a run still refused starts another hour.
+Only a run rota reads the end of counts: a question, `--input`, and both
+over HTTP. A run handed to the CLI's own terminal — `rota run 7` with no
+prompt, `-i`, `--`, `--share`, the web terminal — ends where rota cannot see
+it, and says nothing about the credit.
 
 It runs like any claude account, in its own home, with your settings and
 conversations as the `--sessions` setting says, its own daemon, hermetic and
@@ -7096,7 +7112,8 @@ What it cannot do:
 
 - **Remote Control.** Claude Code refuses API keys for it, so `--remote-control`
   and `rota set --remote-control on` refuse such an account by name.
-- **Usage.** There is no usage endpoint for a key; the Console shows what it spent.
+- **Usage.** There is no usage endpoint for a key; the Console shows what it
+  spent.
 - **A long-lived token.** That is a claude.ai login's, and this is not one.
 - **claude.ai features** that need a login, such as claude.ai connectors.
 
@@ -7129,10 +7146,10 @@ own*), the socket a
 run that stays open is reached through (`runs/<id>.sock`), and, where the
 server holds terminals, `terminals/` — the share socket, any recordings
 and, where the store has a daemon, its control socket, a directory for each
-session it holds and, where it sends events, `sinks.json` (see *[Held sessions and the
-daemon](#held-sessions-and-the-daemon)*), files mode `0600` inside
-directories that are `0700` — beside the daemon's own `daemon.log`. rota
-has no database.
+session it holds and, where it sends events, `sinks.json` (see *[Held
+sessions and the daemon](#held-sessions-and-the-daemon)*), files mode `0600`
+inside directories that are `0700` — beside the daemon's own `daemon.log`.
+rota has no database.
 
 On Windows rota builds, runs and locks: store and session state take real
 exclusive locks through kernel32's LockFileEx, with the same one-writer
@@ -7169,25 +7186,26 @@ the two kinds apart by shape and says which in `Token.Credential`, and refuses
 a refresh token (`sk-ant-ort…`), a session cookie (`sk-ant-sid…`) and an Admin
 API key (`sk-ant-admin…`) by their prefix, asking nobody. A Console API key
 (`"apikey"`), any other `sk-ant-…`, is checked once against
-`ClaudeModelsEndpoint` (within five seconds, or the context's own deadline when that is sooner) and named by
-a fingerprint of the key; only the API's `401`/`403` is an error, and any other
-failure to ask comes back as `unverified` beside the token. `NewAccount` makes
-it an account whose `APIKey()` is true, which `Usage` never asks about and
-which `Stage` launches with `ANTHROPIC_API_KEY` alone. `Result.OutOfCredit()`
-says a run on it ended because its credit is gone, and `Account.NoCreditUntil`
-is where an application keeps until when that verdict stands:
-`Account.OutOfCredit()` reads it, `Status()` is `limited` meanwhile, and a key
-pasted again clears it. `rotation.Available` passes such an account by, and
-`store.Run` and `store.Start` set it for `store.CreditPause`, an hour, when
-the run ends that way, and clear it when a run on it is answered, after the
-CLI has ended and under the store's lock, taken again. A session's end is
-written by a goroutine, so a program about to exit calls `Store.Wait` after
-its last session. A `claude setup-token`
-token (`"setup-token"`) comes back as the one `BeginLong` would have obtained,
-good for a year from now, for `Account.ApplyLong` on whichever account the
-caller knows it belongs to. `PasteLong(provider, s)` takes that token alone,
-`sk-ant-oat…`, and refuses anything else, each kind above and an API key by
-name, by its prefix, asking nobody. Every other provider refuses both.
+`ClaudeModelsEndpoint` (within five seconds, or the context's own deadline
+when that is sooner) and named by a fingerprint of the key; only the API's
+`401`/`403` is an error, and any other failure to ask comes back as
+`unverified` beside the token. `NewAccount` makes it an account whose
+`APIKey()` is true, which `Usage` never asks about and which `Stage`
+launches with `ANTHROPIC_API_KEY` alone. `Result.OutOfCredit()` says a run
+on it ended because its credit is gone, and `Account.NoCreditUntil` is where
+an application keeps until when that verdict stands: `Account.OutOfCredit()`
+reads it, `Status()` is `limited` meanwhile, and a key pasted again clears
+it. `rotation.Available` passes such an account by, and `store.Run` and
+`store.Start` set it for `store.CreditPause`, an hour, when the run ends
+that way, and clear it when a run on it is answered, after the CLI has ended
+and under the store's lock, taken again. A session's end is written by a
+goroutine, so a program about to exit calls `Store.Wait` after its last
+session. A `claude setup-token` token (`"setup-token"`) comes back as the
+one `BeginLong` would have obtained, good for a year from now, for
+`Account.ApplyLong` on whichever account the caller knows it belongs to.
+`PasteLong(provider, s)` takes that token alone, `sk-ant-oat…`, and refuses
+anything else, each kind above and an API key by name, by its prefix, asking
+nobody. Every other provider refuses both.
 
 `Run` is one question and one answer. `Start` is the same request left open:
 set `Spec.Input` alongside `Stream` and the CLI keeps its standard input, so
@@ -7256,10 +7274,10 @@ a.Percent()                           // the fullest window covering the account
 
 `Account.Order` and `Account.Threshold` stay in lib, carried and not
 interpreted (and so does `Account.QuotaWait`, a usage endpoint's request to
-be left alone, which `rota/store` keeps to): a store has to persist them, and what an order of 0 or an unset
-threshold means is decided in `rotation`. `Account.Percent` stays too — the
-fullest window covering an account is a reading of the provider's own quota,
-not a rule about it.
+be left alone, which `rota/store` keeps to): a store has to persist them,
+and what an order of 0 or an unset threshold means is decided in `rotation`.
+`Account.Percent` stays too — the fullest window covering an account is a
+reading of the provider's own quota, not a rule about it.
 
 `Pick` reads only what the caller already holds — it makes no network call,
 because deciding which account to spend must not depend on a provider being
@@ -7274,9 +7292,10 @@ Writing a different rule means importing `rota/lib` and ignoring
 `rota/rotation` — nothing in the SDK will argue.
 
 Everything else about a request and its answer is a value too, so a transport
-never has to invent shapes: `Spec` and `Result`, `wire.Account` (via `Describe`) for listings, `Field`
-for generated forms, `Upload` plus `StageUploads` for files travelling with a
-request, and `End` for the last event of a stream.
+never has to invent shapes: `Spec` and `Result`, `wire.Account` (via
+`Describe`) for listings, `Field` for generated forms, `Upload` plus
+`StageUploads` for files travelling with a request, and `End` for the last
+event of a stream.
 
 ### Verdicts are typed, not spelled
 
@@ -7350,8 +7369,8 @@ type Backend interface {
 ```
 
 Keeping accounts as rows instead of a blob needs no `Backend` at all: use the
-library verbs directly, with `rota.MatchIdentity` for the identity rule; never-reused ids are a
-one-line rule your own store writes.
+library verbs directly, with `rota.MatchIdentity` for the identity rule;
+never-reused ids are a one-line rule your own store writes.
 
 ### Adding a provider
 
@@ -7382,7 +7401,8 @@ percentages, so a 5-hour window and a credit balance land in the same table.
 ## Performance
 
 The paths a run actually touches are benchmarked, so a change that makes rota
-slower or greedier shows up as a number (`cd lib && go test -bench . -benchmem`):
+slower or greedier shows up as a number
+(`cd lib && go test -bench . -benchmem`):
 
 | Path | Cost |
 |---|---|
@@ -7465,7 +7485,7 @@ needless unmarshal costs microseconds, a lost result costs the run.
 | `internal/vtscan/` | Reading a terminal's bytes without being one: the modes a CLI sets, its title, the answers to its queries, and a viewer's own answers taken out of its typing |
 | `internal/ring/` | A terminal's scrollback, by absolute offset: the server's, and a holder's and its daemon's, counted by the same code |
 | `internal/termenv/` | The environment a held CLI starts from, without the variables that describe another terminal or another CLI's session; the claude marks every claude route drops |
-| `internal/pty/` | The pseudo-terminal itself, on linux and macOS, and `Supported` everywhere else |
+| `internal/pty/` | The pseudo-terminal itself, on Linux and macOS, and `Supported` everywhere else |
 | `api/playground.html` | The page served at `/playground` |
 | `api/terminal.html` | The page served at `/terminal` |
 | `api/assets/page.css`, `api/assets/page.js` | What both pages are made of in common |
