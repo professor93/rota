@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/professor93/rota/main/install.sh | 
 macOS and Linux, arm64 and amd64. The script verifies the release checksum
 and installs `rota` into `/usr/local/bin` (or `~/.local/bin` without sudo).
 It installs the latest stable release; betas are GitHub pre-releases, and
-`ROTA_VERSION` names one: `curl … | ROTA_VERSION=1.4.0-beta.13 bash`. On
+`ROTA_VERSION` names one: `curl … | ROTA_VERSION=1.4.0-beta.14 bash`. On
 Windows, take `rota-windows-amd64.exe` or `rota-windows-arm64.exe` from the
 [releases page](https://github.com/professor93/rota/releases) and put it on
 your PATH.
@@ -40,7 +40,7 @@ your PATH.
 From source (Go 1.27+):
 
 ```sh
-go install github.com/professor93/rota/cmd/rota@v1.4.0-beta.13
+go install github.com/professor93/rota/cmd/rota@v1.4.0-beta.14
 ```
 
 The repository is two modules. `github.com/professor93/rota` is the SDK and
