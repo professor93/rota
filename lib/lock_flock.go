@@ -13,6 +13,13 @@ import (
 // a dead one's whatever pid it is named for.
 const haveDirLock = true
 
+// noLocks reports whether err, from lockFile, says the file system takes no
+// lock at all (FUSE, CIFS): ENOTSUP, EOPNOTSUPP or ENOSYS. Any other error may
+// pass, and says nothing of whether a run holds the lock.
+func noLocks(err error) bool {
+	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
+}
+
 // flock is syscall.Flock; a test stands in a file system that takes no lock.
 var flock = syscall.Flock
 

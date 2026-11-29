@@ -185,6 +185,11 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 	if err := heldChangeRemote(r, name, args, cwd); err != nil {
 		return nil, err
 	}
+	// Past heldChangeRemote, arguments that ask for Remote Control are this
+	// machine's own user's, readied by argsFor as rota's own flag is: both
+	// are audited as a terminal started with Remote Control is.
+	asks, _ := holdwire.AsksRemoteControl(args, cwd)
+	remote := own.on || asks
 	req := termRequest{Account: m.Account, Args: args, Cwd: cwd, Label: m.Name, Env: ch.Env, RemoteControl: own, why: whyResumed}
 	req.Cols, req.Rows = heldSize(ch.Cols, ch.Rows)
 	// From the furthest of what its record, its recording and this
@@ -196,7 +201,7 @@ func (s *Server) resumeHeld(r *http.Request, id string, ch *termChange) (*termSe
 		return nil, err
 	}
 	ts.audit("terminal resumed", "account", m.Account, "by", who(r).Name, "dropped", dropped)
-	if own.on {
+	if remote {
 		ts.audit("terminal remote control", "account", m.Account, "by", who(r).Name)
 	}
 	return ts, nil

@@ -335,7 +335,7 @@ login, and anything after the id is passed to it (`--region mainland-cn`, say).
 | `--detach` | hand the CLI to a session this store's daemon holds instead of to this terminal, and return; the CLI's arguments after `--` or `-i`, and no prompt. The daemon reads those arguments for Remote Control, which `--` alone does not: one that asks for it turns the account's setting on for good first — see *[The daemon](#the-daemon)* and *[Remote Control](#remote-control)* |
 | `--attach <session>` | this terminal on a held session, by its name, label, folder or id, as `rota send` finds one: what it shows, and what you type goes to it; `Ctrl-\` then `d` leaves it running. The line it ends with is text, `--json` or not. Linux and macOS |
 | `--label <name>` | what to call that shared terminal, or that held session, in the listing |
-| `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control, format or line-break character (U+202E, a zero-width space or U+2028, say), or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character* — see *Remote Control* |
+| `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control, format or line-break character (U+202E, a zero-width space or U+2028, say, and a zero-width joiner, so an emoji sequence such as 🏳️‍🌈 is refused too), or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character* — see *Remote Control* |
 | `--` | everything after it belongs to the vendor CLI, untouched |
 
 **`rota send <run-or-session> [text]`** — into a run started with
@@ -567,9 +567,9 @@ account with a long-lived token's `forget long token`, and `clear`. `tab`
 and `⇧tab` move between the rows, the hint under each saying what it takes;
 `space` switches a switch; `⏎` saves what was changed in one write, as
 `rota set` does, *saved #1 work@example.com*; and `esc` cancels. On the
-`clear` row `⏎` asks first, then sets back what `rota set --clear` does.
-A value shaped like a key is never taken as a directory or sent. An
-account removed elsewhere while its form is open is said, *account 2 is
+`clear` row `⏎` asks first, then sets back what `rota set --clear` does. A
+value shaped like a key is never taken as a directory or sent. An account
+removed elsewhere while its form is open is said, *#2 work@example.com is
 gone (removed elsewhere)*, and `⏎` closes the form.
 
 **`d`** asks *Remove claude account 1 (work@example.com)? Its home and
@@ -827,9 +827,9 @@ size:
 | remote control | for `auto` or a claude account, this machine only: Claude Code's Remote Control, which turns that account's remote control setting on first, as `rota run --remote-control` does (*[Remote Control](#remote-control)*) |
 
 `tab` and `⇧tab` move between the fields and `⏎` goes to the next, `space`
-switches a switch, `⏎` on `start` starts it, *starting…*, and `esc`
-cancels. A refusal is said beside `start` in the daemon's words, with every
-field kept, and so is an account removed meanwhile, *account 12 is gone
+switches a switch, `⏎` on `start` starts it, *starting…*, and `esc` cancels.
+A refusal is said beside `start` in the daemon's words, with every field
+kept, and so is an account removed meanwhile, *#12 work@example.com is gone
 (removed elsewhere)*, or one that cannot be chosen any more; a start cut by
 its minute says *it may have started, and the list shows it if it did*.
 There is no arguments field: `rota run --detach` takes those.
@@ -3042,28 +3042,30 @@ run's working directory.
 CLI with Claude Code's Remote Control on. The name is handed to Claude Code in
 the flag's own word, `--remote-control=<name>`, and from anybody, the control
 socket included, a name that starts with `-`, holds a control, format or
-line-break character (U+202E, a zero-width space or U+2028, say), or is longer
-than 64 characters is `400` *remote_control's name is at most 64 characters,
-does not start with -, and holds no control, format or line-break character*.
-It is taken over the control socket, and from a control principal on the port
-only where `terminal.remote_control` is true: it is off by default, because it
-turns the account's remote control setting on first, which decides whose
-claude.ai identity the account's Remote Control acts as. On, it is readied
-exactly as over the socket, refused in the same words for what could not work,
-and the audit log says who did it, `terminal remote control` with the account
-and `by`, a line written for every terminal started with `remote_control`,
-over the control socket too (`by=local`). A session started so is resumed and
-moved from the port as well while `terminal.remote_control` is true
-(*[Resuming, moving and forgetting](#resuming-moving-and-forgetting)*): rota's
-own flag among its saved arguments, `--remote-control` or
-`--remote-control=<name>` in one word and last, the only Remote Control there,
-is taken as its `remote_control`, readied on the account it starts on and
-audited with the same line. Off, it is `403` *remote_control is taken only
-over the control socket*, and such a session is resumed or moved only from
-this machine. Either way `env`, arguments that ask for Remote Control
-themselves, a `--settings` rota cannot read and `--managed-settings` stay the
-socket's alone, and so does a change to the account's setting with
-`PATCH /v1/accounts/{id}`.
+line-break character (U+202E, a zero-width space or U+2028, say, and a
+zero-width joiner, so an emoji sequence such as 🏳️‍🌈 is refused too), or is
+longer than 64 characters is `400` *remote_control's name is at most 64
+characters, does not start with -, and holds no control, format or line-break
+character*. It is taken over the control socket, and from a control principal
+on the port only where `terminal.remote_control` is true: it is off by
+default, because it turns the account's remote control setting on first, which
+decides whose claude.ai identity the account's Remote Control acts as. On, it
+is readied exactly as over the socket, refused in the same words for what
+could not work, and the audit log says who did it, `terminal remote control`
+with the account and `by`, a line written for every terminal started with
+`remote_control`, over the control socket too (`by=local`), and for every
+resume or move that starts a session with Remote Control again, from the port
+or the socket. A session started so is resumed and moved from the port as well
+while `terminal.remote_control` is true (*[Resuming, moving and
+forgetting](#resuming-moving-and-forgetting)*): rota's own flag among its
+saved arguments, `--remote-control` or `--remote-control=<name>` in one word
+and last, the only Remote Control there, is taken as its `remote_control`,
+readied on the account it starts on and audited with the same line. Off, it is
+`403` *remote_control is taken only over the control socket*, and such a
+session is resumed or moved only from this machine. Either way `env`,
+arguments that ask for Remote Control themselves, a `--settings` rota cannot
+read and `--managed-settings` stay the socket's alone, and so does a change to
+the account's setting with `PATCH /v1/accounts/{id}`.
 
 The answer is the description, which is also what `GET` returns and what the
 page's information panel is built from:
@@ -3835,8 +3837,9 @@ one that was offered from a local terminal, `terminal shared` (id, account,
 label, pid, mode) and `terminal unshared` (id, exit) beside the last of
 those. `terminal remote control` (id, account, by) is written for every
 terminal started with `remote_control`, over the control socket too
-(`by=local`), and for a resume or a move from the port that takes up rota's
-own `--remote-control`.
+(`by=local`), and for every resume or move that starts a session with Remote
+Control again: one from the port that takes up rota's own `--remote-control`,
+and one over the socket whose arguments ask for it.
 
 With `record = true`, what each terminal **printed** is appended to
 `<store>/terminals/<id>.out`, up to `record_max_bytes`, with the description
@@ -5213,30 +5216,32 @@ A settings or MCP document a caller under limits hands over, a path or
 settings sent inline, is read once and vetted, and what was vetted is what
 Claude Code reads: a compact copy rota writes to a file readable by this
 machine's user alone, in a directory of the run's own that nobody else may
-enter, which `--settings` or `--mcp-config` names. The run's
-`system_prompt` and `append_system_prompt` go the same way, by
-`--system-prompt-file` and `--append-system-prompt-file`, and so do its
-`agents`, by `--agents`, which Claude Code 2.1.332 reads from a file too.
-`json_schema` stays on the command line, since Claude Code has no file for
-it. The directory is made in the system's temporary directory, named for the
-process that made it, and never under `scratch_dir`, a request's own field
-that another user might be able to write in. It goes when the run ends,
-however it ends, and one a killed rota left is swept by the next run that
-makes one, once it is more than an hour old and nobody holds its lock; a
-process that lasts, `rota serve` above all, sweeps again at most once an
-hour. A run holds a lock on a file in its directory for as long as it lasts,
-which the kernel lets go when the process ends however it ends, so a rota in
-another pid namespace on the same kernel, whose pid this one cannot see, keeps
-its directory; on Windows, which has no such lock here, and where the
-temporary directory's file system takes none (FUSE or CIFS, say), the run goes
-on without one, and the pid and the age decide. So a run under limits that
-carries settings, an MCP config, a system prompt or agents needs a temporary
-directory it can write in (`TMPDIR`); without one it fails with the system's
-error. Handed the caller's path, Claude Code would read the file again
-later, after it could have been rewritten with the keys the vet refuses;
-handed the document on its command line, it would be in the process table
-for every user on the machine to read, and a large one could pass the limit
-on a command line's length.
+enter, which `--settings` or `--mcp-config` names. The run's `system_prompt`
+and `append_system_prompt` go the same way, by `--system-prompt-file` and
+`--append-system-prompt-file`, and so do its `agents`, by `--agents`, which
+Claude Code 2.1.332 reads from a file too. `json_schema` stays on the command
+line, since Claude Code has no file for it. The directory is made in the
+system's temporary directory, named for the process that made it, and never
+under `scratch_dir`, a request's own field that another user might be able to
+write in. It goes when the run ends, however it ends, and one a killed rota
+left is swept by the next run that makes one, once it is more than an hour old
+and nobody holds its lock; a process that lasts, `rota serve` above all,
+sweeps again at most once an hour. A run holds a lock on a file in its
+directory for as long as it lasts, which the kernel lets go when the process
+ends however it ends, so a rota in another pid namespace on the same kernel,
+whose pid this one cannot see, keeps its directory; on Windows, which has no
+such lock here, and where the temporary directory's file system takes none
+(FUSE or CIFS, say: `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`), the run goes on
+without one, and the pid and the age decide. Any other error taking the lock,
+a passing `ENOLCK` say, leaves the run going on without one too, but keeps a
+directory from the sweep until a later one can tell. So a run under limits
+that carries settings, an MCP config, a system prompt or agents needs a
+temporary directory it can write in (`TMPDIR`); without one it fails with the
+system's error. Handed the caller's path, Claude Code would read the file
+again later, after it could have been rewritten with the keys the vet refuses;
+handed the document on its command line, it would be in the process table for
+every user on the machine to read, and a large one could pass the limit on a
+command line's length.
 
 Under limits, `settings` is a JSON object or the path to a settings file,
 `agents` a JSON object, and each `mcp_config` the path to a file; anything

@@ -23,7 +23,7 @@ func TestARemoteNameIsOnlyAName(t *testing.T) {
 	for _, name := range []string{
 		"-n", "--settings=x", "--", "-",
 		"two\nlines", "cr\r", "a\ttab", "nul\x00", "bell\x07", "del\x7f", "c1\u0085",
-		"rlo\u202ename", "zero\u200bwidth", "bom\ufeff", "ls\u2028", "ps\u2029",
+		"rlo\u202ename", "zero\u200bwidth", "bom\ufeff", "ls\u2028", "ps\u2029", "flag \U0001f3f3\ufe0f\u200d\U0001f308",
 		"bad\xffutf8", strings.Repeat("n", 65), strings.Repeat("é", 65),
 	} {
 		if err := CheckRemoteName(name); err != ErrRemoteName {

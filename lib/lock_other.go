@@ -8,5 +8,8 @@ import "os"
 // there a sweep goes by the pid and the age alone.
 const haveDirLock = false
 
+// noLocks is never asked here, where no sweep takes a lock.
+func noLocks(error) bool { return false }
+
 // lockFile takes no lock here, and says it got one.
 func lockFile(*os.File) (bool, error) { return true, nil }

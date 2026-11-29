@@ -318,7 +318,7 @@ func (ts *termSession) takeOver(code int) (next bool) {
 	old.close() // the link to the holder it left, whose CLI has ended
 	ts.repaintViewers()
 	ts.audit("terminal moved", "account", a.ID, "from", p.as.account, "by", hand.by)
-	if p.req.RemoteControl.on {
+	if p.remote {
 		ts.audit("terminal remote control", "account", a.ID, "by", hand.by)
 	}
 	s.sessionStarted(ts, hand.by, whyMoved, "")

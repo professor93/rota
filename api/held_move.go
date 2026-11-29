@@ -44,6 +44,10 @@ type movePlan struct {
 	req      termRequest
 	as       heldAs
 	costs    []string
+	// remote is whether the session starts on the target with Remote
+	// Control, by rota's own flag or by arguments this machine's own user
+	// gave, which the move audits as a terminal started with it is.
+	remote bool
 }
 
 // The costs a move can have, as the warnings of its 409 confirm.
@@ -177,7 +181,7 @@ func (s *Server) planMove(r *http.Request, ts *termSession, rec *holdwire.Record
 		return nil, err
 	}
 
-	p := &movePlan{name: name, live: ts != nil, from: from, to: to}
+	p := &movePlan{name: name, live: ts != nil, from: from, to: to, remote: own.on || asks}
 	p.costs = moveCosts(p.live, from, to)
 	if len(p.costs) > 0 && !ch.Confirm {
 		return nil, &changeRefusal{code: http.StatusConflict, reason: "confirm",
@@ -299,7 +303,7 @@ func (s *Server) heldMoveStopped(r *http.Request, p *movePlan, rec *holdwire.Rec
 	}
 	_, dropped := holdwire.ResumeArgs(rec.Meta.Args, p.as.conversation)
 	ts.audit("terminal moved", "account", p.to.ID, "from", rec.Meta.Account, "by", who(r).Name, "dropped", dropped)
-	if p.req.RemoteControl.on {
+	if p.remote {
 		ts.audit("terminal remote control", "account", p.to.ID, "by", who(r).Name)
 	}
 	return ts, nil

@@ -1058,8 +1058,10 @@ func sweepPrivateDirs(tmp string, alive func(int) bool) {
 // sweepUnlocked removes a private directory unless a run still holds the
 // lock on it: the lock is taken first, without waiting, and held while the
 // directory goes. A directory with no lock file in it has no run left to
-// hold one, and one on a file system that takes no lock goes by the pid and
-// the age its caller has checked, as on Windows.
+// hold one, and one on a file system that takes no lock at all (noLocks) goes
+// by the pid and the age its caller has checked, as on Windows. Any other
+// error taking the lock, one that may pass (ENOLCK), keeps the directory for
+// a later sweep.
 func sweepUnlocked(path string) {
 	if !haveDirLock {
 		os.RemoveAll(path)
@@ -1073,7 +1075,7 @@ func sweepUnlocked(path string) {
 		return
 	}
 	defer f.Close()
-	if got, err := lockFile(f); got || err != nil {
+	if got, err := lockFile(f); got || noLocks(err) {
 		os.RemoveAll(path)
 	}
 }
