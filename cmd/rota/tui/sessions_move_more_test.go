@@ -2,11 +2,13 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/professor93/rota/cmd/rota/client"
@@ -342,5 +344,130 @@ func TestTheConfirmsYesGoesWhereItWasAsked(t *testing.T) {
 	want := []string{"Move(t-refactor,13,80x24)", "Move(t-refactor,13,confirm,80x24)"}
 	if got := sessionsMoveCalls(f); !slices.Equal(got, want) {
 		t.Errorf("the calls are %q, want %q", got, want)
+	}
+}
+
+// A conversation's move given up on by esc while its Create is out (N5):
+// the person left, so the session it starts is not attached to, whenever
+// the Create answers. It is kept, selected, and said once, with how to
+// attach to it. One that answers before esc attaches, as ever.
+func TestEscWhileAConversationMovesDoesNotAttach(t *testing.T) {
+	made := client.Session{ID: "t-docs", Name: "docs pass", Provider: "claude", Account: 12, Kind: "account",
+		Started: p4FakesNow, Conversation: "d0c5a55e-1111-4222-8333-444455556666"}
+	release := make(chan struct{})
+	f := &fakeSessions{CreateFn: func(context.Context, NewSession) (client.Session, bool, error) {
+		<-release
+		return made, true, nil
+	}, Def: Defaults{Store: "/home/me/.rota"}}
+	h := sessionsMoveOn(t, f, sessionsMoveListing(40))
+	o := sessionsMovePick(t, h, "docs pass")
+	o.View(80, 24)
+	run(t, h, press("down")...)
+	o.View(80, 24)
+	run(t, h, press("enter")...)
+	if o.moving == "" {
+		t.Fatal("enter sent no Create")
+	}
+	run(t, h, press("esc")...)
+	if len(h.stack) != 0 {
+		t.Fatal("esc left the picker open while its Create was out")
+	}
+	close(release)
+	_, msgs := await(t, h)
+	if got := sessionsMoveCalls(f); !slices.Equal(got, []string{"Create(#12,80x24,cwd=/home/me/docs,resume=d0c5a55e-1111-4222-8333-444455556666)"}) {
+		t.Errorf("the calls are %q, want the Create alone and no attach", got)
+	}
+	if c := sessionsMoveChanged(msgs); len(c) != 1 || c[0].Attach || c[0].Session.ID != "t-docs" {
+		t.Errorf("the move said %+v, want one change that does not attach", c)
+	}
+	if h.tab().sel != "s:t-docs" {
+		t.Errorf("the selection is %q, want the session started", h.tab().sel)
+	}
+	said := "moved docs pass to #12 work@example.com; it runs there, and ⏎ in Sessions attaches to it"
+	if n := slices.Index(h.toasts, said); n < 0 || slices.Contains(h.toasts[n+1:], said) {
+		t.Errorf("the toasts %q do not say %q once", h.toasts, said)
+	}
+	if !slices.Contains(h.toasts, "started the rota daemon for /home/me/.rota (control socket only; rota serve stop ends it)") {
+		t.Errorf("the toasts %q do not say the daemon started", h.toasts)
+	}
+
+}
+
+// sessionsMoveConvOut is the Sessions tab over a Create that waits for
+// release and then answers with made, started and err, its picker on docs
+// pass with #12 chosen and the Create sent.
+func sessionsMoveConvOut(t *testing.T, release chan struct{}, made client.Session, started bool, err error) (*sessionsMoveHost, *fakeSessions, *sessionsMove) {
+	t.Helper()
+	f := &fakeSessions{CreateFn: func(context.Context, NewSession) (client.Session, bool, error) {
+		<-release
+		return made, started, err
+	}, Def: Defaults{Store: "/home/me/.rota"},
+		AttachFn: func(string, bool) (Attachment, error) { return &fakeAttachment{}, nil }}
+	h := sessionsMoveOn(t, f, sessionsMoveListing(40))
+	o := sessionsMovePick(t, h, "docs pass")
+	o.View(80, 24)
+	run(t, h, press("down")...)
+	o.View(80, 24)
+	run(t, h, press("enter")...)
+	if o.moving == "" {
+		t.Fatal("enter sent no Create")
+	}
+	return h, f, o
+}
+
+// An answer already on its way when esc comes is waited for: esc leaves
+// the picker open, and the tab attaches to the session as ever.
+func TestEscAfterAConversationsCreateAnsweredStillAttaches(t *testing.T) {
+	made := client.Session{ID: "t-docs", Name: "docs pass", Provider: "claude", Account: 12, Kind: "account",
+		Started: p4FakesNow, Conversation: "d0c5a55e-1111-4222-8333-444455556666"}
+	release := make(chan struct{})
+	h, f, o := sessionsMoveConvOut(t, release, made, false, nil)
+	close(release)
+	for deadline := time.Now().Add(5 * time.Second); o.leg.Load() != sessionsMoveAsked; {
+		if time.Now().After(deadline) {
+			t.Fatal("the Create's answer never came")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	h.Update(press("esc")[0])
+	if len(h.stack) != 1 {
+		t.Fatal("esc closed a picker whose conversation's session was on its way")
+	}
+	_, msgs := await(t, h)
+	if c := sessionsMoveChanged(msgs); len(c) != 1 || !c[0].Attach || c[0].Session.ID != "t-docs" {
+		t.Errorf("the move said %+v, want one change that attaches", c)
+	}
+	if got := sessionsMoveCalls(f); !slices.Contains(got, "Attach(t-docs)") {
+		t.Errorf("the calls are %q, want the attach", got)
+	}
+	if len(h.stack) != 0 {
+		t.Errorf("the picker stayed open after its answer")
+	}
+}
+
+// A conversation's Create that fails after starting a daemon still says
+// the daemon started, as r and n do, whether or not esc left the picker
+// first.
+func TestAConversationMoveThatFailsSaysTheDaemonStarted(t *testing.T) {
+	for _, esc := range []bool{false, true} {
+		release := make(chan struct{})
+		h, f, _ := sessionsMoveConvOut(t, release, client.Session{}, true, errors.New("no room"))
+		if esc {
+			run(t, h, press("esc")...)
+			if len(h.stack) != 0 {
+				t.Fatal("esc left the picker open while its Create was out")
+			}
+		}
+		close(release)
+		await(t, h)
+		for _, say := range []string{"docs pass was not moved: no room",
+			"started the rota daemon for /home/me/.rota (control socket only; rota serve stop ends it)"} {
+			if !slices.Contains(h.toasts, say) {
+				t.Errorf("esc %v: the toasts %q do not say %q", esc, h.toasts, say)
+			}
+		}
+		if got := sessionsMoveCalls(f); slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "Attach(") }) {
+			t.Errorf("esc %v: the calls are %q: a failed move attached", esc, got)
+		}
 	}
 }

@@ -838,8 +838,11 @@ goes on*. A session is moved by the daemon, which asks first when the move
 costs something (*[Moving a chat](#moving-a-chat)*): the picker then asks in
 the daemon's own words, *Move api?* and the sentence, and `y` moves it. A
 conversation is moved by resuming it as a new session on the account chosen,
-attached to at once; since the TUI cannot tell two accounts' organizations
-apart, it says the cost itself, above the list, *rota cannot tell whether
+attached to at once, unless `esc` closed the picker while it was moving:
+then the session runs on unattached, selected, and the move ends *moved api
+to #13 home@example.com; it runs there, and ⏎ in Sessions attaches to it*;
+since the TUI cannot tell two accounts' organizations apart, it says the
+cost itself, above the list, *rota cannot tell whether
 #13 is in the same organization: Claude Code keeps Claude's earlier thinking
 to the organization it was written in with Sonnet 5.5, Haiku 5.5 and Fable
 5.2, not with Opus 5.5, so with those models that thinking is not used
@@ -847,12 +850,12 @@ there, and Claude Code says the next responses may be slower and use more
 tokens.*, and `⏎` moves it only once that is drawn whole. A move ends *moved
 api to #13 home@example.com*, or *api was not moved: …* in the daemon's
 words; one the TUI stopped waiting for, after 100 seconds, or a minute for
-a conversation, *the move of api
-is still running on the server; it shows in the list when done*. A session
-that goes while the picker is open is said, *session api is gone
-(forgotten, or moved elsewhere)*, and `⏎` closes it; one that changes under
-a confirm closes it, *api changed; m asks again*. Only a claude session or
-conversation moves, *only Claude Code sessions move in this version*.
+a conversation, *the move of api is still running on the server; it shows
+in the list when done*. A session that goes while the picker is open is
+said, *session api is gone (forgotten, or moved elsewhere)*, and `⏎` closes
+it; one that changes under a confirm closes it, *api changed; m asks
+again*. Only a claude session or conversation moves, *only Claude Code
+sessions move in this version*.
 
 **An account over its limit.** When an account that a live session `m` can
 move runs on goes from under its threshold to at or over it between two
