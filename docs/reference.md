@@ -6024,14 +6024,24 @@ Code blanked: see *Stranded* and *Blanked*, below.
   the way that keeps everything: Claude Code writes its own item, overflow and
   all. Nothing is written or deleted in a held home, and a launch says why
   once. It joins the home as it is while the item holds a login Claude Code
-  can sign in with; when the item's login is blanked, is one rota has
-  refreshed away, or a file stands in front of it, the launch runs on the
-  account's own token instead, as a launch over a blanked store does. An
-  expired token is refreshed for that run under a rescue's rule (*Blanked*):
-  the copy the home held only when a look saw it there moments before, and
-  after that the account's own token, which the home never held; nothing goes
-  into the home. A token that may not be presented leaves the run refused,
-  saying so, unless the account has a long-lived token.
+  can sign in with. When the item's login is blanked, or is one rota has
+  refreshed away, the launch runs on the account's own token instead, as a
+  launch over a blanked store does, and an expired one is refreshed for that
+  run, only while nothing at all is alive in the home, before Claude Code's
+  refresh lock is taken and after, and under a rescue's rule (*Blanked*): the
+  copy the home held only when a look saw it there moments before, never one
+  a later login of its own there shows spent, never past the login's end, and
+  otherwise the account's own token, which the home never held. Nothing goes
+  into the home. When a file stands in front of the item, the launch runs on
+  the account's own token too, but only while it is good: it is not
+  refreshed. A launch that cannot run is refused with *Claude Code keeps MCP
+  server sign-ins and plugin secrets in its home in a second, sealed keychain
+  item, which rota does not open and which would go with the login rota
+  writes there, so rota writes nothing there, and the account's own token has
+  expired and may not be presented now; a long-lived token (`rota login
+  --long`) lets `rota run <id>` start Claude Code in its home, where /login
+  signs it in again and keeps what is sealed there, and `rota login <id>`
+  gives it rota's login instead, saying what that takes and asking first*.
   `rota login <id>` says the cost before anything begins: *Claude Code keeps
   part of the credential store in account <id>'s home in a second, sealed
   keychain item, which rota does not open; writing rota's login there takes

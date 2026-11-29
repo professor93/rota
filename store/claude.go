@@ -394,6 +394,21 @@ const sealedKept = "Claude Code keeps MCP server sign-ins and plugin secrets in 
 const sealedWayOut = "/login inside Claude Code in its home (`rota run %[1]d`, then /login) signs it in again and keeps " +
 	"what is sealed there, and `rota login %[1]d` gives it rota's login instead, saying what that takes and asking first"
 
+// sealedRefused is a launch refused in a home held over its sealed item
+// (sealedKept) because the account's own token has expired and may not be
+// presented now. The /login way needs Claude Code started there, which this
+// very launch is, so it is named with what makes that launch go.
+const sealedRefused = "Claude Code keeps MCP server sign-ins and plugin secrets in its home in a second, sealed keychain item, " +
+	"which rota does not open and which would go with the login rota writes there, so rota writes nothing there, " +
+	"and the account's own token has expired and may not be presented now; a long-lived token (`rota login --long`) " +
+	"lets `rota run %[1]d` start Claude Code in its home, where /login signs it in again and keeps what is sealed there, " +
+	"and `rota login %[1]d` gives it rota's login instead, saying what that takes and asking first"
+
+// sealedRefusal is that refusal for this look's account.
+func (h *claudeHome) sealedRefusal() error {
+	return fmt.Errorf("%w: %s: %s", rota.ErrBusy, h.a, fmt.Sprintf(sealedRefused, h.a.ID))
+}
+
 // errSealedKept is a write that would take a sealed item away, refused (see
 // sealed): the item and its slots are left as they were, and nothing written.
 var errSealedKept = errors.New("Claude Code keeps part of the credential store there in a second, sealed keychain item, " +
@@ -433,30 +448,37 @@ func (h *claudeHome) keepSealed() {
 	h.hold, h.blanked, h.keptSealed = fmt.Sprintf(sealedKept, a.ID), false, true
 }
 
+// ownRun reports whether a launch in a home held over its sealed item runs on
+// the account's own token, refreshed for it when it may be
+// (refreshBesideSealed): the item's login is blanked, or is one rota has
+// refreshed away (spent). A file standing in front of the item leaves the
+// home unusable too, but its login is the account's, and is not presented.
+func (h *claudeHome) ownRun() bool { return h.keptSealed && (h.sealedBlank || h.spent) }
+
 // refreshBesideSealed makes the account's own token good for a run on it while
-// its home is held over a sealed item Claude Code blanked (keepSealed), and
-// writes nothing into the home. The token is presented under rescue's rule: a
-// copy the home held is presented only when a look saw it there a moment
+// its home is held over a sealed item whose login is blanked or spent
+// (ownRun), and writes nothing into the home. Nothing may be alive there,
+// before Claude Code's refresh lock is taken or after: Claude Code there could
+// hold the token, and with nothing written it would present it again after
+// rota, which would revoke the whole login. The token is presented under
+// rescue's rule: a copy the home held only when a look saw it there a moment
 // before the blank (newest), never one a later login there shows spent
 // (superseded), and never past the login's end; a token the home never held
-// (rota refreshed past the blank, or a sign-in since) is the account's alone.
-// It goes under Claude Code's refresh lock with the home read again, as
-// tokenNow's does. A token that may not be presented is left, and the launch
-// refuses as it would have.
+// (rota refreshed past it, or a sign-in since) is the account's alone. It goes
+// under the refresh lock with the home read again, as tokenNow's does. A token
+// that may not be presented, the lock somebody holds included, is left, and
+// the launch refuses with the hold's reason.
 func (h *claudeHome) refreshBesideSealed(ctx context.Context) error {
 	a := h.a
-	if a.Dead || a.LongValid() || !a.Expired() {
+	if a.Dead || a.LongValid() || !a.Expired() || !h.quiet() {
 		return nil
 	}
 	lock, _, err := h.lockAndRead(ctx, h.refreshPath(false))
 	if lock == nil {
-		if errors.Is(err, errLockHeld) {
-			return lockHeldBusy(a)
-		}
-		return err
+		return unlessHeld(err)
 	}
 	defer lock.release()
-	if !h.keptSealed || !h.sealedBlank || a.Dead || a.LongValid() || !a.Expired() ||
+	if !h.ownRun() || !h.quiet() || a.Dead || a.LongValid() || !a.Expired() ||
 		a.LoginEnded() || h.superseded || (a.StagedCurrent() && !h.newest()) {
 		return nil
 	}
@@ -467,7 +489,7 @@ func (h *claudeHome) refreshBesideSealed(ctx context.Context) error {
 		h.hold = hold
 	}
 	if changed {
-		if serr := h.s.Save(); serr != nil {
+		if serr := h.s.saveFirmly(); serr != nil {
 			return errors.Join(err, fmt.Errorf("refusing to run: store not saved after a token change: %w", serr))
 		}
 	}
@@ -2759,10 +2781,10 @@ func (h *claudeHome) launch(ctx context.Context, mirror bool) (*rota.Command, er
 		}
 		h.warn(err.Error()) // the launch goes on as it would have
 	}
-	// A home held over a sealed item Claude Code blanked has nothing to sign
-	// a run in with, and nothing goes into it: the run goes on the account's
-	// own token, refreshed for it when it may be.
-	if h.keptSealed && h.sealedBlank {
+	// A home held over a sealed item whose login is blanked or spent has
+	// nothing to sign a run in with, and nothing goes into it: the run goes on
+	// the account's own token, refreshed for it when it may be.
+	if h.ownRun() {
 		if err := h.refreshBesideSealed(ctx); err != nil {
 			return nil, err
 		}
@@ -2777,9 +2799,12 @@ func (h *claudeHome) launch(ctx context.Context, mirror bool) (*rota.Command, er
 	switch {
 	case h.blanked:
 		return h.launchCleared(mirror)
-	case h.keptSealed && h.sealedBlank:
-		h.sayHold()
-		return h.launchCleared(mirror)
+	case h.ownRun():
+		cmd, err := h.launchCleared(mirror)
+		if err == nil {
+			h.sayHold() // a refusal says it itself, without the way that needs a launch
+		}
+		return cmd, err
 	case !mirror:
 		return h.envRun(ctx)
 	case h.hold != "":
@@ -2823,8 +2848,7 @@ func (s *Store) Launchable(ctx context.Context, a *rota.Account) error {
 func (h *claudeHome) launchCleared(mirror bool) (*rota.Command, error) {
 	a := h.a
 	if !a.LongValid() && a.Expired() && h.keptSealed {
-		return nil, fmt.Errorf("%w: %s: %s, and its own token has expired and may not be presented now; "+
-			"a long-lived token (`rota login --long`) runs it meanwhile", rota.ErrBusy, a, h.hold)
+		return nil, h.sealedRefusal()
 	}
 	if !a.LongValid() && a.Expired() {
 		return nil, fmt.Errorf("%w: %s: Claude Code cleared the login in its home and rota could not refresh it just now; "+
@@ -2843,11 +2867,15 @@ func (h *claudeHome) launchCleared(mirror bool) (*rota.Command, error) {
 // run goes on a token, but only one that is good.
 func (h *claudeHome) launchHeld() (*rota.Command, error) {
 	a := h.a
+	refused := !h.usable && !a.LongValid() && a.Expired()
+	if refused && h.keptSealed {
+		return nil, h.sealedRefusal() // which says the hold itself, without the way that needs a launch
+	}
 	h.sayHold()
 	if h.usable {
 		return h.s.mirrored(a, rota.JoinHome(a, h.home), h.quiet())
 	}
-	if !a.LongValid() && a.Expired() {
+	if refused {
 		return nil, fmt.Errorf("%w: %s: %s, and its own token has expired, which nothing may refresh until that is settled; "+
 			"a long-lived token (`rota login --long`) runs it meanwhile", rota.ErrBusy, a, h.hold)
 	}

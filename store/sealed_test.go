@@ -962,17 +962,94 @@ func TestARunOverABlankedSealedItemGoesOnItsOwnToken(t *testing.T) {
 		untouched(t, s, a, k, item)
 	})
 
-	t.Run("not seen lately", func(t *testing.T) {
-		s, a, k, f, item, _ := setup(t, false)
-		_, err := launchEnv(t, s, a)
-		if !errors.Is(err, rota.ErrBusy) || !wayOut(err.Error(), a.ID) || !strings.Contains(err.Error(), "may not be presented now") {
-			t.Fatalf("refused, saying why: %v", err)
-		}
-		if f.refreshes.Load() != 0 || a.Dead {
-			t.Fatalf("nothing presented: %d %v", f.refreshes.Load(), a.Dead)
-		}
-		untouched(t, s, a, k, item)
-	})
+	// Each of these presents nothing. Most leave the launch refused with the
+	// hold's reason, naming what lets `rota run` start Claude Code there for
+	// /login rather than `rota run` alone, which is what was refused.
+	for _, c := range []struct {
+		what    string
+		synced  bool
+		make    func(t *testing.T, s *Store, a *rota.Account, k *keychain)
+		refused bool
+	}{
+		{"not seen lately", false, func(*testing.T, *Store, *rota.Account, *keychain) {}, true},
+		{"a live session, seen in sync", true, func(t *testing.T, s *Store, a *rota.Account, _ *keychain) {
+			alive(t, s.Home(a), "sessions/1.json", os.Getpid())
+		}, true},
+		{"a sign-in not written in, something alive", true, func(t *testing.T, s *Store, a *rota.Account, _ *keychain) {
+			a.Token = rota.Token{Access: "A-in", Refresh: "R-in", ExpiresAt: later(-time.Minute), Scopes: []string{"user:inference"}}
+			s.signedIn(a) // Staged "-": the home never held this token, but what is alive there may hold another
+			alive(t, s.Home(a), "sessions/1.json", os.Getpid())
+		}, true},
+		{"a later login of its own beside it", true, func(t *testing.T, s *Store, a *rota.Account, _ *keychain) {
+			setExtra(a, refreshUntilKey, "1999999999000")
+			writeFile(t, filepath.Join(s.Home(a), ".credentials.json"),
+				storeLogin("A-later", "R-later", later(2*time.Hour), "1999999999000"))
+		}, true},
+		{"Claude Code refreshing there", true, func(t *testing.T, s *Store, a *rota.Account, _ *keychain) {
+			if err := os.MkdirAll(filepath.Join(s.Home(a), claudeRefreshLock), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"its login past its end", true, func(t *testing.T, s *Store, a *rota.Account, _ *keychain) {
+			setExtra(a, refreshUntilKey, strconv.FormatInt(later(-time.Minute), 10))
+		}, true},
+		{"something alive by the time the lock is held", true, func(t *testing.T, s *Store, a *rota.Account, _ *keychain) {
+			lockTaken = func(home string) { alive(t, home, "sessions/1.json", os.Getpid()) }
+			t.Cleanup(func() { lockTaken = nil })
+		}, true},
+		{"a login in the item by the time the lock is held", true, func(t *testing.T, s *Store, a *rota.Account, k *keychain) {
+			login := sealedWith(storeLogin("A-u1", "R-u1", a.Token.ExpiresAt, "1999999999000"))
+			lockTaken = func(string) { k.mu.Lock(); k.items[service(t, s.Home(a))] = login; k.mu.Unlock() }
+			t.Cleanup(func() { lockTaken = nil })
+		}, false},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			s, a, k, f, _, _ := setup(t, c.synced)
+			c.make(t, s, a, k)
+			_, err := launchEnv(t, s, a)
+			if f.refreshes.Load() != 0 {
+				t.Fatalf("nothing presented: %d %v", f.refreshes.Load(), err)
+			}
+			if c.refused && (!errors.Is(err, rota.ErrBusy) || !strings.Contains(err.Error(), "may not be presented now") ||
+				!strings.Contains(err.Error(), "(`rota login --long`) lets `rota run 1` start Claude Code in its home, where /login") ||
+				strings.Contains(err.Error(), "then /login")) {
+				t.Fatalf("refused, with the hold and what makes the run go: %v", err)
+			}
+			if got := deletes(k); len(got) != 0 {
+				t.Fatalf("nothing deleted: %v", got)
+			}
+		})
+	}
+}
+
+// A home held over a sealed item whose login rota refreshed away holds nothing
+// to sign a run in with either: a launch runs on the account's own token, which
+// the home never held, refreshed for it in a quiet home, and writes nothing.
+func TestARunOverASpentSealedItemGoesOnItsOwnToken(t *testing.T) {
+	storedRouteHere(t)
+	claudeWorld(t)
+	k := fakeKeychain(t)
+	f := fakeAnthropic(t)
+	f.set(func(f *anthropic) { f.refresh = refreshesTo("A-new", "R-new") })
+	s := openTemp(t)
+	a := livingClaude(s, "u1")
+	expire(a)
+	home := s.Home(a)
+	svc := service(t, home)
+	item := sealedWith(storeLogin("A-old", "R-old", later(time.Hour), "1999999999000"))
+	k.items[svc] = item
+	overflowItems(k, svc)
+	a.Staged = fingerprint("R-old") // what rota wrote there, and refreshed past since
+	env, err := launchEnv(t, s, a)
+	if err != nil || !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=A-new") || f.refreshes.Load() != 1 {
+		t.Fatalf("on its own token, refreshed once: %v %d %v", err, f.refreshes.Load(), env)
+	}
+	if v, _ := k.item(svc); v != item || len(deletes(k)) != 0 {
+		t.Fatal("the item is as it was")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal("nothing written into the home")
+	}
 }
 
 // tidy leaves a sealed item, and a file in front of it, alone without the
