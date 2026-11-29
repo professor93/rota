@@ -170,6 +170,65 @@ func (e *OverflowError) Error() string {
 
 func (e *OverflowError) Unwrap() error { return e.Err }
 
+// A home's keychain item that carries Claude Code's pointer to an overflow slot
+// cannot be written over by rota without loss: rota writes no keychain item, so
+// its login goes into the file and the item goes, and the slots with it, since
+// nothing can open them once the item that holds their key has gone. What was
+// sealed there (MCP server sign-ins, plugin secrets) is then for signing in
+// again inside Claude Code. Only the person's own word lets that happen, given
+// when they begin the sign-in that would: the command that asks them says so on
+// the context it begins the sign-in with (AskSealed, LetSealedGo), and the store
+// keeps that word with the login it parks.
+
+type sealedWord int
+
+const (
+	sealedAsk sealedWord = iota + 1
+	sealedYes
+)
+
+type sealedKey struct{}
+
+// AskSealed is ctx with the word that a sign-in begun on it for an account
+// whose home's item is sealed is to be refused before it begins, with a
+// *SealedError, so that the caller can ask the person first.
+func AskSealed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sealedKey{}, sealedAsk)
+}
+
+// LetSealedGo is ctx with the person's word that the sign-in begun on it may
+// take the home's sealed item away, slots and all, once its login is written.
+func LetSealedGo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sealedKey{}, sealedYes)
+}
+
+// SealedWord reports which of those ctx carries. A context that carries
+// neither, a caller that was never asked, never lets a sealed item go.
+func SealedWord(ctx context.Context) (ask, yes bool) {
+	w, _ := ctx.Value(sealedKey{}).(sealedWord)
+	return w == sealedAsk, w == sealedYes
+}
+
+// SealedCost is what writing rota's login into account %d's home costs while
+// its keychain item is sealed, said before anything is written.
+const SealedCost = "Claude Code keeps part of the credential store in account %[1]d's home in a second, sealed keychain item, " +
+	"which rota does not open; writing rota's login there takes that item away, and the MCP server sign-ins and " +
+	"plugin secrets kept in it must then be signed in again inside Claude Code. " +
+	"/login inside Claude Code in that home (`rota run %[1]d`, then /login) signs it in again and keeps them"
+
+// SealedError is a sign-in refused before it began, on a context from
+// AskSealed, because writing its login would take a sealed item away.
+type SealedError struct {
+	// Account is the account the sign-in was for.
+	Account int
+	// Kind is the verdict errors.Is finds through the error.
+	Kind error
+}
+
+func (e *SealedError) Error() string { return fmt.Sprintf(SealedCost, e.Account) }
+
+func (e *SealedError) Unwrap() error { return e.Kind }
+
 // ExitError is security refusing in a way that is not "no such item".
 type ExitError struct {
 	Op   string

@@ -25,6 +25,7 @@ import (
 	"github.com/professor93/rota/api"
 	"github.com/professor93/rota/cmd/rota/sshd"
 	"github.com/professor93/rota/internal/askmodel"
+	"github.com/professor93/rota/internal/claudecode"
 	"github.com/professor93/rota/internal/logins"
 	"github.com/professor93/rota/internal/owner"
 	"github.com/professor93/rota/internal/pty"
@@ -453,7 +454,8 @@ func (c *cli) login(args []string) error {
 			s.Close()
 			return usageErr("account %d signs in through its own CLI, which takes nothing from a page; `rota login %d` runs that CLI's login", id, id)
 		}
-		begins := len(rest) == 1 && !a.APIKey()
+		after, _ := takeYes(rest[1:])
+		begins := len(after) == 0 && !a.APIKey()
 		// The delegated flow runs a vendor CLI a person will sit in front
 		// of, and takes the lock again afterwards, so signIn owns its own
 		// store, whichever kind of account this turns out to be.
@@ -505,7 +507,7 @@ const loginUsage = `usage: rota login [provider]             start a new account
        rota login --key [--label name]   an account on a Claude Console API key, read from stdin
        rota login <account-id> --token   a token from ` + "`claude setup-token`" + `, as its long-lived one
        rota login <login-id> [code]      finish a login later, or one begun off a terminal or with --json
-       rota login <account-id>           sign it in again; only that account's approval finishes it
+       rota login <account-id> [--yes]   sign it in again; only that account's approval finishes it
        rota login <account-id> [options] one whose CLI keeps its own credentials, through that CLI
        rota login ... --web [addr]       the code, key or token from a one-time page on addr instead
 
@@ -513,6 +515,19 @@ At a terminal, a login started here waits for the code from the page.
 After --web, an address is an IP address, localhost or :port, so --web 12 is account 12.
 
 `
+
+// takeYes pulls --yes out of what follows an account id: the person's word, given
+// ahead, that the sign-in may go in over a sealed keychain item (beginFor).
+func takeYes(args []string) (rest []string, yes bool) {
+	for _, a := range args {
+		if a == "--yes" {
+			yes = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return rest, yes
+}
 
 // takeLong pulls --long out of the arguments, wherever it was written.
 func takeLong(args []string) (rest []string, long bool) {
@@ -560,8 +575,41 @@ func (c *cli) begin(s *store.Store, provider string, long bool) error {
 // beginFor starts a login that only this account's approval can finish. Which
 // account that is goes on the screen, because the browser it is opened in may
 // well be signed in as another.
-func (c *cli) beginFor(s *store.Store, a *rota.Account) error {
-	l, err := s.BeginLoginFor(context.Background(), a.ID)
+//
+// On macOS a home whose keychain item Claude Code has sealed part of its store
+// out of loses what is sealed there once rota's login goes in, so before
+// anything begins the store is asked to refuse such a sign-in (AskSealed), and
+// the person is told the cost and asked, no being the answer that changes
+// nothing. Off a terminal, or with --json, nobody can be asked: the refusal
+// stands, saying how to go ahead. yes is that word given ahead (--yes). The
+// store is let go while the question waits, since every other rota needs it
+// meanwhile, and opened again for the sign-in after a yes.
+func (c *cli) beginFor(s *store.Store, a *rota.Account, yes bool) error {
+	ctx := claudecode.AskSealed(context.Background())
+	if yes {
+		ctx = claudecode.LetSealedGo(context.Background())
+	}
+	l, err := s.BeginLoginFor(ctx, a.ID)
+	if sealed := (*claudecode.SealedError)(nil); errors.As(err, &sealed) {
+		if c.json || !loginTerminal(c.in) || !loginTerminal(c.err) {
+			return fmt.Errorf("%w; at a terminal `rota login %d` asks first, and `rota login %d --yes` goes ahead without asking",
+				err, a.ID, a.ID)
+		}
+		id := a.ID
+		_ = s.Release()
+		if !c.confirm(fmt.Sprintf("%s.\nSign account %d in with rota, and let them go? [y/N] ", sealed, id)) {
+			fmt.Fprintln(c.err, "rota: nothing was signed in, and nothing was changed")
+			return exitCode(1)
+		}
+		if s, err = c.openStore(); err != nil {
+			return err
+		}
+		defer s.Close()
+		if a = s.Find(id); a == nil {
+			return fmt.Errorf("%w; see `rota list`", rota.WrapNoAccount(id))
+		}
+		l, err = s.BeginLoginFor(claudecode.LetSealedGo(context.Background()), a.ID)
+	}
 	if err != nil {
 		return err
 	}
@@ -2338,11 +2386,12 @@ func (c *cli) signIn(id int, extra []string) error {
 	}
 	plan, ok := rota.LoginPlanFor(a, s.Home(a))
 	if !ok {
+		extra, yes := takeYes(extra)
 		if len(extra) > 0 {
 			// Not repeated: it may be a credential typed in the wrong place.
-			return usageErr("usage: rota login <account-id> — account %d signs in through rota, so there is no vendor CLI to pass anything after the id to", id)
+			return usageErr("usage: rota login <account-id> [--yes] — account %d signs in through rota, so there is no vendor CLI to pass anything after the id to", id)
 		}
-		return c.beginFor(s, a)
+		return c.beginFor(s, a, yes)
 	}
 	// The same claim a run takes. This hands the home to the vendor's own
 	// login, which writes a new credential file over whatever is there — so of

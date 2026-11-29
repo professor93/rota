@@ -254,6 +254,7 @@ every way an account is signed in.
 | `--key` | an account of its own on a Claude Console API key, read with echo off from the terminal, or as one line of standard input — see *An account on an API key* |
 | `--label <name>` | with `--key`: what to call the account; otherwise it is `api key ...` and the key's last four characters |
 | `--token` | after an account id: a token from `claude setup-token`, read the same way, stored as that account's long-lived token |
+| `--yes` | after an account id: go ahead without asking where signing it in would take a keychain item Claude Code sealed; it asks only where one can exist (macOS), and changes nothing elsewhere — see *Sealed* |
 | `--provider <name>` | the provider, spelled out where a bare name would read as something else |
 | `--web [addr]` | take the code, the key of `--key` or the token of `--token` from a one-time page on `addr` instead of the terminal — see *A one-time page for the code* |
 
@@ -277,9 +278,12 @@ the new code finishes the same login. An account rota knows by an e-mail and no 
 that e-mail, and learns its uuid from it. The same e-mail under a different
 account id at the provider is not the account, so approving again would not
 help: the refusal shows both ids, `rota login <provider>` makes it an account of
-its own, and `rota remove <id>` drops the old one. Nothing may follow the id
-here, since there is no vendor CLI to pass it to. A claude account's running
-sessions keep their present login until they end, as after any login.
+its own, and `rota remove <id>` drops the old one. Nothing but `--yes` may
+follow the id here, since there is no vendor CLI to pass anything to. A claude
+account's running sessions keep their present login until they end, as after
+any login. On macOS, a claude account whose home's keychain item Claude Code
+sealed is told what writing its login there takes before anything begins, and
+asked (*Sealed*).
 
 Not every account has a sign-in to start, and those are refused with what to
 do instead. An account on an API key is given its key with `rota login --key`
@@ -6087,8 +6091,9 @@ Code blanked: see *Stranded* and *Blanked*, below.
   current login. Otherwise the login goes in when nothing is alive, when rota
   is rescuing the home (*Stranded*, *Blanked*), or when the home still holds
   the very login rota refreshed away: that one is spent, and every window on it
-  would be signed out at its next refresh anyway. Only the
-  login entry is replaced, every other secret Claude Code keeps beside it —
+  would be signed out at its next refresh anyway. Over a keychain item Claude
+  Code sealed, none of these is made without the person's word (*Sealed*).
+  Only the login entry is replaced, every other secret Claude Code keeps beside it —
   MCP servers' OAuth tokens among them — stays, and the file is written
   privately through a rename. On macOS the new file is written and synced
   first, then the keychain item is removed, then the file is renamed into
@@ -6149,28 +6154,81 @@ Code blanked: see *Stranded* and *Blanked*, below.
   and their settings, plugin secrets, other grants of its own, and sometimes
   the login itself) into a second item, `<item>-overflow-a` or `-b`, sealed
   with a key only the first item holds, and leave a `keychainOverflow` pointer
-  in the first item. rota does not open the second item. When the first item
-  no longer holds the login, the home is in the hold, with the reason *Claude
-  Code keeps the login in its home in a second, sealed keychain item, which
-  rota does not open, and signs the account in itself; `rota login <id>` gives
-  the home rota's login again*: a launch joins the home as it is, rota
-  refreshes, writes and deletes nothing there, and the account cannot be moved
-  out of the home until it is signed in again. When the item still holds the
-  login, rota does not refresh it for a listing, the server's sweeps, a
-  launch or a run without the home, expired or near its end (*The lead*): a
-  launch joins it, where Claude Code refreshes it itself, and a run without the
-  home on an expired token is refused, unless the account has a long-lived
-  token.
-  A login that must go in all the same (after `rota login <id>`, a rescue,
-  or a write rota owes the home) is written without the pointer, the item goes
-  with both overflow slots, and rota says once that the MCP server sign-ins
-  and plugin secrets kept there need signing in again inside Claude Code.
-  `rota login <id>` lifts the hold for the login it signs in, until that login
-  is in the home; a home only recorded as holding none of the account's login,
-  as an older rota records a sealed one, stays in the hold.
+  in the first item. rota does not open the second item, and it never writes a
+  keychain item: its login goes into the file and the item is removed, and the
+  slots must go with it, since nothing opens them once the item holding their
+  key has gone. What was sealed there would then have to be signed in again
+  inside Claude Code, so rota keeps the item unless the person agrees. When
+  the first item no longer holds the login, the home is in the hold, with the
+  reason *Claude Code keeps the login in its home in a second, sealed keychain
+  item, which rota does not open, and signs the account in itself; /login
+  inside Claude Code in its home (`rota run <id>`, then /login) signs it in
+  again and keeps what is sealed there, and `rota login <id>` gives it rota's
+  login instead, saying what that takes and asking first*: a launch joins the
+  home as it is, rota refreshes, writes and deletes nothing there, and the
+  account cannot be moved out of the home until it is signed in again. When
+  the item still holds the login, rota does not refresh it for a listing, the
+  server's sweeps, a launch or a run without the home, expired or near its
+  end (*The lead*): a launch joins it, where Claude Code refreshes it itself,
+  and a run without the home on an expired token is refused, unless the
+  account has a long-lived token. Whatever else would write a login there or
+  take the item away — a new sign-in, a rescue (*Stranded*, *Blanked*), a
+  write rota owes the home, a login other than the account's in the item, a
+  file standing in front of it — puts the home in the hold instead, with the
+  reason *Claude Code keeps MCP server sign-ins and plugin secrets in its home
+  in a second, sealed keychain item, which rota does not open and which would
+  go with the login rota writes there, so rota writes nothing there;* and the
+  same two ways out. Signing in with /login inside Claude Code in that home is
+  the way that keeps everything: Claude Code writes its own item, overflow and
+  all. Nothing is written or deleted in a held home, and a launch says why
+  once. It joins the home as it is while the item holds a login Claude Code
+  can sign in with. When the item's login is blanked, or is one rota has
+  refreshed away, the launch runs on the account's own token instead, as a
+  launch over a blanked store does, and an expired one is refreshed for that
+  run, only while nothing at all is alive in the home, before Claude Code's
+  refresh lock is taken and after, and under a rescue's rule (*Blanked*): the
+  copy the home held only when a look saw it there moments before, never one
+  a later login of its own there shows spent, never past the login's end, and
+  otherwise the account's own token, which the home never held. Nothing goes
+  into the home. When a file stands in front of the item, the launch runs on
+  the account's own token too, but only while it is good: it is not
+  refreshed. A launch that cannot run is refused with *Claude Code keeps MCP
+  server sign-ins and plugin secrets in its home in a second, sealed keychain
+  item, which rota does not open and which would go with the login rota
+  writes there, so rota writes nothing there, and the account's own token has
+  expired and may not be presented now; a long-lived token (`rota login
+  --long`) lets `rota run <id>` start Claude Code in its home, where /login
+  signs it in again and keeps what is sealed there, and `rota login <id>`
+  gives it rota's login instead, saying what that takes and asking first*.
+  `rota login <id>` says the cost before anything begins: *Claude Code keeps
+  part of the credential store in account <id>'s home in a second, sealed
+  keychain item, which rota does not open; writing rota's login there takes
+  that item away, and the MCP server sign-ins and plugin secrets kept in it
+  must then be signed in again inside Claude Code. /login inside Claude Code
+  in that home (`rota run <id>`, then /login) signs it in again and keeps
+  them*. At a terminal it then asks *Sign account <id> in with rota, and let
+  them go? [y/N]*, with the store let go meanwhile, so other rota commands
+  carry on; anything but `y` or `yes` signs nothing in and changes nothing.
+  Off a terminal, with `--json`, or with its question nowhere a person reads
+  it, nobody can be asked, and it is refused, ending *at a terminal `rota
+  login <id>` asks first, and `rota login <id> --yes` goes ahead without
+  asking*; `--yes` is that word given ahead, taken on every platform and
+  changing nothing where no sealed item can exist. A sign-in begun on the
+  word, however it is finished (`rota login <login-id> <code>` included),
+  goes in as any login owed does: without the pointer, the item and both
+  overflow slots deleted, and rota says once that the MCP server sign-ins and
+  plugin secrets kept there need signing in again inside Claude Code. The
+  word is for that sign-in's login, in the home the account had when it
+  began, alone. A sign-in begun any other way — `rota login <provider>`, the
+  TUI, `POST /v1/login`, a program built on rota — finishes as ever, says the
+  hold's reason as it finishes, and its login waits in the hold; so does a
+  home only recorded as holding none of the account's login, as an older rota
+  records a sealed one.
   Removing the account, or moving it out of its home, deletes a sealed item and
-  then both slots, in the order Claude Code deletes them. An item without the
-  pointer is handled exactly as before.
+  then both slots, in the order Claude Code deletes them; a home held only
+  because rota would write over its sealed item moves as any home does. A
+  file older than a sealed item is stale, and is removed as any is. An item
+  without the pointer is handled exactly as before.
 - **Refreshing.** Usage is read with the token the account has, while Claude
   Code runs or not; a 401 is read as a rotation and the home is read again
   before one more try. Only an expired token needs rota to refresh — a launch

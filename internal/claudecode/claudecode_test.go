@@ -141,3 +141,24 @@ func TestASealedItemGoesWithBothOverflowSlots(t *testing.T) {
 		t.Fatalf("both slots left are named: %v", err)
 	}
 }
+
+// A context says ask, yes or nothing about a sealed item, and the last word
+// put on it is the one it says; a refusal reads as the cost and is its kind.
+func TestTheWordOnASealedItemRidesTheContext(t *testing.T) {
+	ctx := context.Background()
+	if ask, yes := SealedWord(ctx); ask || yes {
+		t.Fatal("a caller that was never asked says nothing")
+	}
+	if ask, yes := SealedWord(AskSealed(ctx)); !ask || yes {
+		t.Fatal("ask")
+	}
+	if ask, yes := SealedWord(LetSealedGo(AskSealed(ctx))); ask || !yes {
+		t.Fatal("yes, over ask")
+	}
+	kind := errors.New("kind")
+	err := error(&SealedError{Account: 7, Kind: kind})
+	if !errors.Is(err, kind) || !strings.Contains(err.Error(), "account 7's home") ||
+		!strings.Contains(err.Error(), "MCP server sign-ins and plugin secrets") {
+		t.Fatalf("%v", err)
+	}
+}

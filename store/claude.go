@@ -281,16 +281,29 @@ func (h *claudeHome) dropItemAsJudged(svc string, judged []byte) error {
 //   - With no login in it, the login is sealed away, and the home is in the
 //     hold (sealedHold): rota refreshes, writes and deletes nothing there, and a
 //     launch joins the home as it is, where Claude Code signs the account in
-//     itself. A home owed the login rota itself just signed the account in on
-//     (`rota login`, or a new home: owedLogin) is written as any other home
-//     owed it is; a home merely recorded as holding none of it is not.
+//     itself.
 //   - With the login in it, rota refreshes nothing on routine work (renewable,
 //     leading): a listing and the server's sweeps keep the last reading, and a
 //     run joins the home, where Claude Code refreshes under its own lock.
-//   - A write that must go in over it all the same — a new sign-in, a rescue, a
-//     login owed — writes no pointer into the file, says once that the sealed
-//     sections went with the item (dropItem), and deletes the item and both
-//     overflow slots, as Claude Code's own delete does.
+//   - Anything that would write a login into the file there or take the item
+//     away — a sign-in owed, a rescue, a write left owed, a file in front of the
+//     item, a blanked item — would take the slots too, since rota writes no
+//     keychain item and nothing opens a slot once the item holding its key has
+//     gone; what Claude Code sealed there would be lost. So it is not done: the
+//     home is in the hold (sealedKept, keepSealed), and the launch says why,
+//     naming /login inside Claude Code there, which keeps everything. Where
+//     the item holds nothing to sign in with, the launch runs on the account's
+//     own token (refreshBesideSealed).
+//     Only the person's word lets it go (sealedAgreed): `rota login <id>` says
+//     the cost and asks before the sign-in begins, and the word is kept with
+//     the login it parks. That login is then written as any login owed is,
+//     with no pointer in the file, the item and both overflow slots deleted as
+//     Claude Code's own delete takes them, and a line saying they went
+//     (dropItem). Nothing else deletes a sealed item while the account stays.
+//
+// Claude Code's own read (2.1.332) would keep the MCP server sign-ins and
+// plugin secrets of a sealed item whose login alone changed, pointer kept byte
+// for byte; but that is a write of the keychain item, which rota never makes.
 //
 // An item without the pointer is none of this, and is handled byte for byte as
 // before; so is everything on a platform without a keychain.
@@ -332,6 +345,7 @@ const signedInKey = "signed_in"
 // with a keychain item can be sealed, so only such a home is marked.
 func (s *Store) signedIn(a *rota.Account) {
 	a.StagedSuperseded()
+	delete(a.Extra, sealedAgreedKey) // a word given for another sign-in, or another home
 	if keychainKept && s.loginInHome(a) {
 		setExtra(a, signedInKey, fingerprint(a.Token.Refresh))
 	}
@@ -349,9 +363,156 @@ func owedLogin(a *rota.Account) bool {
 	return a.Staged == none.Staged && fp != "" && fp == fingerprint(a.Token.Refresh)
 }
 
+// sealedAgreedKey is where an account keeps the person's word that the login
+// rota signed it in on may be written over its home's sealed keychain item,
+// taking the item's overflow slots with it: the fingerprint of that login, as
+// signedInKey holds it. Only a sign-in begun on that word sets it (FinishLogin),
+// and it goes with the write it allowed (seed), or with any later sign-in or
+// home (signedIn). It is the store's own.
+const sealedAgreedKey = "sealed_agreed"
+
+// sealedAgreed reports whether the person agreed that the login the home is
+// owed may go in over its sealed item (see sealed): the home is owed the login
+// rota signed the account in on (owedLogin), and the word was given for that
+// very sign-in.
+func sealedAgreed(a *rota.Account) bool {
+	return owedLogin(a) && a.Extra[sealedAgreedKey] == a.Extra[signedInKey]
+}
+
 // sealedHold is why a home whose login Claude Code sealed away is in the hold.
 const sealedHold = "Claude Code keeps the login in its home in a second, sealed keychain item, which rota does not open, " +
-	"and signs the account in itself; `rota login %d` gives the home rota's login again"
+	"and signs the account in itself; " + sealedWayOut
+
+// sealedKept is why a home whose keychain item is sealed is in the hold when
+// rota would otherwise write a login there or take the item away (keepSealed).
+const sealedKept = "Claude Code keeps MCP server sign-ins and plugin secrets in its home in a second, sealed keychain item, " +
+	"which rota does not open and which would go with the login rota writes there, so rota writes nothing there; " +
+	sealedWayOut
+
+// sealedWayOut is how out of either hold, the way that keeps everything first:
+// Claude Code signing in in its own home writes its own item, overflow and all.
+const sealedWayOut = "/login inside Claude Code in its home (`rota run %[1]d`, then /login) signs it in again and keeps " +
+	"what is sealed there, and `rota login %[1]d` gives it rota's login instead, saying what that takes and asking first"
+
+// sealedRefused is a launch refused in a home held over its sealed item
+// (sealedKept) because the account's own token has expired and may not be
+// presented now. The /login way needs Claude Code started there, which this
+// very launch is, so it is named with what makes that launch go.
+const sealedRefused = "Claude Code keeps MCP server sign-ins and plugin secrets in its home in a second, sealed keychain item, " +
+	"which rota does not open and which would go with the login rota writes there, so rota writes nothing there, " +
+	"and the account's own token has expired and may not be presented now; a long-lived token (`rota login --long`) " +
+	"lets `rota run %[1]d` start Claude Code in its home, where /login signs it in again and keeps what is sealed there, " +
+	"and `rota login %[1]d` gives it rota's login instead, saying what that takes and asking first"
+
+// sealedRefusal is that refusal for this look's account.
+func (h *claudeHome) sealedRefusal() error {
+	return fmt.Errorf("%w: %s: %s", rota.ErrBusy, h.a, fmt.Sprintf(sealedRefused, h.a.ID))
+}
+
+// errSealedKept is a write that would take a sealed item away, refused (see
+// sealed): the item and its slots are left as they were, and nothing written.
+var errSealedKept = errors.New("Claude Code keeps part of the credential store there in a second, sealed keychain item, " +
+	"which would go with it, so it was left alone and nothing was written")
+
+// keepSealed puts a home whose keychain item is sealed (see sealed) in the
+// hold when rota would otherwise write a login there or take the item away,
+// unless the person agreed (sealedAgreed): the item holds a login other than
+// the account's current one or a blanked one, a file stands in front of it, or
+// the home is owed a write, holds a login rota refreshed away, or is stranded.
+// A sealed item holding the account's current login, with nothing owed, is
+// left as it is: Claude Code refreshes it there. adopt ends here, whichever way
+// it returns. A blanked login is the hold's to say then, not a rescue's.
+//
+// Held so, the home is usable only while the item holds a login Claude Code
+// can still sign in with: not a blanked one (sealedBlank), not one rota has
+// refreshed away (spent), and not when the store read was a file in front of
+// the item, which Claude Code does not read. Otherwise a launch runs on the
+// account's own token instead (see launch, refreshBesideSealed).
+func (h *claudeHome) keepSealed() {
+	a := h.a
+	h.sealedBlank = false
+	if h.hold != "" || !sealed(h.item) || sealedAgreed(a) {
+		return
+	}
+	fromItem := h.blankItem == nil && bytes.Equal(h.seen.raw, h.item)
+	// A spent home is never StagedCurrent: it holds the login the account's
+	// Staged names, which the account has refreshed past.
+	if !h.blanked && fromItem && a.StagedCurrent() && a.Extra[seedOwedKey] == "" && !h.stranded() {
+		return
+	}
+	l, ok := storedLogin(h.item)
+	h.sealedBlank = h.blanked || (ok && l.Refresh == "")
+	if h.sealedBlank || h.spent || !fromItem {
+		h.usable = false
+	}
+	h.hold, h.blanked, h.keptSealed = fmt.Sprintf(sealedKept, a.ID), false, true
+}
+
+// ownRun reports whether a launch in a home held over its sealed item runs on
+// the account's own token, refreshed for it when it may be
+// (refreshBesideSealed): the item's login is blanked, or is one rota has
+// refreshed away (spent). A file standing in front of the item leaves the
+// home unusable too, but its login is the account's, and is not presented.
+func (h *claudeHome) ownRun() bool { return h.keptSealed && (h.sealedBlank || h.spent) }
+
+// refreshBesideSealed makes the account's own token good for a run on it while
+// its home is held over a sealed item whose login is blanked or spent
+// (ownRun), and writes nothing into the home. Nothing may be alive there,
+// before Claude Code's refresh lock is taken or after: Claude Code there could
+// hold the token, and with nothing written it would present it again after
+// rota, which would revoke the whole login. The token is presented under
+// rescue's rule: a copy the home held only when a look saw it there a moment
+// before the blank (newest), never one a later login there shows spent
+// (superseded), and never past the login's end; a token the home never held
+// (rota refreshed past it, or a sign-in since) is the account's alone. It goes
+// under the refresh lock with the home read again, as tokenNow's does. A token
+// that may not be presented, the lock somebody holds included, is left, and
+// the launch refuses with the hold's reason.
+func (h *claudeHome) refreshBesideSealed(ctx context.Context) error {
+	a := h.a
+	if a.Dead || a.LongValid() || !a.Expired() || !h.quiet() {
+		return nil
+	}
+	lock, _, err := h.lockAndRead(ctx, h.refreshPath(false))
+	if lock == nil {
+		return unlessHeld(err)
+	}
+	defer lock.release()
+	if !h.ownRun() || !h.quiet() || a.Dead || a.LongValid() || !a.Expired() ||
+		a.LoginEnded() || h.superseded || (a.StagedCurrent() && !h.newest()) {
+		return nil
+	}
+	hold := h.hold
+	h.hold = "" // the hold is about the home, and nothing goes into it
+	changed, err := h.refresh(ctx)
+	if h.hold == "" {
+		h.hold = hold
+	}
+	if changed {
+		if serr := h.s.saveFirmly(); serr != nil {
+			return errors.Join(err, fmt.Errorf("refusing to run: store not saved after a token change: %w", serr))
+		}
+	}
+	return err
+}
+
+// sealedHome reports whether the account's home has a keychain item rota keeps
+// its login beside, and that item is sealed: what writing the login there would
+// take away. An item that cannot be read says nothing; the hold, on the look
+// that reads it, is the safe side either way.
+func (s *Store) sealedHome(a *rota.Account) bool {
+	if !keychainKept || !s.loginInHome(a) {
+		return false
+	}
+	svc, ok := claudecode.Service(s.Home(a))
+	if !ok {
+		return false
+	}
+	ctx, cancel := keychainContext()
+	defer cancel()
+	item, found, err := claudecode.Read(ctx, svc)
+	return err == nil && found && sealed(item)
+}
 
 // unsealed is a credential store without Claude Code's pointer to its sealed
 // overflow item, every other entry kept byte for byte: what rota writes into a
@@ -366,14 +527,18 @@ func unsealed(raw []byte) ([]byte, error) {
 
 // dropItem deletes the home's keychain item, which rota read a moment ago and
 // found sealed or not. A sealed item goes with both overflow slots, as Claude
-// Code's own delete takes them; then, when the account stays in the home
-// (staying), the person is told that what Claude Code sealed there went with
-// it. A slot that would not go is said and not returned: the item, which was
-// the point, has gone, and nothing can open the slot without it. An item
-// without the pointer goes alone, as ever.
+// Code's own delete takes them. While the account stays in the home (staying)
+// that is only on the person's word (sealedAgreed), and otherwise nothing is
+// deleted (errSealedKept); with it, the person is told that what Claude Code
+// sealed there went with it. A slot that would not go is said and not
+// returned: the item, which was the point, has gone, and nothing can open the
+// slot without it. An item without the pointer goes alone, as ever.
 func (h *claudeHome) dropItem(ctx context.Context, svc string, isSealed, staying bool) error {
 	if !isSealed {
 		return claudecode.Delete(ctx, svc)
+	}
+	if staying && !sealedAgreed(h.a) {
+		return errSealedKept
 	}
 	err := claudecode.DeleteSealed(ctx, svc)
 	var left *claudecode.OverflowError
@@ -420,6 +585,13 @@ type claudeHome struct {
 	// hold says why the home holds something rota cannot place, or is ""
 	// when it does not; set by adopt. See the comment at the top.
 	hold string
+	// keptSealed is whether that hold is only that rota would write over a
+	// sealed keychain item (keepSealed), which moving the account out of the
+	// home does not wait for: the item goes with the move, as ever.
+	keptSealed bool
+	// sealedBlank is whether that hold is over a sealed item whose login is
+	// blanked: a launch then runs on the account's own token (keepSealed).
+	sealedBlank bool
 	// usable is whether the home's store holds a login Claude Code can sign
 	// a new process in with, as adopt last read it.
 	usable bool
@@ -1479,8 +1651,8 @@ func fileIsNewer(file, item []byte) bool {
 
 // read is the home as adoption sees it: its files, with the store answered
 // by readStore. ok is false when the keychain could not be read, or holds the
-// home's login sealed away where the home is not owed the account's (see
-// sealed), which puts the home in the hold.
+// home's login sealed away where the person has not agreed to the account's
+// going in over it (see sealed), which puts the home in the hold.
 //
 // itemGone marks a read whose store is the file only because the keychain item
 // was not there, twice (readItem), where the home's login was last found in the
@@ -1506,10 +1678,15 @@ func (h *claudeHome) read() (fsys storeFS, ok bool) {
 			"or keep a long-lived token for this account (`rota login --long`)", err)
 		return storeFS{}, false
 	}
-	if sealedAway(h.item) && !owedLogin(h.a) {
+	if sealedAway(h.item) && !sealedAgreed(h.a) {
 		// Claude Code holds a login there, sealed, and signs new processes in
-		// with it: usable, and nothing rota may place.
-		h.hold, h.usable = fmt.Sprintf(sealedHold, h.a.ID), true
+		// with it: usable, and nothing rota may place. A home owed rota's
+		// sign-in is kept so too, until the person agrees to what writing it
+		// takes (see sealed).
+		h.hold, h.usable, h.keptSealed = fmt.Sprintf(sealedHold, h.a.ID), true, owedLogin(h.a)
+		if h.keptSealed {
+			h.hold = fmt.Sprintf(sealedKept, h.a.ID)
+		}
 		return storeFS{}, false
 	}
 	gone := false
@@ -1554,7 +1731,8 @@ func (h *claudeHome) read() (fsys storeFS, ok bool) {
 // store, as ever.
 func (h *claudeHome) adopt(ctx context.Context) error {
 	defer h.journalAdopt(h.mark())
-	h.hold, h.usable, h.spent, h.blanked = "", false, false, false
+	defer h.keepSealed()
+	h.hold, h.usable, h.spent, h.blanked, h.keptSealed = "", false, false, false, false
 	if err := h.s.oneHomeOneAccount(h.a); err != nil {
 		return err
 	}
@@ -2473,8 +2651,9 @@ func nonEmpty(s, otherwise string) string {
 // before the file, and rota never writes an item, because a write through
 // security resets who may read it. A delete that fails leaves everything as
 // it was. Claude Code moves the login back into the keychain itself on its
-// next refresh. Its pointer to a sealed overflow item is not written into the
-// file, and the overflow goes with the item (see sealed).
+// next refresh. Over a sealed item it goes in only on the person's word, its
+// pointer to the overflow is not written into the file, and the overflow goes
+// with the item (see sealed).
 func (h *claudeHome) seed(files []rota.StagedFile) error {
 	if h.hold != "" {
 		return nil
@@ -2521,8 +2700,9 @@ func (h *claudeHome) seed(files []rota.StagedFile) error {
 		}
 		h.wrote("seed")
 		h.a.StagedWritten()
-		delete(h.a.Extra, signedInKey) // the login rota signed in on is in
-		delete(h.a.Extra, homeLostKey) // the home holds the account's login again
+		delete(h.a.Extra, signedInKey)     // the login rota signed in on is in
+		delete(h.a.Extra, sealedAgreedKey) // and the word for it is spent
+		delete(h.a.Extra, homeLostKey)     // the home holds the account's login again
 		if named {
 			setExtra(h.a, seedFPKey, h.a.Staged) // what dropSeed may take back
 		}
@@ -2556,6 +2736,9 @@ func (h *claudeHome) tidy() {
 		return
 	}
 	if file, err := os.ReadFile(path); err == nil && fileIsNewer(file, item) {
+		if sealed(item) && !sealedAgreed(h.a) {
+			return // a sealed item goes on the person's word alone, and the file in front of it stays (see sealed)
+		}
 		if l, ok := storedLogin(item); ok && l.Refresh == "" {
 			if err := h.uncover(); err != nil {
 				h.warn(err.Error())
@@ -2598,6 +2781,14 @@ func (h *claudeHome) launch(ctx context.Context, mirror bool) (*rota.Command, er
 		}
 		h.warn(err.Error()) // the launch goes on as it would have
 	}
+	// A home held over a sealed item whose login is blanked or spent has
+	// nothing to sign a run in with, and nothing goes into it: the run goes on
+	// the account's own token, refreshed for it when it may be.
+	if h.ownRun() {
+		if err := h.refreshBesideSealed(ctx); err != nil {
+			return nil, err
+		}
+	}
 	// A dead account whose home holds a login nobody could confirm yet is
 	// let through: Claude Code starting there is what makes it confirmable.
 	if !h.heldDead() {
@@ -2608,6 +2799,12 @@ func (h *claudeHome) launch(ctx context.Context, mirror bool) (*rota.Command, er
 	switch {
 	case h.blanked:
 		return h.launchCleared(mirror)
+	case h.ownRun():
+		cmd, err := h.launchCleared(mirror)
+		if err == nil {
+			h.sayHold() // a refusal says it itself, without the way that needs a launch
+		}
+		return cmd, err
 	case !mirror:
 		return h.envRun(ctx)
 	case h.hold != "":
@@ -2650,6 +2847,9 @@ func (s *Store) Launchable(ctx context.Context, a *rota.Account) error {
 // again.
 func (h *claudeHome) launchCleared(mirror bool) (*rota.Command, error) {
 	a := h.a
+	if !a.LongValid() && a.Expired() && h.keptSealed {
+		return nil, h.sealedRefusal()
+	}
 	if !a.LongValid() && a.Expired() {
 		return nil, fmt.Errorf("%w: %s: Claude Code cleared the login in its home and rota could not refresh it just now; "+
 			"try again in a moment, or a long-lived token (`rota login --long`) runs it meanwhile", rota.ErrBusy, a)
@@ -2667,11 +2867,15 @@ func (h *claudeHome) launchCleared(mirror bool) (*rota.Command, error) {
 // run goes on a token, but only one that is good.
 func (h *claudeHome) launchHeld() (*rota.Command, error) {
 	a := h.a
+	refused := !h.usable && !a.LongValid() && a.Expired()
+	if refused && h.keptSealed {
+		return nil, h.sealedRefusal() // which says the hold itself, without the way that needs a launch
+	}
 	h.sayHold()
 	if h.usable {
 		return h.s.mirrored(a, rota.JoinHome(a, h.home), h.quiet())
 	}
-	if !a.LongValid() && a.Expired() {
+	if refused {
 		return nil, fmt.Errorf("%w: %s: %s, and its own token has expired, which nothing may refresh until that is settled; "+
 			"a long-lived token (`rota login --long`) runs it meanwhile", rota.ErrBusy, a, h.hold)
 	}
@@ -3044,7 +3248,9 @@ func (h *claudeHome) quiesce() error {
 // that rotation would otherwise be deleted with the home's copy, leaving the
 // account with a spent token. What the reading took is saved before anything
 // is removed. A home in the hold, or one where Claude Code runs, is refused:
-// its processes share the login there. Then the login is taken out of that
+// its processes share the login there; a home held only because rota would
+// write over its sealed keychain item is not (see sealed), since moving out
+// takes that item with both slots, as ever. Then the login is taken out of that
 // home, keychain item first, so no second copy of one refresh token is left
 // for anybody to present; in a directory the person chose the account goes on
 // with the tokens it holds, refreshed by rota as before. Leaving a directory
@@ -3079,10 +3285,10 @@ func (s *Store) MoveHome(ctx context.Context, a *rota.Account, configDir string)
 		if err := h.adopt(ctx); err != nil {
 			return err
 		}
-		if h.hold != "" && sealedAway(h.item) {
+		if h.hold != "" && !h.keptSealed && sealedAway(h.item) {
 			return rota.Invalid("%s: %s, after which it can be moved", a, h.hold)
 		}
-		if h.hold != "" {
+		if h.hold != "" && !h.keptSealed {
 			return fmt.Errorf("%w: %s: %s; start the account once in its home, or try again, before moving it",
 				rota.ErrBusy, a, h.hold)
 		}
@@ -3094,7 +3300,7 @@ func (s *Store) MoveHome(ctx context.Context, a *rota.Account, configDir string)
 		}
 	}
 	for _, k := range []string{routeKey, seedOwedKey, homeSyncedKey, homeSyncedFPKey, homeLostKey, seedFPKey, inItemKey,
-		refusedGrantKey, signedInKey} {
+		refusedGrantKey, signedInKey, sealedAgreedKey} {
 		delete(a.Extra, k)
 	}
 	a.ConfigDir = configDir
