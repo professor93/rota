@@ -324,34 +324,40 @@ func (o *sessionsMove) send(confirm bool) tea.Cmd {
 	o.moving = "moving " + o.name + " to " + to + "…"
 	id, name, cols, rows := o.to.ID, o.name, o.e.width, o.e.height
 	said := "moved " + name + " to " + to
-	failed := func(err error) tea.Msg {
+	// failedWith is a move that failed, said with more beside it.
+	failedWith := func(err error, more ...tea.Msg) tea.Msg {
+		say := toastMsg{Text: name + " was not moved: " + err.Error(), Level: levelErr}
 		if errors.Is(err, context.DeadlineExceeded) {
 			// The server finishes a move it has begun (R27).
-			return sessionsMoveSaid(o, toastMsg{Text: "the move of " + name +
-				" is still running on the server; it shows in the list when done", Level: levelWarn})
+			say = toastMsg{Text: "the move of " + name +
+				" is still running on the server; it shows in the list when done", Level: levelWarn}
 		}
-		return sessionsMoveSaid(o, toastMsg{Text: name + " was not moved: " + err.Error(), Level: levelErr})
+		return sessionsMoveSaid(o, append([]tea.Msg{say}, more...)...)
 	}
+	failed := func(err error) tea.Msg { return failedWith(err) }
 	if c := o.row.C; c != nil {
 		n := NewSession{Account: id, Resume: c.ID, Cwd: c.Dir, Cols: cols, Rows: rows}
 		store := b.Defaults().Store
 		o.leg.Store(sessionsMoveOut)
 		return o.e.callOr(sessionsMoveCreate, func(ctx context.Context) tea.Msg {
 			s, started, err := b.Create(ctx, n)
+			var daemon []tea.Msg
+			if started {
+				// A daemon started for it is said even when the session
+				// then did not start: it runs on.
+				daemon = append(daemon, toastMsg{Text: sessionsStarted(store), Level: levelInfo})
+			}
 			if err != nil {
-				return failed(err)
+				return failedWith(err, daemon...)
 			}
 			// Esc gave the picker up while the Create was out: the person
-			// left, so the session runs on unattached, and is said once.
+			// left, so the session runs on unattached, and is said once,
+			// in words that hold on whichever tab is shown.
 			change := sessionChangedMsg{Session: s, Attach: true, Said: said}
 			if !o.leg.CompareAndSwap(sessionsMoveOut, sessionsMoveAsked) {
-				change.Attach, change.Said = false, said+"; it runs there, and ⏎ attaches to it"
+				change.Attach, change.Said = false, said+"; it runs there, and ⏎ in Sessions attaches to it"
 			}
-			msgs := []tea.Msg{change}
-			if started {
-				msgs = append(msgs, toastMsg{Text: sessionsStarted(store), Level: levelInfo})
-			}
-			return sessionsMoveSaid(o, msgs...)
+			return sessionsMoveSaid(o, append([]tea.Msg{change}, daemon...)...)
 		}, failed, nil)
 	}
 	sid := o.row.S.ID
