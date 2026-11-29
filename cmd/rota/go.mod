@@ -11,7 +11,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.9
 	github.com/charmbracelet/x/vt v0.1.0
 	github.com/muesli/cancelreader v0.2.2
-	github.com/professor93/rota v1.4.0-beta.12
+	github.com/professor93/rota v1.4.0-beta.14
 	golang.org/x/crypto v0.58.0
 	golang.org/x/sys v0.49.0
 	rsc.io/qr v0.2.0

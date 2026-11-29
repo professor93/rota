@@ -38,8 +38,8 @@ github.com/mattn/go-runewidth v0.0.30 h1:+KUuiDA4fF0R1p5FeueHefjDm+GIM+kWfFnDjyb
 github.com/mattn/go-runewidth v0.0.30/go.mod h1:3qAiGCV4Koz/yuveO58qUefmUTRm8r0IGEXZ9jeHp/8=
 github.com/muesli/cancelreader v0.2.2 h1:3I4Kt4BQjOR54NavqnDogx/MIoWBFa0StPA8ELUXHmA=
 github.com/muesli/cancelreader v0.2.2/go.mod h1:3XuTXfFS2VjM+HTLZY9Ak0l6eUKfijIfMUZ4EgX0QYo=
-github.com/professor93/rota v1.4.0-beta.12 h1:HwP8Q6aDx7jEwcixZbOFb3+MxbmgVBtYrpSGDmU1XO0=
-github.com/professor93/rota v1.4.0-beta.12/go.mod h1:6pR6Qls3mFoqJzcuKl2oFgnDa+4/RV+JCeJeOwPJD0w=
+github.com/professor93/rota v1.4.0-beta.14 h1:o6/ZWvaC/FMvGvEz4prHzHw58Xg88ChvHbiu3r7XxWM=
+github.com/professor93/rota v1.4.0-beta.14/go.mod h1:6pR6Qls3mFoqJzcuKl2oFgnDa+4/RV+JCeJeOwPJD0w=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
 github.com/rivo/uniseg v0.4.7/go.mod h1:FN3SvrM+Zdj16jyLfmOkMNblXMcoc8DfTHruCPUcx88=
 github.com/xo/terminfo v1.0.0 h1:2ZpYzqWzyyytjk3TP6aJVDhkMAkc99/1xKQdA3TDTBY=
