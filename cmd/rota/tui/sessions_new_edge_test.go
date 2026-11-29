@@ -32,7 +32,7 @@ func TestAGoneAccountSendsNothing(t *testing.T) {
 	without := sessionsNewListing()
 	without.Accounts, without.Default = without.Accounts[1:], 13
 	run(t, h, listingMsg{Listing: without})
-	if l := ansi.Strip(sessionsNewStartLine(h)); !strings.Contains(l, "account 12 is gone (removed elsewhere)") {
+	if l := ansi.Strip(sessionsNewStartLine(h)); !strings.Contains(l, "#12 work@example.com is gone (removed elsewhere)") {
 		t.Errorf("before enter, beside Start: %q", l)
 	}
 	run(t, h, press("enter")...)
@@ -47,7 +47,7 @@ func TestAGoneAccountSendsNothing(t *testing.T) {
 	if l := sessionsNewLine(h, "#12 work@example.com · claude · gone"); l == "" || !strings.Contains(ansi.Strip(l), "(*)") {
 		t.Errorf("the gone account is not drawn chosen and gone: %q\n%s", l, h.plain())
 	}
-	if l := ansi.Strip(sessionsNewStartLine(h)); !strings.Contains(l, "account 12 is gone (removed elsewhere)") {
+	if l := ansi.Strip(sessionsNewStartLine(h)); !strings.Contains(l, "#12 work@example.com is gone (removed elsewhere)") {
 		t.Errorf("beside Start: %q", l)
 	}
 	// Listed again, it is as it was.

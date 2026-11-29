@@ -567,7 +567,8 @@ func editName(a wire.Account) string {
 	return clean(a.Provider) + " account " + strconv.Itoa(a.ID) + " (" + accountsLabel(a) + ")"
 }
 
-func editGone(id int) string { return "account " + strconv.Itoa(id) + " is gone (removed elsewhere)" }
+// editGone says acct is gone, naming it as the toasts do (accountsName).
+func editGone(acct wire.Account) string { return accountsName(acct) + " is gone (removed elsewhere)" }
 
 // editMissing is what a listing says of account id: gone when a read of
 // what is known lacks it. A read that refreshed usage may have begun before

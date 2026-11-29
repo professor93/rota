@@ -17,7 +17,7 @@ func (f *editForm) View(w, h int) string {
 	th := f.e.th
 	out := []string{th.Title.Render(accountsViewLine("Edit "+editName(f.acct), w-1))}
 	if f.gone {
-		out = append(append(out, ""), editWrap(th.Over, editGone(f.acct.ID), w-1)...)
+		out = append(append(out, ""), editWrap(th.Over, editGone(f.acct), w-1)...)
 		if f.why != "" {
 			out = append(out, editWrap(th.Muted, f.why, w-1)...)
 		}

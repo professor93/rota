@@ -302,7 +302,13 @@ func (f *sessionsNewForm) refill() {
 // folder follows the choice while it was not typed over. Either way focus
 // leaves a field that no longer takes it.
 func (f *sessionsNewForm) listed() {
-	gone := editGone(f.account)
+	// Said of the account as it was last listed, as chosen has it while it
+	// is gone, so the sentence it was said in is the one cleared.
+	prev := f.last
+	if prev.ID != f.account {
+		prev = wire.Account{ID: f.account}
+	}
+	gone := editGone(prev)
 	switch a, ok := f.chosen(); {
 	case f.gone():
 		f.err = gone
@@ -424,7 +430,7 @@ func (f *sessionsNewForm) start() tea.Cmd {
 		a, ok := f.chosen()
 		switch why := f.why(a); {
 		case !ok:
-			f.err = editGone(f.account)
+			f.err = editGone(a)
 			return nil
 		case why != "":
 			f.err = "#" + strconv.Itoa(a.ID) + " " + accountsLabel(a) + " is " + why + "; choose another account"

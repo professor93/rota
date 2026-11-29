@@ -101,7 +101,7 @@ func (o *editAsk) Update(msg tea.Msg) (overlay, tea.Cmd) {
 func (o *editAsk) View(w, h int) string {
 	th := o.e.th
 	if o.gone {
-		return editCut(editWrap(th.Over, editGone(o.acct.ID), w-1), h, 0, 0)
+		return editCut(editWrap(th.Over, editGone(*o.acct), w-1), h, 0, 0)
 	}
 	out := editWrap(th.Title, o.title, w-1)
 	if o.body != "" {
@@ -147,7 +147,7 @@ func editRemoving(e *env, acct wire.Account) tea.Cmd {
 	failed := func(err error) tea.Msg {
 		var no *client.Refusal
 		if errors.As(err, &no) && no.Status == http.StatusNotFound {
-			return tea.BatchMsg{toast(levelWarn, "%s is gone (removed elsewhere)", name), editRefresh}
+			return tea.BatchMsg{toast(levelWarn, "%s", editGone(acct)), editRefresh}
 		}
 		return toastMsg{Text: name + " was not removed: " + err.Error(), Level: levelErr}
 	}

@@ -729,7 +729,7 @@ func TestRemoveNamesLiveSessions(t *testing.T) {
 
 func TestAnEditOfAnAccountRemovedElsewhereSaysSo(t *testing.T) {
 	rows := accountsThree()
-	gone := "account 3 is gone (removed elsewhere)"
+	gone := "#3 cdx@example.com is gone (removed elsewhere)"
 	t.Run("edit", func(t *testing.T) {
 		m, b := editModel(t, rows, 80, 24)
 		run(t, m, press("down", "down", "e")...)
@@ -831,7 +831,7 @@ func TestAnEditOfAnAccountRemovedElsewhereSaysSo(t *testing.T) {
 		if got := editCalls(b); len(got) != 0 {
 			t.Errorf("a clear of a gone account was sent: %q", got)
 		}
-		if got := editJoined(editScreen(m)); !strings.Contains(got, "account 1 is gone (removed elsewhere)") {
+		if got := editJoined(editScreen(m)); !strings.Contains(got, "#1 work@example.com is gone (removed elsewhere)") {
 			t.Errorf("the form under the confirm says: %s", got)
 		}
 	})
