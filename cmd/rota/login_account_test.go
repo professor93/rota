@@ -93,6 +93,75 @@ func loginIDFrom(t *testing.T, out string) string {
 	return m[1]
 }
 
+// loginThrough begins a login with begin, lets approve set who approves, and
+// finishes it with code, and gives what the finish said.
+//
+// A parked login runs out logins.TTL after the wall time it was stamped with,
+// and the wall clock goes on while the machine sleeps and the test does not:
+// a suite left running on a laptop that went to sleep between the two calls
+// once found its login gone, `no pending login "d2d7a7" (expired?)`, as it
+// should be. The wall clock having passed logins.TTL while the test's own
+// clock, which stops in a sleep, has not is that and nothing else, so then
+// the login is begun and finished once more; a login gone any other way is
+// the answer.
+func loginThrough(t *testing.T, begin []string, approve func(), code string) (out, errOut string, rc int) {
+	t.Helper()
+	for again := false; ; again = true {
+		stamped, began := rota.Now().Round(0), time.Now() // the wall time the login is stamped with; the test's clock
+		out, _, _ = call(t, begin...)
+		id := loginIDFrom(t, out)
+		approve()
+		out, errOut, rc = call(t, "login", id, code)
+		slept := time.Since(stamped) > logins.TTL && time.Since(began) < logins.TTL
+		if again || !slept || !strings.Contains(errOut, "no pending login") {
+			return out, errOut, rc
+		}
+		t.Logf("the wall clock passed the login's %s while the test slept, so it ran out; once more", logins.TTL)
+	}
+}
+
+// A login that ran out while the machine slept between its begin and its
+// finish is begun and finished once more, and its answer is the second's.
+func TestALoginThatRanOutInASleepIsBegunAgain(t *testing.T) {
+	home := seedTwoClaude(t)
+	who := claudeApproves(t)
+	old := rota.Now
+	t.Cleanup(func() { rota.Now = old })
+	// The first login is stamped with a wall time a sleep longer than it is
+	// kept ago, as one begun before that sleep is when it is finished after.
+	rota.Now = func() time.Time { return time.Now().Add(-logins.TTL - time.Minute) }
+	approvals := 0
+	out, errOut, code := loginThrough(t, []string{"login", "12"}, func() {
+		approvals++
+		rota.Now = old
+		*who = approver{"u12", "a@b.c"}
+	}, "CODE")
+	if code != 0 || !strings.Contains(out, "Refreshed claude account 12") || approvals != 2 {
+		t.Fatalf("%d approvals: %d %q %q", approvals, code, out, errOut)
+	}
+	if a := readAccounts(t, home).Accounts[0]; a.Dead || a.Token.Access != "NEW-u12" {
+		t.Fatalf("not revived: %+v", a)
+	}
+}
+
+// A login gone with no sleep to account for it is the answer as it is: it
+// is not begun again.
+func TestALoginGoneWithoutASleepIsTheAnswer(t *testing.T) {
+	home := seedTwoClaude(t)
+	who := claudeApproves(t)
+	approvals := 0
+	_, errOut, code := loginThrough(t, []string{"login", "12"}, func() {
+		approvals++
+		*who = approver{"u12", "a@b.c"}
+		if err := os.Remove(filepath.Join(home, "homes", "pending.json")); err != nil {
+			t.Fatal(err)
+		}
+	}, "CODE")
+	if code == 0 || !strings.Contains(errOut, "no pending login") || approvals != 1 {
+		t.Fatalf("%d approvals: %d %q", approvals, code, errOut)
+	}
+}
+
 func parked(t *testing.T, home string) string {
 	t.Helper()
 	raw, _ := os.ReadFile(filepath.Join(home, "homes", "pending.json"))
@@ -170,9 +239,7 @@ func TestLoginJSONKeepsTheLoginsStateToItself(t *testing.T) {
 func TestLoginByAccountIDFinishedAsThatAccountRevivesIt(t *testing.T) {
 	home := seedTwoClaude(t)
 	who := claudeApproves(t)
-	out, _, _ := call(t, "login", "12")
-	*who = approver{"u12", "a@b.c"}
-	out, errOut, code := call(t, "login", loginIDFrom(t, out), "CODE")
+	out, errOut, code := loginThrough(t, []string{"login", "12"}, func() { *who = approver{"u12", "a@b.c"} }, "CODE")
 	if code != 0 || !strings.Contains(out, "Refreshed claude account 12") {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
@@ -201,9 +268,7 @@ func TestLoginByAccountIDGivesAnEndedAccountANewGrant(t *testing.T) {
 		 "extra":{"refresh_token_expires_at":"%[1]d","login_ends_at":"%[1]d","refused_grant":"fp",
 		 "last_refusal":"{\"at\":1}","pending_refusal":"{\"at\":1}"}}]}`, past))
 	who := claudeApproves(t)
-	out, _, _ := call(t, "login", "12")
-	*who = approver{"u12", "a@b.c"}
-	out, errOut, code := call(t, "login", loginIDFrom(t, out), "CODE")
+	out, errOut, code := loginThrough(t, []string{"login", "12"}, func() { *who = approver{"u12", "a@b.c"} }, "CODE")
 	if code != 0 || !strings.Contains(out, "Refreshed claude account 12") {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
@@ -272,9 +337,7 @@ func TestLoginByAccountIDRefusesAnUnknownOrNamelessApproval(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			home := seedTwoClaude(t)
 			who := claudeApproves(t)
-			out, _, _ := call(t, "login", "12")
-			*who = c.who
-			_, errOut, code := call(t, "login", loginIDFrom(t, out), "CODE")
+			_, errOut, code := loginThrough(t, []string{"login", "12"}, func() { *who = c.who }, "CODE")
 			if code == 0 || !strings.Contains(errOut, c.word) {
 				t.Fatalf("%d %q", code, errOut)
 			}
