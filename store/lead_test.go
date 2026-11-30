@@ -674,6 +674,7 @@ func refusedLaunch(t *testing.T, w *lineageWorld, long bool) refusedOutcome {
 // reason, the launch refused as re-auth needed — or, with a long-lived token,
 // run on that — and the refused token presented to no one again by any look.
 func TestARefusedLeadLeavesTheAccountDeadAsADueRefreshWould(t *testing.T) {
+	storedRouteHere(t) // every world below skips where there is none
 	for _, m := range lineageModes() {
 		for _, long := range []bool{false, true} {
 			name := m.name

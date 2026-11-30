@@ -255,11 +255,11 @@ func TestSSHNeedsSomebodyToSignIn(t *testing.T) {
 	if _, err := LoadConfig(write(t, "[ssh]\nlisten = \"\"\n"+pw)); err != nil {
 		t.Fatalf("SSH off asks nothing of listen or of keys: %v", err)
 	}
-	c, err := LoadConfig(write(t, "[ssh]\nenabled = true\nlisten = \"0.0.0.0:2200\"\nhost_key = \"/etc/rota/host\"\n"+keyed+pw))
+	c, err := LoadConfig(write(t, "[ssh]\nenabled = true\nlisten = \"0.0.0.0:2200\"\nhost_key = \""+hostKey+"\"\n"+keyed+pw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SSH != (SSHSection{Enabled: true, Listen: "0.0.0.0:2200", HostKey: "/etc/rota/host"}) {
+	if c.SSH != (SSHSection{Enabled: true, Listen: "0.0.0.0:2200", HostKey: hostKey}) {
 		t.Fatalf("[ssh] read as %+v", c.SSH)
 	}
 	for _, k := range []string{"ssh.enabled", "ssh.listen", "ssh.host_key"} {

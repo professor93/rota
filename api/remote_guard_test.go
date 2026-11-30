@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -339,11 +340,14 @@ func TestAGuardsFileIsPrivate(t *testing.T) {
 	if err := holdwire.WriteGuard(path, []byte(`{"disableRemoteControl":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("the guard's file: %v %v, want 0600", fi.Mode(), err)
-	}
-	if fi, err := os.Stat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("its directory: %v %v, want 0700", fi.Mode(), err)
+	// Windows has no Unix modes to read back; the sweep is checked there all the same.
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("the guard's file: %v %v, want 0600", fi.Mode(), err)
+		}
+		if fi, err := os.Stat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("its directory: %v %v, want 0700", fi.Mode(), err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "2147483000-dead")); !os.IsNotExist(err) {
 		t.Fatal("an ended process's guard was not swept")
