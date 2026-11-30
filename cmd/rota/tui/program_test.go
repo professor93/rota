@@ -83,24 +83,35 @@ func programCloses(t *testing.T, in io.Closer) {
 }
 
 // programReadersLeft is how many Bubble Tea input readers there are once
-// none is left or wait has passed. On Windows Bubble Tea does not read keys
-// from a pipe (programRun skips there), so none is counted.
+// none is left or wait has passed. The program tests skip on Windows, so a
+// reader there is not measured, and none is counted.
 func programReadersLeft(wait time.Duration) int {
 	if runtime.GOOS == "windows" {
 		return 0
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		buf := make([]byte, 1<<20)
-		for runtime.Stack(buf, true) == len(buf) {
-			buf = make([]byte, 2*len(buf))
-		}
-		n := bytes.Count(buf, []byte("bubbletea/v2.(*Program).readLoop("))
+		n := programReaders()
 		if n == 0 || time.Now().After(deadline) {
 			return n
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// programReaderFunc is the frame of Bubble Tea's input reader, the
+// goroutine that waits in the In's Read; TestRunHeadless sees it while a
+// program runs, so a Bubble Tea that renamed it fails there rather than
+// leaving every count at none.
+const programReaderFunc = "bubbletea/v2.(*Program).readLoop("
+
+// programReaders is how many Bubble Tea input readers there are now.
+func programReaders() int {
+	buf := make([]byte, 1<<20)
+	for runtime.Stack(buf, true) == len(buf) {
+		buf = make([]byte, 2*len(buf))
+	}
+	return bytes.Count(buf, []byte(programReaderFunc))
 }
 
 // programType writes keys to the program as a terminal would.
@@ -118,6 +129,15 @@ func TestRunHeadless(t *testing.T) {
 		Cols:    80,
 		Rows:    24,
 	})
+	// While the program runs its input reader is counted: the check that
+	// none outlives a program counts what is there to count.
+	if runtime.GOOS != "windows" {
+		for deadline := time.Now().Add(5 * time.Second); programReaders() == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s goroutine while the program runs", programReaderFunc)
+			}
+		}
+	}
 	// Two presses: the chrome may ask before it quits.
 	programType(in, "qq")
 	res, err := wait()

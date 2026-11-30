@@ -101,9 +101,15 @@ func loginIDFrom(t *testing.T, out string) string {
 // a suite left running on a laptop that went to sleep between the two calls
 // once found its login gone, `no pending login "d2d7a7" (expired?)`, as it
 // should be. The wall clock having passed logins.TTL while the test's own
-// clock, which stops in a sleep, has not is that and nothing else, so then
-// the login is begun and finished once more; a login gone any other way is
-// the answer.
+// clock, which stops in a sleep, has not is a sleep or a clock step, never
+// the product, so then the login is begun and finished once more; a login
+// gone any other way is the answer.
+//
+// Neither half of that test is pinned on its own, on purpose, as both fail
+// safe: without the Round(0) the stamp is measured by the test's clock, which
+// never passes the TTL, so nothing is begun again; without the monotonic half
+// a test that truly ran past the TTL is begun again too, where its login ran
+// out as the product says it should, and no other loss is hidden.
 func loginThrough(t *testing.T, begin []string, approve func(), code string) (out, errOut string, rc int) {
 	t.Helper()
 	for again := false; ; again = true {

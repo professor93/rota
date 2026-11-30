@@ -410,12 +410,11 @@ func TestAFailingSinkDoesNotHoldTheStop(t *testing.T) {
 // returns is given up on, and what it held counts as dropped (Review Focus 1).
 //
 // Wait's own bound is its deadline plus cancelGrace, then one write of
-// sinks.json, which syncs the file and so takes what the disk takes: under
-// a loaded -race run the whole Wait once measured 460ms against 150ms. The
+// sinks.json, which syncs the file and so takes what the disk takes. The
 // sink here stays stuck until the test ends, so a Wait that waited on it
-// would never come back; the limit allows twenty graces on top of the bound
-// for a slow disk and scheduler, and Wait runs beside the test so that one
-// that does wait on the sink fails at that limit rather than hanging.
+// would never come back; the limit allows slowDisk on top of the bound, and
+// Wait runs beside the test so that one that does wait on the sink fails at
+// that limit rather than hanging.
 func TestStopIsBoundedByAStuckSink(t *testing.T) {
 	quick(t)
 	stuck := make(chan struct{})
@@ -429,7 +428,11 @@ func TestStopIsBoundedByAStuckSink(t *testing.T) {
 	eventually(t, "one in flight and one queued", func() bool { return f.tries() == 1 && queued(n, "webhook") == 1 })
 
 	const window = 100 * time.Millisecond
-	limit := window + cancelGrace + 20*cancelGrace
+	// slowDisk is what the write and the scheduler may add under load: the
+	// whole Wait measured 460ms in a loaded docker -race run and 342ms beside
+	// a CPU and disk hog here, against its own 150ms.
+	const slowDisk = time.Second
+	limit := window + cancelGrace + slowDisk
 	began := time.Now()
 	sent := make(chan bool, 1)
 	go func() { sent <- n.Wait(began.Add(window)) }()
