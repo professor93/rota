@@ -3345,14 +3345,14 @@ one it resumes alone: a fork is on the conversation its own `--session-id
 that name two different conversations, `--resume <id> --resume <other>` or
 `--resume <id> --session-id <other>` without a fork, are refused `400`
 before anything starts, *the arguments name two conversations, c0ffee11 and
-0b5c7f1e; give one*; the same id twice is one. An
-account named by `account` that is not a claude one, codex or grok, is on no
-conversation whatever its arguments say: they claim none, and are not
-refused for naming two.
-`rota run --resume <id> --fork` is how to fork one. A resume need not
-name an account to stay where it is: a stopped session's resume is on the
-account it ran on, and a conversation's on the account whose home holds it
-while that account can take it. A newer copy on another account is
+0b5c7f1e; give one*; the same id twice is one.
+`rota run --resume <id> --fork` is how to fork one. A terminal whose
+`account` names another provider's account than claude, codex, grok or kimi,
+is on no conversation whatever its arguments say: it claims none, and is not
+refused for arguments that name two. A resume
+need not name an account to stay where it is: a stopped session's resume is
+on the account it ran on, and a conversation's on the account whose home
+holds it while that account can take it. A newer copy on another account is
 brought over an older one, as *[One field per thing](#one-field-per-thing)*
 says, for a resume, a move and `rota run --resume` alike.
 
@@ -6937,13 +6937,14 @@ beside the interrupt, such as a save that failed. A server request does the
 same. A run, open or not, or a terminal, left to the rotation, whose caller
 hangs up while the rotation reads usage starts nothing and is not answered,
 and nor does an open or a buffered run whose caller hangs up while its launch
-refreshes the login; a server stopping meanwhile answers them `503`, *this
-server is stopping*, and lets a `/v1/ws` start left to the rotation go with
-close code 1001, *the server is stopping*. A buffered run the server stops
-once its CLI has started is killed and answered `504`, *internal error*.
-Otherwise a `/v1/ws` start is the exception: its request lasts as long as
-the socket, so a client that goes before its run starts is seen only once
-the run has started. An interrupt once the CLI is running is
+refreshes the login; a server stopping meanwhile answers a run `503`, *this
+server is stopping*, and a terminal `503`, *this server is stopping; start
+the terminal again once it is back*, and lets a `/v1/ws` start left to the
+rotation go with close code 1001, *the server is stopping*. A buffered run
+the server stops once its CLI has started is killed and answered `504`,
+*internal error*. Otherwise a `/v1/ws` start is the exception: its request
+lasts as long as the socket, so a client that goes before its run starts is
+seen only once the run has started. An interrupt once the CLI is running is
 the CLI's, as it always was. Treat `re-auth needed` as normal rather than as
 a fault. The refusal that ended the lineage is kept: `rota list` shows it in
 parentheses after `re-auth needed` — `re-auth needed (invalid_grant: refresh
