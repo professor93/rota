@@ -3,11 +3,13 @@ package tui
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/professor93/rota/internal/claudecode"
 	"github.com/professor93/rota/internal/fakecli"
@@ -61,6 +63,12 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("CLAUDE_CONFIG_DIR", dir)
 	code := m.Run()
+	// Every test that runs a program closes its In (programCloses), and so
+	// leaves no input reader behind: one left is a test that does not.
+	if n := programReadersLeft(5 * time.Second); n > 0 && code == 0 {
+		fmt.Fprintf(os.Stderr, "%d Bubble Tea input readers outlive the tests: a test gives Run an In it never closes; programCloses closes it\n", n)
+		code = 1
+	}
 	os.RemoveAll(dir)
 	os.RemoveAll(person)
 	os.RemoveAll(bin)

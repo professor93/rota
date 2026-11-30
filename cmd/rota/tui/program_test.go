@@ -46,7 +46,7 @@ func programRun(t *testing.T, o Options) (in *io.PipeWriter, wait func() (Result
 		res, err := Run(context.Background(), o)
 		ended <- end{res, err}
 	}()
-	t.Cleanup(func() { w.Close() })
+	programCloses(t, w)
 	return w, func() (Result, error) {
 		t.Helper()
 		select {
@@ -60,6 +60,46 @@ func programRun(t *testing.T, o Options) (in *io.PipeWriter, wait func() (Result
 			t.Fatal("Run did not end")
 			return Result{}, nil
 		}
+	}
+}
+
+// programCloses closes in, the In a test gives Run, when the test ends, and
+// then checks that no Bubble Tea input reader is left. Bubble Tea cannot
+// cancel a Read on an In that is no terminal, so its reader goes on waiting
+// in that Read after the program has ended, until the In ends: every test
+// that runs a program gives its In here. Tests here run one at a time, so a
+// reader left is this test's or an earlier one's that gave no In here.
+func programCloses(t *testing.T, in io.Closer) {
+	t.Helper()
+	t.Cleanup(func() {
+		in.Close()
+		if t.Failed() || t.Skipped() {
+			return // the program may not have ended, and the test says why
+		}
+		if n := programReadersLeft(5 * time.Second); n > 0 {
+			t.Errorf("%d Bubble Tea input readers outlive the program, whose In is closed", n)
+		}
+	})
+}
+
+// programReadersLeft is how many Bubble Tea input readers there are once
+// none is left or wait has passed. On Windows Bubble Tea does not read keys
+// from a pipe (programRun skips there), so none is counted.
+func programReadersLeft(wait time.Duration) int {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		buf := make([]byte, 1<<20)
+		for runtime.Stack(buf, true) == len(buf) {
+			buf = make([]byte, 2*len(buf))
+		}
+		n := bytes.Count(buf, []byte("bubbletea/v2.(*Program).readLoop("))
+		if n == 0 || time.Now().After(deadline) {
+			return n
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

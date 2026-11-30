@@ -16,9 +16,12 @@ import (
 // the one reader of what is typed, read by the TUI through Read and by an
 // attach on Input, one at a time. Hold ends a waiting Read with io.EOF,
 // taking nothing, and refuses Reads until Resume; it returns once no Read
-// is under way. Each Hold and Resume is recorded, in order.
+// is under way. Each Hold and Resume is recorded, in order. Close ends a
+// waiting Read with io.EOF and every Read after it, as the channel ending does.
 type inputPump struct {
-	c chan []byte
+	c      chan []byte
+	closed chan struct{}
+	close  sync.Once
 
 	mu      sync.Mutex
 	held    bool
@@ -30,7 +33,7 @@ type inputPump struct {
 }
 
 func newInputPump() *inputPump {
-	p := &inputPump{c: make(chan []byte), wake: make(chan struct{})}
+	p := &inputPump{c: make(chan []byte), closed: make(chan struct{}), wake: make(chan struct{})}
 	p.idle = sync.NewCond(&p.mu)
 	return p
 }
@@ -45,6 +48,12 @@ func (p *inputPump) Read(b []byte) (int, error) {
 	if p.held {
 		p.mu.Unlock()
 		return 0, io.EOF
+	}
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		return 0, io.EOF
+	default:
 	}
 	if len(p.front) > 0 {
 		n := copy(b, p.front)
@@ -73,7 +82,14 @@ func (p *inputPump) Read(b []byte) (int, error) {
 		return n, nil
 	case <-wake:
 		return 0, io.EOF
+	case <-p.closed:
+		return 0, io.EOF
 	}
+}
+
+func (p *inputPump) Close() error {
+	p.close.Do(func() { close(p.closed) })
+	return nil
 }
 
 func (p *inputPump) Hold() {
@@ -130,6 +146,7 @@ func TestASessionsAttachGetsTheFirstKeyTypedAfterIt(t *testing.T) {
 	shellRegistry(t)
 	register(tabsSessions, newSessions)
 	pump := newInputPump()
+	programCloses(t, pump)
 	running, first := make(chan struct{}, 1), make(chan string, 1)
 	att := &fakeAttachment{Line: "left session audit; it keeps running"}
 	att.RunFn = func() error {
