@@ -408,10 +408,18 @@ func TestAFailingSinkDoesNotHoldTheStop(t *testing.T) {
 
 // Wait is bounded by its deadline whatever a sink does: one that never
 // returns is given up on, and what it held counts as dropped (Review Focus 1).
+//
+// Wait's own bound is its deadline plus cancelGrace, then one write of
+// sinks.json, which syncs the file and so takes what the disk takes. The
+// sink here stays stuck until the test ends, so a Wait that waited on it
+// would never come back; the limit allows slowDisk on top of the bound, and
+// Wait runs beside the test so that one that does wait on the sink fails at
+// that limit rather than hanging.
 func TestStopIsBoundedByAStuckSink(t *testing.T) {
 	quick(t)
 	stuck := make(chan struct{})
-	t.Cleanup(func() { close(stuck) })
+	unstick := sync.OnceFunc(func() { close(stuck) })
+	t.Cleanup(unstick)
 	f := &fakeSender{answer: func(context.Context, int, events.Event) error { <-stuck; return nil }}
 	useSenders(t, map[string]any{"webhook": f})
 	dir := t.TempDir()
@@ -419,12 +427,23 @@ func TestStopIsBoundedByAStuckSink(t *testing.T) {
 	n := startNotifier(t, Options{Terminals: dir, Events: api.EventsSection{Sinks: []api.EventSink{webhookSink}}, Dial: d.dial})
 	eventually(t, "one in flight and one queued", func() bool { return f.tries() == 1 && queued(n, "webhook") == 1 })
 
+	const window = 100 * time.Millisecond
+	// slowDisk is what the write and the scheduler may add under load: the
+	// whole Wait measured 460ms in a loaded docker -race run and 342ms beside
+	// a CPU and disk hog here, against its own 150ms.
+	const slowDisk = time.Second
+	limit := window + cancelGrace + slowDisk
 	began := time.Now()
-	if n.Wait(began.Add(100 * time.Millisecond)) {
-		t.Fatal("Wait said everything was sent")
-	}
-	if took := time.Since(began); took > 300*time.Millisecond {
-		t.Fatalf("Wait took %s", took)
+	sent := make(chan bool, 1)
+	go func() { sent <- n.Wait(began.Add(window)) }()
+	select {
+	case ok := <-sent:
+		if ok {
+			t.Fatal("Wait said everything was sent")
+		}
+	case <-time.After(limit):
+		unstick() // before the notifier's own cleanup waits on it too
+		t.Fatalf("Wait still waits on the stuck sink after %s", limit)
 	}
 	if s := statusOf(t, n, "webhook"); s.Dropped != 2 || s.Sent != 0 {
 		t.Fatalf("%+v", s)
