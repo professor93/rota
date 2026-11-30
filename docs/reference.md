@@ -3345,7 +3345,10 @@ one it resumes alone: a fork is on the conversation its own `--session-id
 that name two different conversations, `--resume <id> --resume <other>` or
 `--resume <id> --session-id <other>` without a fork, are refused `400`
 before anything starts, *the arguments name two conversations, c0ffee11 and
-0b5c7f1e; give one*; the same id twice is one.
+0b5c7f1e; give one*; the same id twice is one. An
+account named by `account` that is not a claude one, codex or grok, is on no
+conversation whatever its arguments say: they claim none, and are not
+refused for naming two.
 `rota run --resume <id> --fork` is how to fork one. A resume need not
 name an account to stay where it is: a stopped session's resume is on the
 account it ran on, and a conversation's on the account whose home holds it
