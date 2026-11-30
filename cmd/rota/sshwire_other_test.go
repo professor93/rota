@@ -32,8 +32,8 @@ func TestSSHOptionsRefuseWindows(t *testing.T) {
 }
 
 // Foreground serve with [ssh] enabled is refused here in the platform's
-// sentence, before anything else is asked of the file, and before it says it
-// serves. A file that also turns [routes] terminal on is refused as it is
+// sentence, before serve asks anything else of the file, and before it says
+// it serves. A file that also turns [routes] terminal on is refused as it is
 // read, in that route's own sentence of the platform, which comes first.
 func TestForegroundSSHRefusedHereFirst(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
