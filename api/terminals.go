@@ -477,11 +477,18 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 	// starts: its resume, or the one a claude account's arguments name by
 	// its id (--resume <id>, --session-id <id>), which is claimed alike. One
 	// they pick without naming it (--continue) is known only once the CLI
-	// says so, and arguments that name two cannot be claimed as one.
+	// says so, and arguments that name two cannot be claimed as one. Those
+	// are Claude Code's flags, so an account named as another provider's is
+	// on no conversation of Claude Code's whatever its arguments look like:
+	// it claims none, and is refused nothing over them.
 	req.conv = req.Resume
 	if req.conv == "" && kind == termKindAccount {
 		var other string
-		if req.conv, other = holdwire.NamedConversation(req.Args); other != "" {
+		req.conv, other = holdwire.NamedConversation(req.Args)
+		if req.conv != "" && req.Account != 0 && s.terminalsOtherProvider(req.Account) {
+			req.conv, other = "", ""
+		}
+		if other != "" {
 			return nil, refuse(http.StatusBadRequest, fmt.Sprintf(
 				"the arguments name two conversations, %s and %s; give one", heldChangeShort(req.conv), heldChangeShort(other)))
 		}
@@ -527,8 +534,15 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 		return nil, err
 	}
 	// The conversation goes with the plan's claim on the account: let go of
-	// when the terminal ends, or when it never starts (below).
+	// when the terminal ends, or when it never starts (below). The rotation
+	// may have landed on another provider's account than claude, whose CLI
+	// is on no conversation of Claude Code's: what its arguments seemed to
+	// name is let go of now.
 	release, unclaim := plan.release, claimed
+	if rota.Flavor(plan.provider) != "claude" {
+		unclaim()
+		unclaim = func() {}
+	}
 	plan.release = func() {
 		release()
 		unclaim()
@@ -1029,6 +1043,19 @@ func terminalsName(req *termRequest, cwd string) string {
 		return filepath.Base(cwd)
 	}
 	return "new"
+}
+
+// terminalsOtherProvider reports whether account id is known to be another
+// provider's than claude. A store that cannot be opened, or holds no such
+// account, says no here; that is said once the account is chosen.
+func (s *Server) terminalsOtherProvider(id int) bool {
+	st, err := s.openStore()
+	if err != nil {
+		return false
+	}
+	defer st.Close()
+	a := st.Find(id)
+	return a != nil && rota.Flavor(a.Provider) != "claude"
 }
 
 // terminalsClaim makes the conversation conv this request's while its

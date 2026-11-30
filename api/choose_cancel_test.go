@@ -193,6 +193,83 @@ func TestARunLeftToTheRotationWhileTheServerStopsIsRefusedAndStartsNothing(t *te
 	w.presented(t, "R0")
 }
 
+// A buffered run on an account named by id that the server stops under while
+// its launch refreshes starts nothing either: the refresh is waited for and
+// saved, no CLI is started, and the caller still waiting is told the server
+// is stopping, as an open run and a run left to the rotation are. It used to
+// be answered 504 with an internal error.
+func TestABufferedRunByIDWhileTheServerStopsMidLaunchIsRefusedAndStartsNothing(t *testing.T) {
+	w, log := loggedWorld(t, "/v1/accounts/1/run", nil)
+	ran := openRunFake(t)
+	code, body := w.stopDuringRefresh(t, "/v1/accounts/1/run", `{"prompt":"p"}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "this server is stopping") {
+		t.Errorf("the caller was answered %d %s, want 503 saying the server is stopping", code, body)
+	}
+	w.startedNothing(t, ran, "while the server stopped")
+	nothingFailed(t, log)
+	w.holds(t, 1, "R0+")
+	w.presented(t, "R0")
+}
+
+// The same buffered run whose caller hangs up while its launch refreshes is
+// answered nothing and starts nothing, with no failure logged. It used to be
+// answered 504, to nobody, and logged as a failed request.
+func TestABufferedRunByIDWhoseCallerHangsUpWhileItsLaunchRefreshesStartsNothing(t *testing.T) {
+	w, log := loggedWorld(t, "/v1/accounts/1/run", nil)
+	ran := openRunFake(t)
+	w.hangUpDuringRefresh(t, "/v1/accounts/1/run", map[string]any{"prompt": "p"})
+	w.startedNothing(t, ran, "for a caller that had gone")
+	nothingFailed(t, log)
+	w.holds(t, 1, "R0+")
+	w.presented(t, "R0")
+}
+
+// A buffered run the server stops under once its CLI has started is not one
+// that started nothing: the CLI is killed, and the caller is answered as
+// before, 504 with an internal error that the server logs.
+func TestABufferedRunKilledByAServerStopAfterItsCLIStartedIsAnsweredAsBefore(t *testing.T) {
+	log := &serverLog{}
+	h := newHarness(t, Options{Log: slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelInfo}))})
+	started := filepath.Join(t.TempDir(), "started")
+	t.Setenv("FAKE_SLEEP", "1m")
+	t.Setenv("FAKE_STARTED", started)
+	type answer struct {
+		code int
+		raw  string
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		code, _, raw := h.run(1, map[string]any{"prompt": "p"})
+		answered <- answer{code, raw}
+	}()
+	for i := 0; ; i++ {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if i == 1000 {
+			t.Fatal("the CLI never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stopped := make(chan struct{})
+	go func() {
+		h.api.Stop()
+		close(stopped)
+	}()
+	select {
+	case got := <-answered:
+		if got.code != http.StatusGatewayTimeout || !strings.Contains(got.raw, `"internal error"`) {
+			t.Errorf("the caller was answered %d %s, want 504 with an internal error", got.code, got.raw)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the caller was never answered")
+	}
+	wait(t, stopped, "Stop to return")
+	if out := log.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "request failed") {
+		t.Errorf("the server did not log the killed run as a failed request:\n%s", out)
+	}
+}
+
 // A socket start the server stops under while the rotation reads usage is
 // let go with 1001, saying the server is stopping, and starts nothing. It used
 // to be sent an internal error and closed with 1011.

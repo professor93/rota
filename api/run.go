@@ -95,7 +95,25 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	// the server is stopping — whichever comes first.
 	ctx, cancel := joinContexts(r.Context(), s.ctx)
 	defer cancel()
+	// A buffered run's launch is gated by the same context, so that one cut
+	// short while it refreshes the account's login starts no CLI and says so
+	// in an error store.Left knows (see store.Store.Preparing): its caller is
+	// then answered as for any request that ended before anything started.
+	// A run killed once its CLI started is not that, and answers as it did.
+	if !p.streaming {
+		st.Preparing = func(prepare func(context.Context)) bool {
+			prepare(ctx)
+			return ctx.Err() != nil
+		}
+	}
 	res, err := st.Run(ctx, a, req.Spec, p.lim, out)
+	st.Preparing = nil
+	if !p.streaming && store.Left(err) {
+		if err = s.leftOr(r, err, errStopping); !errors.Is(err, errGone) {
+			s.report(w, r, err)
+		}
+		return // the CLI never started
+	}
 	s.log.Info("run finished", "account", a.ID, "provider", a.Provider,
 		"stream", p.streaming, "err", err, "exit", exitOf(res))
 	// What the readings are read from, beyond the result: the stream's

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/professor93/rota/internal/events"
+	"github.com/professor93/rota/internal/fakecli"
 	"github.com/professor93/rota/internal/holdwire"
 	"github.com/professor93/rota/sessions"
 )
@@ -602,6 +603,92 @@ func TestArgumentsThatNameTwoConversationsAreRefused(t *testing.T) {
 	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "args": []string{"--resume", "c3", "--fork-session", "--session-id", "c1"}})
 	if want := "session twice is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
 		t.Fatalf("a fork into c1 while a session is on it: %d %v, want 409 %q", status, doc, want)
+	}
+}
+
+// Claude Code's flags name Claude Code's conversations. A terminal on an
+// account named as a codex one, whose arguments read like a claude resume,
+// is on no conversation and claims none: a claude terminal resumes that
+// conversation beside it, and arguments that would name two are not refused.
+func TestACodexTerminalClaimsNoConversationFromItsArguments(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) *terms{
+		"a holder":    func(t *testing.T) *terms { return withHeld(t, nil) },
+		"this server": func(t *testing.T) *terms { return withTerminals(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := open(t)
+			bin := t.TempDir()
+			fakecli.Install(t, bin, "codex", fakecli.Spec{Tty: true})
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			status, doc := terminalsResumePost(p.harness, map[string]any{"account": 2, "label": "cdx",
+				"args": []string{"--resume", terminalsResumeConv}})
+			if status != http.StatusCreated {
+				t.Fatalf("the codex terminal: %d %v", status, doc)
+			}
+			if conv, _ := doc["conversation"].(string); conv != "" {
+				t.Errorf("the codex terminal is on conversation %q", conv)
+			}
+			p.api.termsMu.Lock()
+			_, held := p.api.resumeClaims[terminalsResumeConv]
+			p.api.termsMu.Unlock()
+			if held {
+				t.Errorf("the codex terminal claimed conversation %s", terminalsResumeConv)
+			}
+			if d := p.describe(doc["id"].(string)); d["state"] == "ended" {
+				t.Fatalf("the codex terminal ended before the claude one was asked for: %v", d)
+			}
+			status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv})
+			if status != http.StatusCreated {
+				t.Errorf("a claude resume beside the codex terminal: %d %v, want 201", status, doc)
+			}
+			status, doc = terminalsResumePost(p.harness, map[string]any{"account": 2,
+				"args": []string{"--resume", "c2", "--session-id", "c3"}})
+			// The codex account may be refused as busy, the first terminal
+			// still running on its credential file; never for the arguments.
+			if status == http.StatusBadRequest {
+				t.Errorf("codex arguments that read as two conversations: %d %v, want them taken", status, doc)
+			}
+		})
+	}
+}
+
+// A terminal this server runs, left to the rotation, that lands on a codex
+// account lets go of what its claude-looking arguments seemed to name as soon
+// as the account is chosen: a claude terminal resumes that conversation
+// beside it while it runs.
+func TestARotationChosenCodexTerminalLetsGoOfItsConversation(t *testing.T) {
+	p := withTerminals(t)
+	bin := t.TempDir()
+	fakecli.Install(t, bin, "codex", fakecli.Spec{Tty: true})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	terminalsResumeQueue(p.harness, 2) // codex alone
+	status, doc := terminalsResumePost(p.harness, map[string]any{"label": "cdx", "args": []string{"--resume", terminalsResumeConv}})
+	if status != http.StatusCreated || terminalsResumeAccount(doc) != 2 {
+		t.Fatalf("the terminal left to the rotation: %d %v, want it on codex account 2", status, doc)
+	}
+	p.api.termsMu.Lock()
+	_, held := p.api.resumeClaims[terminalsResumeConv]
+	p.api.termsMu.Unlock()
+	if held {
+		t.Errorf("the codex terminal holds conversation %s", terminalsResumeConv)
+	}
+	if d := p.describe(doc["id"].(string)); d["state"] == "ended" {
+		t.Fatalf("the codex terminal ended before the claude one was asked for: %v", d)
+	}
+	codex := doc["id"].(string)
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv, "label": "cl"})
+	if status != http.StatusCreated {
+		t.Fatalf("a claude resume beside the codex terminal: %d %v, want 201", status, doc)
+	}
+	// The codex terminal's end lets go of nothing more: the claude
+	// terminal's claim on the conversation stands.
+	if resp, raw := p.do("DELETE", "/v1/terminals/"+codex, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("stopping the codex terminal: %d %s", resp.StatusCode, raw)
+	}
+	p.waitEnded(codex)
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
+	if want := "session cl is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+		t.Errorf("a second claude resume once the codex terminal ended: %d %v, want 409 %q", status, doc, want)
 	}
 }
 
