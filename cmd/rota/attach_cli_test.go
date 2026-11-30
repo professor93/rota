@@ -60,10 +60,15 @@ func TestAttachFlagRefusals(t *testing.T) {
 
 	// --json before -- is rota's, as it is for --detach: not an argument,
 	// and the refusal it reaches is JSON.
+	// Where nothing can be held the platform is what is said, as below.
+	wantCode, want := 2, off
+	if !pty.Supported {
+		wantCode, want = 1, holdwire.ErrPlatform.Error()
+	}
 	out, errb, code := call(t, "run", "--attach", "api", "--json")
 	var doc map[string]string
-	if code != 2 || errb != "" || json.Unmarshal([]byte(out), &doc) != nil || doc["error"] != off {
-		t.Errorf("rota run --attach api --json off a terminal: exit %d %q %q, want 2 and {\"error\": %q}", code, out, errb, off)
+	if code != wantCode || errb != "" || json.Unmarshal([]byte(out), &doc) != nil || doc["error"] != want {
+		t.Errorf("rota run --attach api --json off a terminal: exit %d %q %q, want %d and {\"error\": %q}", code, out, errb, wantCode, want)
 	}
 
 	// Standard input a pipe, with standard output a terminal, and the other

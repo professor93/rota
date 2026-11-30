@@ -76,6 +76,9 @@ KillMode=process
 // set, an empty one included, and none of those unset; the names alone are
 // what is said of them.
 func TestUnitEnvTakesTheCarriedVariablesThatAreSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one variable for https_proxy and HTTPS_PROXY, and no unit to carry it into")
+	}
 	for _, k := range carriedVars {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
