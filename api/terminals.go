@@ -534,8 +534,15 @@ func (s *Server) startTerminal(r *http.Request, req *termRequest) (*termSession,
 		return nil, err
 	}
 	// The conversation goes with the plan's claim on the account: let go of
-	// when the terminal ends, or when it never starts (below).
+	// when the terminal ends, or when it never starts (below). The rotation
+	// may have landed on another provider's account than claude, whose CLI
+	// is on no conversation of Claude Code's: what its arguments seemed to
+	// name is let go of now.
 	release, unclaim := plan.release, claimed
+	if rota.Flavor(plan.provider) != "claude" {
+		unclaim()
+		unclaim = func() {}
+	}
 	plan.release = func() {
 		release()
 		unclaim()

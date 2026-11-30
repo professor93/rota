@@ -652,6 +652,35 @@ func TestACodexTerminalClaimsNoConversationFromItsArguments(t *testing.T) {
 	}
 }
 
+// A terminal this server runs, left to the rotation, that lands on a codex
+// account lets go of what its claude-looking arguments seemed to name as soon
+// as the account is chosen: a claude terminal resumes that conversation
+// beside it while it runs.
+func TestARotationChosenCodexTerminalLetsGoOfItsConversation(t *testing.T) {
+	p := withTerminals(t)
+	bin := t.TempDir()
+	fakecli.Install(t, bin, "codex", fakecli.Spec{Tty: true})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	terminalsResumeQueue(p.harness, 2) // codex alone
+	status, doc := terminalsResumePost(p.harness, map[string]any{"label": "cdx", "args": []string{"--resume", terminalsResumeConv}})
+	if status != http.StatusCreated || terminalsResumeAccount(doc) != 2 {
+		t.Fatalf("the terminal left to the rotation: %d %v, want it on codex account 2", status, doc)
+	}
+	p.api.termsMu.Lock()
+	_, held := p.api.resumeClaims[terminalsResumeConv]
+	p.api.termsMu.Unlock()
+	if held {
+		t.Errorf("the codex terminal holds conversation %s", terminalsResumeConv)
+	}
+	if d := p.describe(doc["id"].(string)); d["state"] == "ended" {
+		t.Fatalf("the codex terminal ended before the claude one was asked for: %v", d)
+	}
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv})
+	if status != http.StatusCreated {
+		t.Errorf("a claude resume beside the codex terminal: %d %v, want 201", status, doc)
+	}
+}
+
 // resume is for a claude account's CLI: a shell has no conversation, another
 // provider's CLI resumes with its own arguments, and an id that is not a
 // Claude Code session id is not put on a command line.

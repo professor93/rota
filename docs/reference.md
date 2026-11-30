@@ -3346,10 +3346,11 @@ that name two different conversations, `--resume <id> --resume <other>` or
 `--resume <id> --session-id <other>` without a fork, are refused `400`
 before anything starts, *the arguments name two conversations, c0ffee11 and
 0b5c7f1e; give one*; the same id twice is one.
-`rota run --resume <id> --fork` is how to fork one. A terminal whose
-`account` names another provider's account than claude, codex, grok or kimi,
-is on no conversation whatever its arguments say: it claims none, and is not
-refused for arguments that name two. A resume
+`rota run --resume <id> --fork` is how to fork one. A terminal on an account
+of another provider than claude, codex, grok or kimi, is on no conversation
+whatever its arguments say: named by `account`, it claims none and is not
+refused for arguments that name two, and left to the rotation, it lets go of
+the one they name as soon as the rotation lands on such an account. A resume
 need not name an account to stay where it is: a stopped session's resume is
 on the account it ran on, and a conversation's on the account whose home
 holds it while that account can take it. A newer copy on another account is
