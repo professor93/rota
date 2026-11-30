@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -155,6 +156,9 @@ func TestAPathOutOfTheFolderBesideTheTranscriptIsRefused(t *testing.T) {
 // nothing outside is read into the target, nothing is written outside, and
 // the store is told what was left out.
 func TestAFolderSwappedForALinkMidCopyLeadsNowhere(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows renames no folder while a file in it is open, so none is swapped mid-copy")
+	}
 	for _, name := range []string{"in the copy's folder", "in the target's folder"} {
 		t.Run(name, func(t *testing.T) {
 			s, dir := seedStore(t, handoffPair)

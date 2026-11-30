@@ -52,6 +52,8 @@ func docsSection(t *testing.T, title string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A checkout on Windows ends the manual's lines in CRLF.
+	raw = []byte(strings.ReplaceAll(string(raw), "\r\n", "\n"))
 	head := "### " + title + "\n"
 	_, rest, ok := strings.Cut(string(raw), "\n"+head)
 	if !ok {

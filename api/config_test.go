@@ -25,6 +25,15 @@ func write(t *testing.T, body string) string {
 	return path
 }
 
+// hostKey is a host key path that is absolute here: Windows asks a volume of
+// one, as "/etc/rota/host" has none.
+var hostKey = func() string {
+	if runtime.GOOS == "windows" {
+		return "C:/etc/rota/host"
+	}
+	return "/etc/rota/host"
+}()
+
 func TestLoadConfigKeepsTheDefaultsItIsNotTold(t *testing.T) {
 	c, err := LoadConfig(write(t, "[server]\nlisten = \"0.0.0.0:9\"\n"))
 	if err != nil {
@@ -91,7 +100,7 @@ share = false
 [ssh]
 enabled = true
 listen = "0.0.0.0:2200"
-host_key = "/etc/rota/host"
+host_key = "`+hostKey+`"
 
 [runs]
 timeout = "30s"
@@ -136,7 +145,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 			IdleTimeout: 90 * time.Minute, KeepStopped: 36 * time.Hour,
 			Record: true, RecordMaxBytes: 1024, Share: false,
 		},
-		SSH:   SSHSection{Enabled: true, Listen: "0.0.0.0:2200", HostKey: "/etc/rota/host"},
+		SSH:   SSHSection{Enabled: true, Listen: "0.0.0.0:2200", HostKey: hostKey},
 		Store: StoreSection{Dir: "/srv/rota"},
 		Users: []UserEntry{{Name: "inoyat", Role: "control",
 			Password: "pbkdf2-sha256$600000$c2FsdHNhbHRzYWx0c2FsdA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -352,7 +353,8 @@ func TestEditShowsTheRefusalBesideItsField(t *testing.T) {
 		if err != nil || l.Accounts[0].ConfigDir != "" {
 			t.Errorf("the account was changed anyway: %+v %v", l.Accounts, err)
 		}
-		if body := rig.rec.last(t, "PATCH", "/v1/accounts/1").Body; body != `{"config_dir":"`+dir+`"}` {
+		quoted, _ := json.Marshal(dir) // a Windows path's backslashes are escaped
+		if body := rig.rec.last(t, "PATCH", "/v1/accounts/1").Body; body != `{"config_dir":`+string(quoted)+`}` {
 			t.Errorf("the PATCH sent %s", body)
 		}
 	})
