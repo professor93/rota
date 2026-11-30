@@ -675,9 +675,20 @@ func TestARotationChosenCodexTerminalLetsGoOfItsConversation(t *testing.T) {
 	if d := p.describe(doc["id"].(string)); d["state"] == "ended" {
 		t.Fatalf("the codex terminal ended before the claude one was asked for: %v", d)
 	}
-	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv})
+	codex := doc["id"].(string)
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 1, "resume": terminalsResumeConv, "label": "cl"})
 	if status != http.StatusCreated {
-		t.Errorf("a claude resume beside the codex terminal: %d %v, want 201", status, doc)
+		t.Fatalf("a claude resume beside the codex terminal: %d %v, want 201", status, doc)
+	}
+	// The codex terminal's end lets go of nothing more: the claude
+	// terminal's claim on the conversation stands.
+	if resp, raw := p.do("DELETE", "/v1/terminals/"+codex, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("stopping the codex terminal: %d %s", resp.StatusCode, raw)
+	}
+	p.waitEnded(codex)
+	status, doc = terminalsResumePost(p.harness, map[string]any{"account": 3, "resume": terminalsResumeConv})
+	if want := "session cl is on conversation c1; attach to it, or m moves it"; status != http.StatusConflict || doc["error"] != want {
+		t.Errorf("a second claude resume once the codex terminal ended: %d %v, want 409 %q", status, doc, want)
 	}
 }
 
