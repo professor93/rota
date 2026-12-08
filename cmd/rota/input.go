@@ -80,9 +80,10 @@ func firstLine(r io.Reader) (string, error) {
 // rota's own stdin and from the socket another terminal sends into, and what
 // became of each is reported in the stream.
 //
-// It returns what the run produced, exactly as Run would have.
-func (c *cli) session(s *store.Store, a *rota.Account, spec rota.Spec, reach *sends, watch, live *eventStream, verbose bool) (*rota.Result, error) {
-	sess, err := s.Start(context.Background(), a, spec, nil, watch)
+// It returns what the run produced, exactly as Run would have, and ctx stops
+// it as it would stop Run.
+func (c *cli) session(ctx context.Context, s *store.Store, a *rota.Account, spec rota.Spec, reach *sends, watch, live *eventStream, verbose bool) (*rota.Result, error) {
+	sess, err := s.Start(ctx, a, spec, nil, watch)
 	if err != nil {
 		return nil, err
 	}

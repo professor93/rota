@@ -3,8 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -197,8 +201,8 @@ func TestAnInterruptedListFinishesTheRefreshAndSaysWhatWentWrong(t *testing.T) {
 
 // A run on a named account, headless or kept open with --input, refreshes its
 // login as its launch is made. An interrupt then lets that refresh finish and
-// be saved, starts no CLI, and exits with 130; an interrupt once the CLI runs
-// is the CLI's, as it always was.
+// be saved, starts no CLI, and exits with 130; one once the CLI runs ends the
+// CLI too (see TestASignalDuringARunEndsItsCLIToo).
 func TestAnInterruptedLaunchKeepsTheRefreshAndStartsNothing(t *testing.T) {
 	for _, way := range []struct {
 		name string
@@ -230,6 +234,97 @@ func TestAnInterruptedLaunchKeepsTheRefreshAndStartsNothing(t *testing.T) {
 			holdsLogin(t, home, 1, "R0+")
 			if got := p.tokens(); !slices.Equal(got, []string{"R0"}) {
 				t.Errorf("presented %v", got)
+			}
+		})
+	}
+}
+
+// The CLI of a headless or --input run is in a process group of its own, which
+// a terminal's Ctrl-C, or its closing, never reaches: rota is all that can end
+// it. So a signal during the run asks the CLI to stop and waits for it, and
+// only then exits, with 130, rather than leaving it to go on spending the
+// account's quota with the account's claim let go. Run as a process of its
+// own, because what is tested is what such a process leaves behind.
+func TestASignalDuringARunEndsItsCLIToo(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, way := range []struct {
+		name string
+		args []string
+		sig  syscall.Signal
+	}{
+		{"headless, an interrupt", []string{"run", "1", "hi"}, syscall.SIGINT},
+		{"headless, SIGTERM", []string{"run", "1", "hi"}, syscall.SIGTERM},
+		{"headless, a closed terminal", []string{"run", "1", "hi"}, syscall.SIGHUP},
+		{"--stream, an interrupt", []string{"run", "1", "hi", "--stream", "--json"}, syscall.SIGINT},
+		{"--input, an interrupt", []string{"run", "1", "hi", "--input"}, syscall.SIGINT},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			if signal.Ignored(way.sig) {
+				t.Skip("left as this process was started, by design")
+			}
+			home, bin, stopped := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "stopped")
+			writeStore(t, home, fmt.Sprintf(`{"ordered":true,"nextId":2,"accounts":[
+				{"id":1,"provider":"claude","uuid":"apikey-test","credential":"apikey","order":1,"token":{"accessToken":"%s"}}]}`, testKey))
+			var (
+				cmd       *exec.Cmd
+				out, errb bytes.Buffer
+				ended     chan struct{}
+			)
+			pid := fakecli.Up(t, func(ready string) <-chan struct{} {
+				fakecli.Install(t, bin, "claude", fakecli.Spec{
+					Ready: ready, Sleep: "1m", KeepStdin: true, Term: "exit", TermTouch: stopped,
+				})
+				out.Reset()
+				errb.Reset()
+				cmd = exec.Command(self, way.args...)
+				cmd.Env = append(os.Environ(), "ROTA_AS_RUN=1", "ROTA_HOME="+home,
+					"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				cmd.Stdout, cmd.Stderr = &out, &errb
+				in, err := cmd.StdinPipe() // open for as long as the run, as a terminal is
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { in.Close() })
+				// The CLI left behind would hold the pipes: do not wait on them.
+				cmd.WaitDelay = time.Second
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				ended = make(chan struct{})
+				go func(c *exec.Cmd, ended chan struct{}) { _ = c.Wait(); close(ended) }(cmd, ended)
+				return ended
+			})
+			t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+			if err := cmd.Process.Signal(way.sig); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-ended:
+			case <-time.After(20 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatal("rota did not end")
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("rota ended and left its CLI running (pid %d: %v)", pid, err)
+			}
+			if _, err := os.Stat(stopped); err != nil {
+				t.Errorf("the CLI was not asked to stop: %v", err)
+			}
+			if code := cmd.ProcessState.ExitCode(); code != 130 {
+				t.Errorf("exit %d (%v), want 130", code, cmd.ProcessState)
+			}
+			if strings.Contains(errb.String(), "context canceled") {
+				t.Errorf("that the run was stopped is not news to whoever stopped it: %q", errb.String())
+			}
+			// A stream says how it ended in the stream, this way too.
+			if slices.Contains(way.args, "--stream") {
+				lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+				if last := lines[len(lines)-1]; !strings.Contains(last, `"type":"error"`) || !strings.Contains(last, "interrupted") {
+					t.Errorf("the stream does not say it was interrupted: %q", out.String())
+				}
 			}
 		})
 	}
