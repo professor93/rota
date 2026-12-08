@@ -352,6 +352,28 @@ func TestTheDaemonServesSSH(t *testing.T) {
 	}
 }
 
+// The TUI over SSH runs inside the daemon, and what is typed into it is read
+// by Bubble Tea on a goroutine of its own, where a panic is nobody's to
+// recover and ends the daemon. So no bytes a person types may panic it: a
+// control sequence with more parameters than its parser keeps, which it once
+// read past the end of (GHSA-mgqc-mqjp-6v7q), is passed over, from somebody
+// who may only watch as from anybody.
+func TestNoSequenceTypedOverSSHEndsTheDaemon(t *testing.T) {
+	r := newSSHRig(t)
+	r.write(strings.Replace(sshwFile(r.addr, r.key), `role = "control"`, `role = "watch"`, 1))
+	r.start()
+	c := r.signIn()
+	a := sshwOpen(t, c, "", 120, 40)
+	a.wait("me · watch")
+	a.typ("\x1b[" + strings.Repeat("1;", 40) + "u")
+	// Read before the keys after it, so once those have ended the TUI the
+	// daemon has been through it.
+	tsshQuit(t, a)
+	if out, errb, code := sshwRun(t, c, "list"); code != 0 {
+		t.Errorf("the daemon does not answer afterwards: exit %d %q %q", code, out, errb)
+	}
+}
+
 // One person, two terminals: rota run --attach at the desk types as local,
 // whom the file makes me, and me attached over SSH from a phone. Whichever
 // types takes the keyboard, and what each types reaches the CLI.
