@@ -338,6 +338,13 @@ login, and anything after the id is passed to it (`--region mainland-cn`, say).
 | `--remote-control[=name]` | open a claude account's Claude Code with its own Remote Control on, turning the account's setting on first; a name is handed over as `--remote-control=name`, and one that starts with `-`, holds a control, format or line-break character (U+202E, a zero-width space or U+2028, say, and a zero-width joiner, so an emoji sequence such as 🏳️‍🌈 is refused too), or is longer than 64 characters is a usage error, *remote_control's name is at most 64 characters, does not start with -, and holds no control, format or line-break character* — see *Remote Control* |
 | `--` | everything after it belongs to the vendor CLI, untouched |
 
+`^C`, `SIGTERM` or the terminal closing during a run with a prompt stops the
+CLI as well as rota. The CLI is in a process group of its own, so the signal
+reaches rota alone: rota asks the CLI and whatever it started to end, kills
+what has not after three seconds, and then exits 130. With `--stream` the last
+event is an `error` that says `interrupted`. A run started under `nohup`
+outlives its terminal, as any command does.
+
 **`rota send <run-or-session> [text]`** — into a run started with
 `--input`, or, with no run of that id, into a held session named by its id,
 the start of one, or its name (see *Sending into a held session* in *[The

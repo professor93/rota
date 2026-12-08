@@ -1720,23 +1720,37 @@ func (c *cli) answer(id int, args []string) error {
 		// can send into this run, and stdout belongs to the answer.
 		fmt.Fprintf(c.err, "rota: run %s — send more with: rota send %s \"…\"\n", runID, runID)
 	}
-	// The launch is made under the signals, the run is not: an interrupt
-	// while the login is refreshed finishes that refresh and starts nothing,
-	// and one during the run does what it always did.
+	// The launch and the run are both made under the signals. An interrupt
+	// while the login is refreshed finishes that refresh and starts nothing.
+	// One during the run stops the CLI, which nothing else would: it has a
+	// process group of its own, so a terminal's Ctrl-C reaches rota alone,
+	// and a rota that only died would leave it working, and spending, with
+	// the account's claim let go.
 	cut := false
 	s.Preparing = func(prepare func(context.Context)) bool {
 		cut = interruptedDuring(prepare)
 		return cut
 	}
 	var res *rota.Result
-	if *input {
-		res, err = c.session(s, a, spec, reach, watch, live, *verbose)
-	} else {
-		res, err = s.Run(context.Background(), a, spec, nil, watch)
-	}
+	stopped := interruptedDuring(func(ctx context.Context) {
+		if *input {
+			res, err = c.session(ctx, s, a, spec, reach, watch, live, *verbose)
+		} else {
+			res, err = s.Run(ctx, a, spec, nil, watch)
+		}
+	})
 	err = heldBusy(s, a, err)
 	_ = started.End()
 	if cut {
+		return c.interrupted(err)
+	}
+	if stopped {
+		if live != nil {
+			live.end(wire.Ended(nil, errors.New("interrupted"), with, message.Sources{}))
+		}
+		if errors.Is(err, context.Canceled) {
+			err = nil // the run saying it was stopped
+		}
 		return c.interrupted(err)
 	}
 	// What the readings are read from, beyond the result: the stream's
